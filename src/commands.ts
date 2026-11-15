@@ -57,6 +57,8 @@ import {
 import resume, { continueCommand } from './commands/resume/index.js'
 import review, { ultrareview } from './commands/review.js'
 import focus from './commands/focus/index.js'
+import scrollSpeed from './commands/scroll-speed/index.js'
+import tui from './commands/tui/index.js'
 import session from './commands/session/index.js'
 import sessions from './commands/sessions/index.js'
 import setContextWindow from './commands/set-context-window/index.js'
@@ -79,6 +81,7 @@ import bughunterPerf from './commands/bughunter-perf/index.js'
 import terminalSetup from './commands/terminalSetup/index.js'
 import usage from './commands/usage/index.js'
 import theme from './commands/theme/index.js'
+import tui from './commands/tui/index.js'
 import logo from './commands/logo/index.js'
 import vim from './commands/vim/index.js'
 import { feature } from 'bun:bundle'
@@ -355,6 +358,8 @@ const COMMANDS = memoize((): Command[] => [
   requestSizeNonInteractive,
   resume,
   focus,
+  scrollSpeed,
+  tui,
   session,
   sessions,
   setContextWindow,
@@ -365,6 +370,7 @@ const COMMANDS = memoize((): Command[] => [
   stickers,
   tag,
   theme,
+  tui,
   logo,
   feedback,
   goal,
