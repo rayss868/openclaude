@@ -109,6 +109,19 @@ export type StatusLineRuntimeContext = {
   repo?: StatusLineCommandInput['workspace']['repo'];
 };
 
+/**
+ * Decides whether a periodic refresh tick schedules a status line run: only
+ * when the row is visible and no run is pending or in flight. Ticks never
+ * abort a running command — the 5-second executeCommand timeout applies only
+ * when no signal is passed, and StatusLine always passes its own.
+ */
+export function shouldStatusLineIntervalRefresh(options: {
+  active: boolean;
+  hasPendingUpdate: boolean;
+}): boolean {
+  return options.active && !options.hasPendingUpdate;
+}
+
 export function buildStatusLineCommandInput(permissionMode: PermissionMode, exceeds200kTokens: boolean, settings: ReadonlySettings, messages: Message[], addedDirs: string[], mainLoopModel: ModelName, vimMode?: VimMode, runtime: StatusLineRuntimeContext = {
   fastMode: false,
   effortValue: undefined,
@@ -358,6 +371,7 @@ function StatusLineInner({
   const logNextResultRef = useRef(true);
   const hasRunRef = useRef(false);
   const statusLineCommand = settings?.statusLine?.command;
+  const refreshIntervalSeconds = settings?.statusLine?.refreshInterval;
   const previousStatusLineCommandRef = useRef(statusLineCommand);
 
   // Stable update function — reads latest values from refs
@@ -477,18 +491,23 @@ function StatusLineInner({
     if (transition.action === 'schedule') scheduleUpdate();
   }, [active, lastAssistantMessageId, permissionMode, vimMode, mainLoopModel, settings?.outputStyle, additionalWorkingDirectories, fastMode, effortValue, thinkingEnabled, prStatus.number, prStatus.url, prStatus.reviewState, statusLineCommand, cancelPendingUpdate, doUpdate, scheduleUpdate]);
 
-  // Periodic refresh — the command may report time-relative data (clock,
-  // cache warmth, rate-limit countdowns) that no AppState change announces.
-  // Claude clamps the interval to >=1s; the timer only lives while active.
-  const refreshIntervalMs = normalizeRefreshInterval(settings?.statusLine?.refreshInterval);
+  // Periodic refresh: re-run the command on a timer so the line reflects
+  // state that changes without TUI events (e.g. background workers).
+  // Ticks route through the same 300ms-debounced scheduleUpdate used by
+  // event changes; they skip while a run is in flight or scheduled.
   useEffect(() => {
-    if (!active || refreshIntervalMs === null) return;
+    if (!active || refreshIntervalSeconds === undefined) return;
     const timer = setInterval(() => {
-      if (!activeRef.current) return;
-      void doUpdate();
-    }, refreshIntervalMs);
+      if (!shouldStatusLineIntervalRefresh({
+        active: activeRef.current,
+        hasPendingUpdate: debounceTimerRef.current !== undefined || abortControllerRef.current !== undefined
+      })) {
+        return;
+      }
+      scheduleUpdate();
+    }, refreshIntervalSeconds * 1000);
     return () => clearInterval(timer);
-  }, [active, refreshIntervalMs, doUpdate]);
+  }, [active, refreshIntervalSeconds, scheduleUpdate]);
 
   // Separate effect for logging on mount
   useEffect(() => {
@@ -496,7 +515,8 @@ function StatusLineInner({
     if (statusLine) {
       logEvent('tengu_status_line_mount', {
         command_length: statusLine.command.length,
-        padding: statusLine.padding
+        padding: statusLine.padding,
+        refresh_interval: statusLine.refreshInterval
       });
       // Log if status line is configured but disabled by disableAllHooks
       if (settings.disableAllHooks === true) {
@@ -561,12 +581,6 @@ function StatusLineInner({
  */
 export function statusLineRowCap(rows: number): number {
   return Math.max(1, Math.min(5, rows - 7));
-}
-
-/** `refreshInterval` (seconds) → milliseconds, clamped to Claude's 1s floor. */
-export function normalizeRefreshInterval(seconds: number | undefined): number | null {
-  if (seconds === undefined) return null;
-  return Math.max(1, seconds) * 1000;
 }
 
 const STATUS_LINE_SGR_RE = /\x1b\[([\d;]*)m/g;

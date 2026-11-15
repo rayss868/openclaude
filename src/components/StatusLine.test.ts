@@ -5,9 +5,9 @@ import { createCompactBoundaryMessage } from '../utils/messages/systemFactories.
 import {
   buildStatusLineCommandInput,
   getLastAssistantMessageId,
-  normalizeRefreshInterval,
   resolveStatusLineUpdateAction,
   resolveStatusLineTokenTotals,
+  shouldStatusLineIntervalRefresh,
   splitStatusLines,
   statusLineRowCap,
 } from './StatusLine.js'
@@ -120,6 +120,21 @@ describe('resolveStatusLineUpdateAction', () => {
   })
 })
 
+describe('shouldStatusLineIntervalRefresh', () => {
+  it('schedules a tick while visible and idle', () => {
+    expect(shouldStatusLineIntervalRefresh({ active: true, hasPendingUpdate: false })).toBe(true)
+  })
+
+  it('skips while a run is in flight or a debounce is pending', () => {
+    expect(shouldStatusLineIntervalRefresh({ active: true, hasPendingUpdate: true })).toBe(false)
+  })
+
+  it('never ticks while the status line row is hidden', () => {
+    expect(shouldStatusLineIntervalRefresh({ active: false, hasPendingUpdate: false })).toBe(false)
+    expect(shouldStatusLineIntervalRefresh({ active: false, hasPendingUpdate: true })).toBe(false)
+  })
+})
+
 describe('buildStatusLineCommandInput', () => {
   beforeEach(() => {
     resetStateForTests()
@@ -217,21 +232,6 @@ describe('splitStatusLines', () => {
     expect(lines[1]).toBe(
       '\x1b]8;;https://example.com\x1b\\still linked\x1b]8;;\x1b\\',
     )
-  })
-})
-
-describe('normalizeRefreshInterval', () => {
-  it('returns null when unset', () => {
-    expect(normalizeRefreshInterval(undefined)).toBeNull()
-  })
-
-  it('converts seconds to milliseconds', () => {
-    expect(normalizeRefreshInterval(3)).toBe(3000)
-  })
-
-  it('clamps to the one second floor', () => {
-    expect(normalizeRefreshInterval(0)).toBe(1000)
-    expect(normalizeRefreshInterval(0.2)).toBe(1000)
   })
 })
 

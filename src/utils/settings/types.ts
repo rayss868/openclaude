@@ -35,6 +35,9 @@ export const MAX_MODEL_PRICING_ID_LENGTH = 512
 export const MAX_MODEL_TOKEN_RATE_USD_PER_MILLION = 100_000
 export const MAX_MODEL_WEB_SEARCH_RATE_USD_PER_REQUEST = 1_000
 
+export const MIN_STATUS_LINE_REFRESH_INTERVAL_SECONDS = 1
+export const MAX_STATUS_LINE_REFRESH_INTERVAL_SECONDS = 60
+
 const ModelTokenRateSchema = z
   .number()
   .finite()
@@ -749,10 +752,16 @@ export const SettingsSchema = lazySchema(() =>
           refreshInterval: z
             .number()
             .int()
-            .min(1)
+            .min(MIN_STATUS_LINE_REFRESH_INTERVAL_SECONDS)
+            .max(MAX_STATUS_LINE_REFRESH_INTERVAL_SECONDS)
             .optional()
+            // Invalid values degrade to "absent" instead of failing the whole
+            // settings file — same pattern as strictPluginOnlyCustomization.
+            .catch(undefined)
             .describe(
-              'Re-run the status line command every N seconds in addition to event-driven updates',
+              `Re-run the status line command every N seconds while the session is idle ` +
+                `(integer, ${MIN_STATUS_LINE_REFRESH_INTERVAL_SECONDS}-${MAX_STATUS_LINE_REFRESH_INTERVAL_SECONDS}). ` +
+                'Omit to refresh on session events only. Invalid values are ignored.',
             ),
           hideVimModeIndicator: z
             .boolean()
