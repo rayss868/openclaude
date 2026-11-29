@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.37.3-by-rayss](https://github.com/rayss868/openclaude/compare/v0.37.2-by-rayss...v0.37.3-by-rayss) (2026-11-29)
+
+Major UI overhaul introducing centered rounded popup cards for all modal dialogs, routing `/rewind` into the modal system, and eliminating banner/transcript clipping on non-maximized terminals.
+
+### Features
+
+* **ui:** transform modal overlays into centered rounded card dialogs (`borderStyle="round"`, `borderColor="permission"`) with full-screen opaque backdrops, preventing background transcript and banner leakage.
+* **rewind:** route `/rewind` (and `Ctrl+O` MessageSelector) into the centered modal slot in fullscreen mode for a clean checkpoint/restore experience instead of bottom-bar squishing.
+* **mcp:** add dynamic windowed scrolling in `MCPListPanel` to smoothly display large server lists without terminal overflow.
+* **diagnostics:** collapse repetitive Windows MCP parsing warnings in `McpParsingWarnings` to 2 items with a count summary, saving ~10 vertical terminal rows.
+
+### Bug Fixes
+
+* **ui:** eliminate sliced `OPEN CLAUDE` startup banner overlap when opening slash commands (`/mcp`, `/resume`, `/model`, `/config`).
+* **resume:** remove `rows / 2` height bottlenecks in `/resume` dialogs, enabling full terminal height utilization on compact windows.
+* **rewind:** suppress redundant top divider in `MessageSelector` when rendered inside modal context.
+
 ## [0.37.2-by-rayss](https://github.com/rayss868/openclaude/compare/v0.37.1-by-rayss...v0.37.2-by-rayss) (2026-11-28)
 
 Major feature and stability release merging all outstanding PRs (#3, #4, #5, #6, #8, #9, #10, #11) with UI enhancements, Claude Code parity features, and terminal interaction fixes.
