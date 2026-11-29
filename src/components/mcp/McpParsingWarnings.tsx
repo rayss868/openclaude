@@ -84,7 +84,22 @@ function McpConfigErrorSection(t0) {
   }
   let t9;
   if ($[17] !== warnings) {
-    t9 = warnings.map(_temp2);
+    const displayedWarnings = warnings.length > 2 ? warnings.slice(0, 2) : warnings;
+    const remainingCount = warnings.length - displayedWarnings.length;
+    t9 = (
+      <>
+        {displayedWarnings.map(_temp2)}
+        {remainingCount > 0 && (
+          <Box key="remaining-warnings">
+            <Text dimColor={true}>
+              {'└ '}
+              <Text color="warning">[Warning]</Text>
+              {` … and ${remainingCount} more warnings · run /doctor for details`}
+            </Text>
+          </Box>
+        )}
+      </>
+    );
     $[17] = warnings;
     $[18] = t9;
   } else {

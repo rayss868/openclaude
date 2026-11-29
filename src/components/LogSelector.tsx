@@ -19,6 +19,7 @@ import { getBranch } from '../utils/git.js';
 import { getLogDisplayTitle } from '../utils/log.js';
 import { getFirstMeaningfulUserMessageTextContent, getSessionIdFromLog, isCustomTitleEnabled, saveCustomTitle } from '../utils/sessionStorage.js';
 import { unlink } from 'fs/promises';
+import { useIsInsideModal } from '../context/modalContext.js';
 import { resolveSessionFilePath } from '../utils/sessionStoragePortable.js';
 import { getTheme } from '../utils/theme.js';
 import { ConfigurableShortcutHint } from './ConfigurableShortcutHint.js';
@@ -1359,13 +1360,16 @@ export function LogSelector(t0: LogSelectorProps) {
     }
     return t58;
   }
+  const insideModal = useIsInsideModal();
   const t57 = maxHeight - 1;
   let t58;
-  if ($[164] === Symbol.for("react.memo_cache_sentinel")) {
-    t58 = <Box flexShrink={0}><Divider color="suggestion" /></Box>;
-    $[164] = t58;
+  if ($[164] !== insideModal || $[165] !== columns) {
+    t58 = !insideModal ? <Box flexShrink={0} width="100%"><Divider color="suggestion" width={columns} /></Box> : null;
+    $[164] = insideModal;
+    $[165] = columns;
+    $[166] = t58;
   } else {
-    t58 = $[164];
+    t58 = $[166];
   }
   let t59;
   if ($[165] === Symbol.for("react.memo_cache_sentinel")) {

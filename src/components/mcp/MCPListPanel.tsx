@@ -8,6 +8,7 @@ import type { ConfigScope } from '../../services/mcp/types.js';
 import { describeMcpConfigFilePath } from '../../services/mcp/utils.js';
 import { isDebugMode } from '../../utils/debug.js';
 import { plural } from '../../utils/stringUtils.js';
+import { useTerminalSize } from '../../hooks/useTerminalSize.js';
 import { ConfigurableShortcutHint } from '../ConfigurableShortcutHint.js';
 import { Byline } from '../design-system/Byline.js';
 import { Dialog } from '../design-system/Dialog.js';
@@ -379,21 +380,48 @@ export function MCPListPanel(t0: Props): React.ReactNode {
     t20 = $[47];
   }
   const t21 = `${totalServers} ${t20}`;
+  const { rows: termRows } = useTerminalSize();
+  const maxVisibleServers = Math.max(5, termRows - 16);
   let t22;
-  if ($[48] !== renderServerItem || $[49] !== serversByScope) {
+  if ($[48] !== renderServerItem || $[49] !== serversByScope || $[50] !== selectedIndex || $[51] !== termRows) {
     t22 = SCOPE_ORDER.map(scope_0 => {
       const scopeServers_0 = serversByScope.get(scope_0);
       if (!scopeServers_0 || scopeServers_0.length === 0) {
         return null;
       }
       const heading = getScopeHeading(scope_0);
-      return <Box key={scope_0} flexDirection="column" marginBottom={1}><Box paddingLeft={2}><Text bold={true}>{heading.label}</Text>{heading.path && <Text dimColor={true}> ({heading.path})</Text>}</Box>{scopeServers_0.map(server_4 => renderServerItem(server_4))}</Box>;
+      const shouldWindow = scopeServers_0.length > maxVisibleServers;
+      let renderedServers = scopeServers_0;
+      let aboveCount = 0;
+      let belowCount = 0;
+      if (shouldWindow) {
+        const activeIndex = scopeServers_0.findIndex(s => getServerIndex(s) === selectedIndex);
+        const currentPos = activeIndex >= 0 ? activeIndex : 0;
+        const half = Math.floor(maxVisibleServers / 2);
+        const start = Math.max(0, Math.min(scopeServers_0.length - maxVisibleServers, currentPos - half));
+        renderedServers = scopeServers_0.slice(start, start + maxVisibleServers);
+        aboveCount = start;
+        belowCount = scopeServers_0.length - (start + maxVisibleServers);
+      }
+      return (
+        <Box key={scope_0} flexDirection="column" marginBottom={1}>
+          <Box paddingLeft={2}>
+            <Text bold={true}>{heading.label}</Text>
+            {heading.path && <Text dimColor={true}> ({heading.path})</Text>}
+          </Box>
+          {aboveCount > 0 && <Box paddingLeft={2}><Text dimColor={true}>↑ {aboveCount} more above…</Text></Box>}
+          {renderedServers.map(server_4 => renderServerItem(server_4))}
+          {belowCount > 0 && <Box paddingLeft={2}><Text dimColor={true}>↓ {belowCount} more below…</Text></Box>}
+        </Box>
+      );
     });
     $[48] = renderServerItem;
     $[49] = serversByScope;
-    $[50] = t22;
+    $[50] = selectedIndex;
+    $[51] = termRows;
+    $[52] = t22;
   } else {
-    t22 = $[50];
+    t22 = $[52];
   }
   let t23;
   if ($[51] !== claudeAiServers || $[52] !== renderServerItem) {

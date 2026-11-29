@@ -434,11 +434,13 @@ export function FullscreenLayout(t0) {
     }
     let t18;
     if ($[33] !== columns || $[34] !== modal || $[35] !== modalScrollRef || $[36] !== terminalRows) {
+      const modalPeek = terminalRows < 35 ? 0 : MODAL_TRANSCRIPT_PEEK;
+      const modalAvailableRows = terminalRows - modalPeek - (modalPeek > 0 ? 1 : 0);
       t18 = modal != null && <ModalContext value={{
-        rows: terminalRows - MODAL_TRANSCRIPT_PEEK - 1,
+        rows: modalAvailableRows,
         columns: columns - 4,
         scrollRef: modalScrollRef ?? null
-      }}><Box position="absolute" bottom={0} left={0} right={0} maxHeight={terminalRows - MODAL_TRANSCRIPT_PEEK} flexDirection="column" overflow="hidden" opaque={true}><Box flexShrink={0}><Text color="permission">{"\u2594".repeat(columns)}</Text></Box><Box flexDirection="column" paddingX={2} flexShrink={0} overflow="hidden">{modal}</Box></Box></ModalContext>;
+      }}><Box position="absolute" bottom={0} left={0} right={0} maxHeight={terminalRows - modalPeek} flexDirection="column" overflow="hidden" opaque={true}>{modalPeek > 0 && <Box flexShrink={0}><Text color="permission">{"\u2594".repeat(columns)}</Text></Box>}<Box flexDirection="column" paddingX={2} flexShrink={0} overflow="hidden">{modal}</Box></Box></ModalContext>;
       $[33] = columns;
       $[34] = modal;
       $[35] = modalScrollRef;
