@@ -5235,7 +5235,106 @@ export function REPL({
   // (immediate: /model, /mcp, /btw, ...) and scrollable (non-immediate:
   // /config, /theme, /diff, ...) both go here now.
   const toolJsxCentered = isFullscreenEnvEnabled() && toolJSX?.isLocalJSXCommand === true;
-  const centeredModal: React.ReactNode = toolJsxCentered ? toolJSX!.jsx : null;
+  const messageSelectorElement = focusedInputDialog === 'message-selector' ? (
+    <MessageSelector
+      messages={messages}
+      preselectedMessage={messageSelectorPreselect}
+      onPreRestore={onCancel}
+      onRestoreArchivedMessage={handleRestoreArchivedMessage}
+      onRestoreCode={async (message: UserMessage) => {
+        await fileHistoryRewind((updater: (prev: FileHistoryState) => FileHistoryState) => {
+          setAppState(prev => ({
+            ...prev,
+            fileHistory: updater(prev.fileHistory)
+          }));
+        }, message.uuid);
+      }}
+      onSummarize={async (message: UserMessage, feedback?: string, direction: PartialCompactDirection = 'from') => {
+        // Project snipped messages so the compact model
+        // doesn't summarize content that was intentionally removed.
+        const compactMessages = getMessagesAfterCompactBoundary(messages);
+        const messageIndex = compactMessages.indexOf(message);
+        if (messageIndex === -1) {
+          // Selected a snipped or pre-compact message that the
+          // selector still shows (REPL keeps full history for
+          // scrollback). Surface why nothing happened instead
+          // of silently no-oping.
+          setMessages(prev => [...prev, createSystemMessage('That message is no longer in the active context (snipped or pre-compact). Choose a more recent message.', 'warning')]);
+          return;
+        }
+        const newAbortController = createAbortController();
+        const context = getToolUseContext(compactMessages, [], newAbortController, mainLoopModel);
+        const appState = context.getAppState();
+        const defaultSysPrompt = await getSystemPrompt(context.options.tools, context.options.mainLoopModel, Array.from(appState.toolPermissionContext.additionalWorkingDirectories.keys()), context.options.mcpClients);
+        const systemPrompt = buildEffectiveSystemPrompt({
+          mainThreadAgentDefinition: undefined,
+          toolUseContext: context,
+          customSystemPrompt: context.options.customSystemPrompt,
+          defaultSystemPrompt: defaultSysPrompt,
+          appendSystemPrompt: context.options.appendSystemPrompt
+        });
+        const [userContext, systemContext] = await Promise.all([getUserContext(), getSystemContext()]);
+        const result = await partialCompactConversation(compactMessages, messageIndex, context, {
+          systemPrompt,
+          userContext,
+          systemContext,
+          toolUseContext: context,
+          forkContextMessages: compactMessages
+        }, feedback, direction);
+        const kept = result.messagesToKeep ?? [];
+        const ordered = direction === 'up_to' ? [...result.summaryMessages, ...kept] : [...kept, ...result.summaryMessages];
+        const postCompact = [result.boundaryMarker, ...ordered, ...(result.archivedRewindsMessage ? [result.archivedRewindsMessage] : []), ...result.attachments, ...result.hookResults];
+        // Fullscreen 'from' keeps scrollback; 'up_to' must not
+        // (old[0] unchanged + grown array means incremental
+        // useLogMessages path, so boundary never persisted).
+        // Find by uuid since old is raw REPL history and snipped
+        // entries can shift the projected messageIndex.
+        if (isFullscreenEnvEnabled() && direction === 'from') {
+          setMessages(old => {
+            const rawIdx = old.findIndex(m => m.uuid === message.uuid);
+            return [...old.slice(0, rawIdx === -1 ? 0 : rawIdx), ...postCompact];
+          });
+        } else {
+          setMessages(postCompact);
+        }
+        // Partial compact bypasses handleMessageFromStream — clear
+        // the auto-compact breaker and context-blocked flag.
+        setAutoCompactTrackingForSession(getSessionId(), undefined);
+        if (feature('PROACTIVE') || feature('KAIROS')) {
+          proactiveModule?.setContextBlocked(false);
+        }
+        setConversationId(randomUUID());
+        runPostCompactCleanup(context.options.querySource);
+        if (direction === 'from') {
+          const r = textForResubmit(message);
+          if (r) {
+            setInputValue(r.text);
+            setInputMode(r.mode);
+          }
+        }
+
+        // Show notification with ctrl+o hint
+        const historyShortcut = getShortcutDisplay('app:toggleTranscript', 'Global', 'ctrl+o');
+        addNotification({
+          key: 'summarize-ctrl-o-hint',
+          text: `Conversation summarized (${historyShortcut} for history)`,
+          priority: 'medium',
+          timeoutMs: 8000
+        });
+      }}
+      onRestoreMessage={handleRestoreMessage}
+      onClose={() => {
+        setIsMessageSelectorVisible(false);
+        setMessageSelectorPreselect(undefined);
+      }}
+    />
+  ) : null;
+  const isRewindModal = isFullscreenEnvEnabled() && focusedInputDialog === 'message-selector';
+  const centeredModal: React.ReactNode = isRewindModal
+    ? messageSelectorElement
+    : toolJsxCentered
+    ? toolJSX!.jsx
+    : null;
 
   // /diff docks beside the transcript. Docking needs fullscreen's fixed 1:1
   // cell grid to have a right edge; the 110-column gate lives inside DiffPane
@@ -5618,89 +5717,7 @@ export function REPL({
           {cursor &&
             // inputValue is REPL state; typed text survives the round-trip.
             <MessageActionsBar cursor={cursor} />}
-          {focusedInputDialog === 'message-selector' && <MessageSelector messages={messages} preselectedMessage={messageSelectorPreselect} onPreRestore={onCancel} onRestoreArchivedMessage={handleRestoreArchivedMessage} onRestoreCode={async (message: UserMessage) => {
-            await fileHistoryRewind((updater: (prev: FileHistoryState) => FileHistoryState) => {
-              setAppState(prev => ({
-                ...prev,
-                fileHistory: updater(prev.fileHistory)
-              }));
-            }, message.uuid);
-          }} onSummarize={async (message: UserMessage, feedback?: string, direction: PartialCompactDirection = 'from') => {
-            // Project snipped messages so the compact model
-            // doesn't summarize content that was intentionally removed.
-            const compactMessages = getMessagesAfterCompactBoundary(messages);
-            const messageIndex = compactMessages.indexOf(message);
-            if (messageIndex === -1) {
-              // Selected a snipped or pre-compact message that the
-              // selector still shows (REPL keeps full history for
-              // scrollback). Surface why nothing happened instead
-              // of silently no-oping.
-              setMessages(prev => [...prev, createSystemMessage('That message is no longer in the active context (snipped or pre-compact). Choose a more recent message.', 'warning')]);
-              return;
-            }
-            const newAbortController = createAbortController();
-            const context = getToolUseContext(compactMessages, [], newAbortController, mainLoopModel);
-            const appState = context.getAppState();
-            const defaultSysPrompt = await getSystemPrompt(context.options.tools, context.options.mainLoopModel, Array.from(appState.toolPermissionContext.additionalWorkingDirectories.keys()), context.options.mcpClients);
-            const systemPrompt = buildEffectiveSystemPrompt({
-              mainThreadAgentDefinition: undefined,
-              toolUseContext: context,
-              customSystemPrompt: context.options.customSystemPrompt,
-              defaultSystemPrompt: defaultSysPrompt,
-              appendSystemPrompt: context.options.appendSystemPrompt
-            });
-            const [userContext, systemContext] = await Promise.all([getUserContext(), getSystemContext()]);
-            const result = await partialCompactConversation(compactMessages, messageIndex, context, {
-              systemPrompt,
-              userContext,
-              systemContext,
-              toolUseContext: context,
-              forkContextMessages: compactMessages
-            }, feedback, direction);
-            const kept = result.messagesToKeep ?? [];
-            const ordered = direction === 'up_to' ? [...result.summaryMessages, ...kept] : [...kept, ...result.summaryMessages];
-            const postCompact = [result.boundaryMarker, ...ordered, ...(result.archivedRewindsMessage ? [result.archivedRewindsMessage] : []), ...result.attachments, ...result.hookResults];
-            // Fullscreen 'from' keeps scrollback; 'up_to' must not
-            // (old[0] unchanged + grown array means incremental
-            // useLogMessages path, so boundary never persisted).
-            // Find by uuid since old is raw REPL history and snipped
-            // entries can shift the projected messageIndex.
-            if (isFullscreenEnvEnabled() && direction === 'from') {
-              setMessages(old => {
-                const rawIdx = old.findIndex(m => m.uuid === message.uuid);
-                return [...old.slice(0, rawIdx === -1 ? 0 : rawIdx), ...postCompact];
-              });
-            } else {
-              setMessages(postCompact);
-            }
-            // Partial compact bypasses handleMessageFromStream — clear
-            // the auto-compact breaker and context-blocked flag.
-            setAutoCompactTrackingForSession(getSessionId(), undefined);
-            if (feature('PROACTIVE') || feature('KAIROS')) {
-              proactiveModule?.setContextBlocked(false);
-            }
-            setConversationId(randomUUID());
-            runPostCompactCleanup(context.options.querySource);
-            if (direction === 'from') {
-              const r = textForResubmit(message);
-              if (r) {
-                setInputValue(r.text);
-                setInputMode(r.mode);
-              }
-            }
-
-            // Show notification with ctrl+o hint
-            const historyShortcut = getShortcutDisplay('app:toggleTranscript', 'Global', 'ctrl+o');
-            addNotification({
-              key: 'summarize-ctrl-o-hint',
-              text: `Conversation summarized (${historyShortcut} for history)`,
-              priority: 'medium',
-              timeoutMs: 8000
-            });
-          }} onRestoreMessage={handleRestoreMessage} onClose={() => {
-            setIsMessageSelectorVisible(false);
-            setMessageSelectorPreselect(undefined);
-          }} />}
+          {!isFullscreenEnvEnabled() && messageSelectorElement}
         </Box>
         {isBuddyEnabled() && !(companionNarrow && isFullscreenEnvEnabled()) && companionVisible ? <CompanionSprite /> : null}
         {showAgentPanel ? <AgentsBesidePrompt /> : null}

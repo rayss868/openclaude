@@ -34,6 +34,7 @@ import { count } from '../utils/array.js';
 import { formatRelativeTimeAgo, truncate } from '../utils/format.js';
 import type { Theme } from '../utils/theme.js';
 import { Divider } from './design-system/Divider.js';
+import { useIsInsideModal } from '../context/modalContext.js';
 type RestoreOption = 'both' | 'conversation' | 'code' | 'summarize' | 'summarize_up_to' | 'nevermind';
 function isSummarizeOption(option: RestoreOption | null): option is 'summarize' | 'summarize_up_to' {
   return option === 'summarize' || option === 'summarize_up_to';
@@ -360,8 +361,9 @@ export function MessageSelector({
   }, [messageOptions, messages, currentUUID, fileHistory, isFileHistoryEnabled]);
   const canRestoreCode_0 = isFileHistoryEnabled && diffStatsForRestore?.filesChanged && diffStatsForRestore.filesChanged.length > 0;
   const showPickList = !error && !messageToRestore && !preselectedMessage && hasMessagesToSelect;
+  const insideModal = useIsInsideModal();
   return <Box flexDirection="column" width="100%">
-      <Divider color="suggestion" />
+      {!insideModal && <Divider color="suggestion" />}
       <Box flexDirection="column" marginX={1} gap={1}>
         <Text bold color="suggestion">
           Rewind

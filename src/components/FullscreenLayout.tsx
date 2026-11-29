@@ -18,9 +18,6 @@ import { isNullRenderingAttachment } from './messages/nullRenderingAttachments.j
 import PromptInputFooterSuggestions from './PromptInput/PromptInputFooterSuggestions.js';
 import type { StickyPrompt } from './VirtualMessageList.js';
 
-/** Rows of transcript context kept visible above the modal pane's ▔ divider. */
-const MODAL_TRANSCRIPT_PEEK = 2;
-
 /** Context for scroll-derived chrome (sticky header, pill). StickyTracker
  *  in VirtualMessageList writes via this instead of threading a callback
  *  up through Messages → REPL → FullscreenLayout. The setter is stable so
@@ -434,13 +431,47 @@ export function FullscreenLayout(t0) {
     }
     let t18;
     if ($[33] !== columns || $[34] !== modal || $[35] !== modalScrollRef || $[36] !== terminalRows) {
-      const modalPeek = terminalRows < 35 ? 0 : MODAL_TRANSCRIPT_PEEK;
-      const modalAvailableRows = terminalRows - modalPeek - (modalPeek > 0 ? 1 : 0);
-      t18 = modal != null && <ModalContext value={{
-        rows: modalAvailableRows,
-        columns: columns - 4,
-        scrollRef: modalScrollRef ?? null
-      }}><Box position="absolute" bottom={0} left={0} right={0} maxHeight={terminalRows - modalPeek} flexDirection="column" overflow="hidden" opaque={true}>{modalPeek > 0 && <Box flexShrink={0}><Text color="permission">{"\u2594".repeat(columns)}</Text></Box>}<Box flexDirection="column" paddingX={2} flexShrink={0} overflow="hidden">{modal}</Box></Box></ModalContext>;
+      const modalCardWidth = columns <= 60 ? Math.max(20, columns - 2) : Math.min(columns - 4, Math.max(50, Math.min(100, columns - 6)));
+      const modalMarginY = terminalRows <= 20 ? 0 : terminalRows <= 28 ? 1 : 2;
+      const modalMaxHeight = Math.max(8, terminalRows - (modalMarginY * 2));
+      const modalAvailableRows = Math.max(6, modalMaxHeight - 2);
+      const modalAvailableColumns = Math.max(20, modalCardWidth - 4);
+      t18 = modal != null && (
+        <ModalContext
+          value={{
+            rows: modalAvailableRows,
+            columns: modalAvailableColumns,
+            scrollRef: modalScrollRef ?? null,
+          }}
+        >
+          <Box
+            position="absolute"
+            top={0}
+            bottom={0}
+            left={0}
+            right={0}
+            height={terminalRows}
+            width={columns}
+            flexDirection="column"
+            alignItems="center"
+            justifyContent="center"
+            overflow="hidden"
+            opaque={true}
+          >
+            <Box
+              flexDirection="column"
+              borderStyle="round"
+              borderColor="permission"
+              width={modalCardWidth}
+              maxHeight={modalMaxHeight}
+              paddingX={2}
+              overflow="hidden"
+            >
+              {modal}
+            </Box>
+          </Box>
+        </ModalContext>
+      );
       $[33] = columns;
       $[34] = modal;
       $[35] = modalScrollRef;
