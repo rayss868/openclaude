@@ -167,6 +167,18 @@ export function detectProvider(modelOverride?: string): { name: string; model: s
 
 // ─── Main ─────────────────────────────────────────────────────────────────────
 
+export const LOGO_OPEN = [
+  '▄▀▀▄ █▀▀▄ █▀▀ █▄ █',
+  '█  █ █▄▄▀ █▀▀ █ ▀█',
+  ' ▀▀  █    ▀▀▀ ▀  ▀ ',
+]
+
+export const LOGO_CLAUDE = [
+  '▄▀▀ █   ▄▀▀▄ █  █ █▀▀▄ █▀▀',
+  '█   █   █▄▄█ █  █ █  █ █▀▀',
+  ' ▀▀ ▀▀▀ ▀  ▀  ▀▀  ▀▀▀  ▀▀▀',
+]
+
 export const LOGO_OC = [
   '▄▀▀▄   ▄▀▀',
   '█  █   █  ',
@@ -191,13 +203,21 @@ export function getStartupScreenLines(modelOverride?: string, cols?: number): st
   const out: string[] = []
   out.push('')
 
-  // 1. Sleek 3-line typographic logo with gradient
-  // On narrow/mobile terminals (< 54 cols), render "OC" monogram from the same font
-  const logo = isNarrow ? LOGO_OC : LOGO_OPEN_CLAUDE
-  const logoW = logo[0]!.length
-  const logoPad = centerPad(logoW)
-  for (const line of logo) {
-    out.push(logoPad + paintGradient(line, GRAD))
+  // 1. Sleek typographic block logo with sunset gradient
+  // On narrow/mobile terminals (< 54 cols), render 2-tier "OPEN" then "CLAUDE" with the exact same block font
+  if (isNarrow) {
+    for (const line of LOGO_OPEN) {
+      out.push(centerPad(line.length) + paintGradient(line, GRAD))
+    }
+    for (const line of LOGO_CLAUDE) {
+      out.push(centerPad(line.length) + paintGradient(line, GRAD))
+    }
+  } else {
+    const logoW = LOGO_OPEN_CLAUDE[0]!.length
+    const logoPad = centerPad(logoW)
+    for (const line of LOGO_OPEN_CLAUDE) {
+      out.push(logoPad + paintGradient(line, GRAD))
+    }
   }
 
   // 2. Tagline

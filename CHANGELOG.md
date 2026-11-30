@@ -7,7 +7,7 @@ Major UI overhaul introducing centered rounded popup cards for all modal dialogs
 ### Features
 
 * **spinner:** dynamic multi-pattern spinner featuring 30 curated animations from `cli-spinners` and AI themes (starBloom, orbital dots, growVertical, arc, etc.) that automatically re-rolls whenever the action verb/text changes.
-* **ui:** responsive compact "OC" monogram banner for narrow mobile terminals (< 54 cols) extracted from the core typographic block logo with centered layout, sunset gradient, and zero-wrap metadata display matching desktop design.
+* **ui:** responsive 2-tier "OPEN CLAUDE" typographic block banner for narrow mobile terminals (< 54 cols) retaining the full name and exact block font style centered with sunset gradient and zero-wrap layout.
 * **ui:** transform modal overlays into centered rounded card dialogs (`borderStyle="round"`, `borderColor="permission"`) with full-screen opaque backdrops, preventing background transcript and banner leakage.
 * **rewind:** route `/rewind` (and `Ctrl+O` MessageSelector) into the centered modal slot in fullscreen mode for a clean checkpoint/restore experience instead of bottom-bar squishing.
 * **mcp:** add dynamic windowed scrolling in `MCPListPanel` to smoothly display large server lists without terminal overflow.

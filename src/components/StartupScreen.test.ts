@@ -194,14 +194,15 @@ describe('printStartupScreen layout', () => {
     expect(lines.every(line => line.length <= 100)).toBe(true)
   })
 
-  test('renders compact OC logo on narrow mobile terminals (< 54 cols)', () => {
+  test('renders 2-tier OPEN CLAUDE block logo on narrow mobile terminals (< 54 cols)', () => {
     for (const columns of [40, 35]) {
       const out = renderStartupScreen(columns)
       const lines = out.split('\n').filter(line => line.length > 0)
 
       expect(out).toContain('openclaude v')
       expect(out).toContain('Ready — type /help')
-      expect(out).toContain('▄▀▀▄   ▄▀▀')
+      expect(out).toContain('▄▀▀▄ █▀▀▄ █▀▀ █▄ █') // OPEN
+      expect(out).toContain('▄▀▀ █   ▄▀▀▄ █  █ █▀▀▄ █▀▀') // CLAUDE
       expect(out).toContain('Provider')
       expect(out).toContain('Model')
       expect(out).toContain('Endpoint')
@@ -209,8 +210,8 @@ describe('printStartupScreen layout', () => {
       for (const line of lines) {
         expect(line.length).toBeLessThanOrEqual(columns)
       }
-      // Must not render wide 48-col block logo
-      expect(out).not.toContain('▄▀▀▄ █▀▀▄')
+      // Must not render single-line 47-col block logo
+      expect(out).not.toContain('▄▀▀▄ █▀▀▄ █▀▀ █▄ █   ▄▀▀')
     }
   })
 })
