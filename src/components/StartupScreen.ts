@@ -167,6 +167,74 @@ export function detectProvider(modelOverride?: string): { name: string; model: s
 
 // ─── Main ─────────────────────────────────────────────────────────────────────
 
+export const LOGO_OC_3D = [
+  '    ________        ________    ',
+  '  |\\   __  \\      |\\   ____\\   ',
+  '  \\ \\  \\|\\  \\     \\ \\  \\___|   ',
+  '   \\ \\  \\\\\\  \\     \\ \\  \\      ',
+  '    \\ \\  \\\\\\  \\     \\ \\  \\____ ',
+  '     \\ \\_______\\     \\ \\_______\\',
+  '      \\|_______|      \\|_______|',
+]
+
+function getCompactStartupScreenLines(
+  p: ReturnType<typeof detectProvider>,
+  palette: ReturnType<typeof resolveLogoPalette>,
+  columns: number,
+): string[] {
+  const ACCENT = palette.accent
+  const CREAM = palette.cream
+  const DIMCOL = palette.dim
+  const GRAD = palette.gradient
+
+  const ver =
+    typeof MACRO !== 'undefined'
+      ? (MACRO.DISPLAY_VERSION ?? MACRO.VERSION)
+      : '0.37.3-by-rayss'
+
+  const rawCwd = process.cwd()
+  const home = process.env.HOME || process.env.USERPROFILE || ''
+  const displayCwd = home && rawCwd.startsWith(home)
+    ? '~' + rawCwd.slice(home.length).replace(/^[\\/]/, '/')
+    : rawCwd
+
+  const centerPad = (visibleLen: number): string =>
+    ' '.repeat(Math.max(0, Math.floor((columns - visibleLen) / 2)))
+
+  const maxTextW = Math.max(10, columns - 4)
+  const truncateText = (text: string, maxW: number): string =>
+    text.length > maxW ? `${text.slice(0, Math.max(1, maxW - 1))}\u2026` : text
+
+  const out: string[] = ['']
+
+  // 1. 3D Isometric OC Logo with gradient
+  const logoW = LOGO_OC_3D[0]!.length
+  const logoPad = centerPad(logoW)
+  for (const line of LOGO_OC_3D) {
+    out.push(logoPad + paintGradient(line, GRAD))
+  }
+  out.push('')
+
+  // 2. Compact Metadata
+  const line1Title = `openclaude v${ver}`
+  const line2Model = `${p.name} \u00B7 ${p.model}`
+  const line3Cwd = displayCwd
+  const line4Ready = 'Ready \u2014 type /help'
+
+  const fitTitle = truncateText(line1Title, maxTextW)
+  const fitModel = truncateText(line2Model, maxTextW)
+  const fitCwd = truncateText(line3Cwd, maxTextW)
+  const fitReady = truncateText(line4Ready, maxTextW)
+
+  out.push(centerPad(fitTitle.length) + paint(fitTitle, ACCENT))
+  out.push(centerPad(fitModel.length) + paint(fitModel, CREAM))
+  out.push(centerPad(fitCwd.length) + DIM + paint(fitCwd, DIMCOL))
+  out.push(centerPad(fitReady.length) + DIM + paint(fitReady, DIMCOL))
+  out.push('')
+
+  return out
+}
+
 export function getStartupScreenLines(modelOverride?: string, cols?: number): string[] {
   const palette = resolveLogoPalette(getGlobalConfig().logoColor)
   const ACCENT = palette.accent
@@ -177,6 +245,10 @@ export function getStartupScreenLines(modelOverride?: string, cols?: number): st
 
   const p = detectProvider(modelOverride)
   const columns = cols || process.stdout.columns || 80
+
+  if (columns < 54) {
+    return getCompactStartupScreenLines(p, palette, columns)
+  }
   const centerPad = (visibleLen: number): string =>
     ' '.repeat(Math.max(0, Math.floor((columns - visibleLen) / 2)))
 

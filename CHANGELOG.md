@@ -2,10 +2,12 @@
 
 ## [0.37.3-by-rayss](https://github.com/rayss868/openclaude/compare/v0.37.2-by-rayss...v0.37.3-by-rayss) (2026-11-29)
 
-Major UI overhaul introducing centered rounded popup cards for all modal dialogs, routing `/rewind` into the modal system, and eliminating banner/transcript clipping on non-maximized terminals.
+Major UI overhaul introducing centered rounded popup cards for all modal dialogs, routing `/rewind` into the modal system, responsive 3D isometric startup screen for mobile terminals, dynamic multi-pattern AI spinner, and eliminating banner/transcript clipping on non-maximized terminals.
 
 ### Features
 
+* **spinner:** dynamic multi-pattern spinner featuring 30 curated animations from `cli-spinners` and AI themes (starBloom, orbital dots, growVertical, arc, etc.) that automatically re-rolls whenever the action verb/text changes.
+* **ui:** responsive compact 3D isometric "OC" monogram banner for narrow mobile terminals (< 54 cols) with centered layout, sunset gradient, and zero-wrap metadata display.
 * **ui:** transform modal overlays into centered rounded card dialogs (`borderStyle="round"`, `borderColor="permission"`) with full-screen opaque backdrops, preventing background transcript and banner leakage.
 * **rewind:** route `/rewind` (and `Ctrl+O` MessageSelector) into the centered modal slot in fullscreen mode for a clean checkpoint/restore experience instead of bottom-bar squishing.
 * **mcp:** add dynamic windowed scrolling in `MCPListPanel` to smoothly display large server lists without terminal overflow.
@@ -13,6 +15,7 @@ Major UI overhaul introducing centered rounded popup cards for all modal dialogs
 
 ### Bug Fixes
 
+* **ui:** fix startup banner clipping, wrapping, and ASCII distortion on small mobile screens (< 54 cols, such as Poco / Terax HP mode).
 * **ui:** eliminate sliced `OPEN CLAUDE` startup banner overlap when opening slash commands (`/mcp`, `/resume`, `/model`, `/config`).
 * **resume:** remove `rows / 2` height bottlenecks in `/resume` dialogs, enabling full terminal height utilization on compact windows.
 * **rewind:** suppress redundant top divider in `MessageSelector` when rendered inside modal context.
