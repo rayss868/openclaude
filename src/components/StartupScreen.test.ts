@@ -194,14 +194,21 @@ describe('printStartupScreen layout', () => {
     expect(lines.every(line => line.length <= 100)).toBe(true)
   })
 
-  test('renders compact 3D Isometric OC logo on narrow mobile terminals (< 54 cols)', () => {
+  test('renders compact OC logo on narrow mobile terminals (< 54 cols)', () => {
     for (const columns of [40, 35]) {
       const out = renderStartupScreen(columns)
       const lines = out.split('\n').filter(line => line.length > 0)
 
       expect(out).toContain('openclaude v')
       expect(out).toContain('Ready — type /help')
-      expect(out).toContain('________')
+      expect(out).toContain('▄▀▀▄   ▄▀▀')
+      expect(out).toContain('Provider')
+      expect(out).toContain('Model')
+      expect(out).toContain('Endpoint')
+      // Must not wrap or exceed columns
+      for (const line of lines) {
+        expect(line.length).toBeLessThanOrEqual(columns)
+      }
       // Must not render wide 48-col block logo
       expect(out).not.toContain('▄▀▀▄ █▀▀▄')
     }
