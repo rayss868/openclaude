@@ -8,6 +8,8 @@ import { FAST_MODE_MODEL_DISPLAY, isFastModeAvailable, isFastModeCooldown, isFas
 import { Box, Text, useInput, useTerminalFocus } from '../ink.js';
 import { useKeybindings } from '../keybindings/useKeybinding.js';
 import { useSearchInput } from '../hooks/useSearchInput.js';
+import { useTerminalSize } from '../hooks/useTerminalSize.js';
+import { useModalOrTerminalSize } from '../context/modalContext.js';
 import { SearchBox } from './SearchBox.js';
 import { useAppState, useSetAppState } from '../state/AppState.js';
 import { convertEffortValueToLevel, type EffortLevel, getAvailableEffortLevels, getDefaultEffortForModel, getInitialEffortSetting, modelSupportsEffort, modelSupportsMaxEffort, resolvePickerEffortPersistence, toPersistableEffort, type ReasoningControlContext } from '../utils/effort.js';
@@ -255,7 +257,12 @@ export function ModelPicker(t0) {
   }
   const initialFocusValue = t6;
   const [focusedValue, setFocusedValue] = useState(initialFocusValue ?? initialValue);
-  const visibleCount = Math.min(10, filteredSelectOptions.length);
+  const terminalSize = useTerminalSize();
+  const { rows: availableRows, columns: availableCols } = useModalOrTerminalSize(terminalSize);
+  const isNarrowModal = availableCols < 55;
+  const itemHeight = isNarrowModal ? 2 : 1;
+  const maxVisibleCount = Math.max(3, Math.min(10, Math.floor((availableRows - 9) / itemHeight)));
+  const visibleCount = Math.min(maxVisibleCount, filteredSelectOptions.length);
   const hiddenCount = Math.max(0, filteredSelectOptions.length - visibleCount);
   let t7;
   if ($[17] !== focusedValue || $[18] !== selectOptions) {
@@ -417,7 +424,10 @@ export function ModelPicker(t0) {
   } else {
     t15 = $[41];
   }
-  const t16 = headerText ?? "Switch between Claude models. Applies to this session and future OpenClaude sessions. For other/previous model names, specify with --model.";
+  const defaultHeader = isNarrowModal
+    ? "Switch between Claude models."
+    : "Switch between Claude models. Applies to this session and future OpenClaude sessions. For other/previous model names, specify with --model.";
+  const t16 = headerText ?? defaultHeader;
   let t17;
   if ($[42] !== t16) {
     t17 = <Text dimColor={true}>{t16}</Text>;

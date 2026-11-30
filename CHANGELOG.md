@@ -15,6 +15,10 @@ Major UI overhaul introducing centered rounded popup cards for all modal dialogs
 
 ### Bug Fixes
 
+* **modal:** fix modal responsiveness on narrow mobile terminals (< 60 cols) by dynamically switching `Select` options to a clean stacked layout when descriptions cannot fit side-by-side, eliminating vertical single-character text squishing.
+* **model-picker:** adapt visible option pagination and header text to available modal height and width, preventing modal overflow and clipping of shortcut hints.
+* **modal:** reduce mobile modal card padding (`paddingX={1}`) to give inner dialog content +4 columns of usable width.
+* **resume:** adapt `LogSelector` table column budget to inner modal width rather than raw terminal width.
 * **ui:** fix startup banner clipping, wrapping, and ASCII distortion on small mobile screens (< 54 cols, such as Poco / Terax HP mode).
 * **ui:** eliminate sliced `OPEN CLAUDE` startup banner overlap when opening slash commands (`/mcp`, `/resume`, `/model`, `/config`).
 * **resume:** remove `rows / 2` height bottlenecks in `/resume` dialogs, enabling full terminal height utilization on compact windows.

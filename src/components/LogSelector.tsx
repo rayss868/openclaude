@@ -19,7 +19,7 @@ import { getBranch } from '../utils/git.js';
 import { getLogDisplayTitle } from '../utils/log.js';
 import { getFirstMeaningfulUserMessageTextContent, getSessionIdFromLog, isCustomTitleEnabled, saveCustomTitle } from '../utils/sessionStorage.js';
 import { unlink } from 'fs/promises';
-import { useIsInsideModal } from '../context/modalContext.js';
+import { useIsInsideModal, useModalOrTerminalSize } from '../context/modalContext.js';
 import { resolveSessionFilePath } from '../utils/sessionStoragePortable.js';
 import { getTheme } from '../utils/theme.js';
 import { ConfigurableShortcutHint } from './ConfigurableShortcutHint.js';
@@ -257,7 +257,8 @@ export function LogSelector(t0: LogSelectorProps) {
   const maxHeight = t1 === undefined ? Infinity : t1;
   const showAllProjects = t2 === undefined ? false : t2;
   const terminalSize = useTerminalSize();
-  const columns = forceWidth === undefined ? terminalSize.columns : forceWidth;
+  const modalSize = useModalOrTerminalSize(terminalSize);
+  const columns = forceWidth === undefined ? modalSize.columns : forceWidth;
   const exitState = useExitOnCtrlCDWithKeybindings(onCancel);
   const isTerminalFocused = useTerminalFocus();
   let t3;

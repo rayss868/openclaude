@@ -4,6 +4,8 @@ import React, { type ReactNode, useEffect, useRef, useState } from 'react';
 import { useDeclaredCursor } from '../../ink/hooks/use-declared-cursor.js';
 import { stringWidth } from '../../ink/stringWidth.js';
 import { Ansi, Box, Text } from '../../ink.js';
+import { useTerminalSize } from '../../hooks/useTerminalSize.js';
+import { useModalOrTerminalSize } from '../../context/modalContext.js';
 import { count } from '../../utils/array.js';
 import type { PastedContent } from '../../utils/config.js';
 import type { ImageDimensions } from '../../utils/imageResizer.js';
@@ -227,6 +229,8 @@ export function Select(t0) {
   const layout = t4 === undefined ? "compact" : t4;
   const disableSelection = t5 === undefined ? false : t5;
   const inlineDescriptions = t6 === undefined ? false : t6;
+  const terminalSize = useTerminalSize();
+  const { columns: availableWidth } = useModalOrTerminalSize(terminalSize);
   const [imagesSelected, setImagesSelected] = useState(false);
   const [selectedImageIndex, setSelectedImageIndex] = useState(0);
   let t7;
@@ -563,6 +567,64 @@ export function Select(t0) {
           t19 = $[63];
         }
         const maxLabelWidth = Math.max(...optionData.map(t19));
+        const canFitTwoColumns = availableWidth >= maxLabelWidth + 18 && availableWidth >= 55;
+        if (!canFitTwoColumns) {
+          t17 = (
+            <Box {...styles.container()}>
+              {optionData.map(data_0 => {
+                if (data_0.option.type === "input") {
+                  return null;
+                }
+                const optionColor_1 = data_0.isOptionDisabled
+                  ? undefined
+                  : data_0.option.color ?? (data_0.isSelected ? "success" : data_0.isFocused ? "suggestion" : undefined);
+                return (
+                  <Box key={String(data_0.option.value)} flexDirection="column" flexShrink={0}>
+                    <SelectOption
+                      isFocused={data_0.isFocused}
+                      isSelected={data_0.isSelected}
+                      shouldShowDownArrow={data_0.shouldShowDownArrow}
+                      shouldShowUpArrow={data_0.shouldShowUpArrow}
+                      onMouseEnter={() => {
+                        if (!isDisabled) {
+                          state.focusOption(data_0.option.value);
+                        }
+                      }}
+                      onClick={() => {
+                        if (isDisabled) return;
+                        state.focusOption(data_0.option.value);
+                        if (data_0.isOptionDisabled || disableSelection === true) return;
+                        onChange?.(data_0.option.value);
+                      }}
+                    >
+                      <>
+                        {!hideIndexes && (
+                          <Text dimColor={true}>{`${data_0.index}.`.padEnd(maxIndexWidth_1 + 1)}</Text>
+                        )}
+                        <Text dimColor={data_0.isOptionDisabled} color={optionColor_1}>
+                          {data_0.label}
+                        </Text>
+                        {data_0.isSelected && <Text color="success"> {figures.tick}</Text>}
+                      </>
+                    </SelectOption>
+                    {data_0.option.description && (
+                      <Box paddingLeft={hideIndexes ? 2 : maxIndexWidth_1 + 2}>
+                        <Text
+                          wrap="wrap"
+                          dimColor={data_0.isOptionDisabled || data_0.option.dimDescription !== false}
+                          color={optionColor_1}
+                        >
+                          <Ansi>{data_0.option.description}</Ansi>
+                        </Text>
+                      </Box>
+                    )}
+                  </Box>
+                );
+              })}
+            </Box>
+          );
+          break bb0;
+        }
         let t20;
         if ($[64] !== hideIndexes || $[65] !== maxIndexWidth_1 || $[66] !== maxLabelWidth) {
           t20 = data_0 => {

@@ -431,11 +431,15 @@ export function FullscreenLayout(t0) {
     }
     let t18;
     if ($[33] !== columns || $[34] !== modal || $[35] !== modalScrollRef || $[36] !== terminalRows) {
-      const modalCardWidth = columns <= 60 ? Math.max(20, columns - 2) : Math.min(columns - 4, Math.max(50, Math.min(100, columns - 6)));
+      const isNarrow = columns <= 60;
+      const modalCardPaddingX = isNarrow ? 1 : 2;
+      const modalCardWidth = isNarrow
+        ? Math.max(16, columns <= 48 ? Math.max(16, columns - 1) : columns - 2)
+        : Math.min(columns - 4, Math.max(50, Math.min(100, columns - 6)));
       const modalMarginY = terminalRows <= 20 ? 0 : terminalRows <= 28 ? 1 : 2;
       const modalMaxHeight = Math.max(8, terminalRows - (modalMarginY * 2));
       const modalAvailableRows = Math.max(6, modalMaxHeight - 2);
-      const modalAvailableColumns = Math.max(20, modalCardWidth - 4);
+      const modalAvailableColumns = Math.max(14, modalCardWidth - 2 - (modalCardPaddingX * 2));
       t18 = modal != null && (
         <ModalContext
           value={{
@@ -464,7 +468,7 @@ export function FullscreenLayout(t0) {
               borderColor="permission"
               width={modalCardWidth}
               maxHeight={modalMaxHeight}
-              paddingX={2}
+              paddingX={modalCardPaddingX}
               overflow="hidden"
             >
               {modal}
