@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.37.4-by-rayss](https://github.com/rayss868/openclaude/compare/v0.37.3-by-rayss...v0.37.4-by-rayss) (2026-11-30)
+
+Mobile UX refinement release: full two-tier "OPEN CLAUDE" typographic banner for narrow terminals, fully responsive modal dialogs and Select lists on mobile-sized screens.
+
+### Features
+
+* **ui:** replace mobile "OC" monogram with full 2-tier "OPEN CLAUDE" block banner (OPEN 18 cols / CLAUDE 26 cols) using the exact desktop block font, centered with sunset gradient and zero-wrap layout on 35–54 col terminals.
+
+### Bug Fixes
+
+* **modal:** fix modal responsiveness on narrow mobile terminals (< 60 cols) by dynamically switching `Select` options to a clean stacked layout when descriptions cannot fit side-by-side, eliminating vertical single-character text squishing.
+* **model-picker:** adapt visible option pagination and header text to available modal height and width, preventing modal overflow and clipping of shortcut hints.
+* **modal:** reduce mobile modal card padding (`paddingX={1}`) to give inner dialog content +4 columns of usable width.
+* **resume:** adapt `LogSelector` table column budget to inner modal width rather than raw terminal width.
+
 ## [0.37.3-by-rayss](https://github.com/rayss868/openclaude/compare/v0.37.2-by-rayss...v0.37.3-by-rayss) (2026-11-29)
 
 Major UI overhaul introducing centered rounded popup cards for all modal dialogs, routing `/rewind` into the modal system, responsive 3D isometric startup screen for mobile terminals, dynamic multi-pattern AI spinner, and eliminating banner/transcript clipping on non-maximized terminals.
