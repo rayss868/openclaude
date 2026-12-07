@@ -53,6 +53,9 @@ import {
   recordSpeculationAccept,
   recordTranscript,
   removeTranscriptMessage,
+  removeTranscriptMessageWithRelink,
+  removeTranscriptMessagesWithRelink,
+  relinkRemovedTranscriptLines,
   resetTranscriptRewriteHooksForTesting,
   resetProjectForTesting,
   saveCustomTitle,
@@ -82,6 +85,110 @@ let originalDiagnosticsFile: string | undefined
 function line(uuid: UUID, extra: Record<string, unknown> = {}): string {
   return JSON.stringify({ type: 'test', uuid, ...extra })
 }
+
+test('relinkRemovedTranscriptLines removes a reply and repairs child parents', () => {
+  const parent = '10000000-0000-4000-8000-000000000001' as UUID
+  const target = '10000000-0000-4000-8000-000000000002' as UUID
+  const child = '10000000-0000-4000-8000-000000000003' as UUID
+  const input = [
+    JSON.stringify({ type: 'user', uuid: parent, parentUuid: null }),
+    JSON.stringify({ type: 'assistant', uuid: target, parentUuid: parent }),
+    JSON.stringify({ type: 'user', uuid: child, parentUuid: target }),
+  ]
+
+  const output = relinkRemovedTranscriptLines(input, target)
+
+  expect(output?.lines.map(entry => JSON.parse(entry))).toEqual([
+    { type: 'user', uuid: parent, parentUuid: null },
+    { type: 'user', uuid: child, parentUuid: parent },
+  ])
+})
+
+test('relinkRemovedTranscriptLines drops tool_result rows owned by the reply', () => {
+  const parent = '10000000-0000-4000-8000-000000000001' as UUID
+  const target = '10000000-0000-4000-8000-000000000002' as UUID
+  const toolResult = '10000000-0000-4000-8000-000000000003' as UUID
+  const child = '10000000-0000-4000-8000-000000000004' as UUID
+  const input = [
+    JSON.stringify({ type: 'user', uuid: parent, parentUuid: null }),
+    JSON.stringify({ type: 'assistant', uuid: target, parentUuid: parent }),
+    JSON.stringify({
+      type: 'user',
+      uuid: toolResult,
+      parentUuid: target,
+      sourceToolAssistantUUID: target,
+    }),
+    JSON.stringify({ type: 'assistant', uuid: child, parentUuid: toolResult }),
+  ]
+
+  const output = relinkRemovedTranscriptLines(input, target)
+
+  expect(output?.lines.map(entry => JSON.parse(entry))).toEqual([
+    { type: 'user', uuid: parent, parentUuid: null },
+    { type: 'assistant', uuid: child, parentUuid: parent },
+  ])
+  expect(output?.dropped.sort()).toEqual([target, toolResult].sort())
+})
+
+test('removeTranscriptMessageWithRelink drops the reply and keeps resume chain intact', async () => {
+  const target = '10000000-0000-4000-8000-000000000002' as UUID
+  const first = message(KEEP_1, 'keep one')
+  const removed = message(target, 'remove me')
+  const last = message(KEEP_2, 'keep two')
+  const filePath = await useTranscript(
+    `${JSON.stringify({ ...first, parentUuid: null })}\n` +
+      `${JSON.stringify({ ...removed, parentUuid: KEEP_1 })}\n` +
+      `${JSON.stringify({ ...last, parentUuid: target })}\n`,
+  )
+
+  await removeTranscriptMessageWithRelink(target)
+  await flushSessionStorage()
+
+  const loaded = await loadTranscriptFile(filePath, { keepAllLeaves: true })
+  expect(loaded.messages.has(target)).toBe(false)
+  expect(loaded.messages.get(KEEP_2)?.parentUuid).toBe(KEEP_1)
+  expect(
+    buildConversationChain(loaded.messages, loaded.messages.get(KEEP_2)!).map(
+      entry => entry.uuid,
+    ),
+  ).toEqual([KEEP_1, KEEP_2])
+})
+
+test('removeTranscriptMessagesWithRelink drops multiple selected replies and repairs resume chain', async () => {
+  const reply1 = '10000000-0000-4000-8000-000000000002' as UUID
+  const reply2 = '10000000-0000-4000-8000-000000000003' as UUID
+  const first = message(KEEP_1, 'keep one')
+  const removed1 = message(reply1, 'remove one')
+  const removed2 = message(reply2, 'remove two')
+  const last = message(KEEP_2, 'keep two')
+  const filePath = await useTranscript(
+    `${JSON.stringify({ ...first, parentUuid: null })}\n` +
+      `${JSON.stringify({ ...removed1, parentUuid: KEEP_1 })}\n` +
+      `${JSON.stringify({ ...removed2, parentUuid: reply1 })}\n` +
+      `${JSON.stringify({ ...last, parentUuid: reply2 })}\n`,
+  )
+
+  await removeTranscriptMessagesWithRelink([reply1, reply2])
+  await flushSessionStorage()
+
+  const loaded = await loadTranscriptFile(filePath, { keepAllLeaves: true })
+  expect(loaded.messages.has(reply1)).toBe(false)
+  expect(loaded.messages.has(reply2)).toBe(false)
+  expect(loaded.messages.get(KEEP_2)?.parentUuid).toBe(KEEP_1)
+  expect(
+    buildConversationChain(loaded.messages, loaded.messages.get(KEEP_2)!).map(
+      entry => entry.uuid,
+    ),
+  ).toEqual([KEEP_1, KEEP_2])
+})
+
+test('relinkRemovedTranscriptLines preserves malformed lines and returns null for missing targets', () => {
+  const target = '10000000-0000-4000-8000-000000000002' as UUID
+  expect(
+    relinkRemovedTranscriptLines(['{bad json}', line(target)], target)?.lines,
+  ).toEqual(['{bad json}'])
+  expect(relinkRemovedTranscriptLines(['{bad json}'], target)).toBeNull()
+})
 
 function message(uuid: UUID, content: string): Message {
   return {

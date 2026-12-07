@@ -778,6 +778,12 @@ async function* queryLoop(
   // premature wrap-up (e.g. calling TaskComplete before reading a submit
   // verdict), while still letting a genuinely-finished turn end.
   let hasCalledTaskComplete = false
+  // Normalized text of the last assistant message that was already nudged.
+  // If the model answers a nudge with the same text again, it is repeating
+  // itself without acting — nudging again only burns API calls (observed 11+
+  // identical "I will check..." responses). Mirrors the loop-local pattern of
+  // hasExecutedTools above.
+  let lastNudgedAssistantText: string | undefined = undefined
   // Request-only context can be invalidated by a full conversation rewrite.
   // Keep it outside the loop so that invalidation survives every retry state.
   let requestOnlyMessages = params.requestOnlyMessages
@@ -2691,6 +2697,18 @@ async function* queryLoop(
           )
 
           if (shouldNudge) {
+            const normalized = lastText.trim().toLowerCase().replace(/\s+/g, ' ')
+            if (normalized === lastNudgedAssistantText) {
+              logForDebugging(
+                `Suppressed continuation nudge: model repeated the same response "${lastText.slice(-120)}" without acting`,
+              )
+              yield createSystemMessage(
+                'OpenClaude stopped the turn because the AI repeated the same response without doing anything. Send a message to continue or press Esc to intervene.',
+                'warning',
+              )
+              return { reason: 'completed' }
+            }
+            lastNudgedAssistantText = normalized
             const nudgeCount = state.continuationNudgeCount + 1
             logForDebugging(
               `Continuation nudge triggered (${nudgeCount}/${MAX_CONTINUATION_NUDGES}): ${nudgeReason} detected in "${lastText.slice(-120)}" without tool calls`,
@@ -2835,6 +2853,21 @@ async function* queryLoop(
           )
           return { reason: 'completed' }
         }
+        const normalizedForNudge = lastTextForNudge
+          .trim()
+          .toLowerCase()
+          .replace(/\s+/g, ' ')
+        if (normalizedForNudge === lastNudgedAssistantText) {
+          logForDebugging(
+            `Suppressed TaskComplete nudge: model repeated the same response "${lastTextForNudge.slice(-120)}" without acting`,
+          )
+          yield createSystemMessage(
+            'OpenClaude stopped the turn because the AI repeated the same response without doing anything. Send a message to continue or press Esc to intervene.',
+            'warning',
+          )
+          return { reason: 'completed' }
+        }
+        lastNudgedAssistantText = normalizedForNudge
         const nudgeCount = state.continuationNudgeCount + 1
         logForDebugging(
           `TaskComplete nudge triggered (${nudgeCount}/${MAX_CONTINUATION_NUDGES}): stopped after tool execution without TaskComplete`,

@@ -71,4 +71,14 @@ describe('syncItemKeys', () => {
       }),
     ).toEqual(['p', 'a', 'b'])
   })
+
+  test('rebuilds when a message is inserted before the previous tail (e.g. tool_result)', () => {
+    const p = { k: 'p' }
+    const edit = { k: 'edit' }
+    const bash = { k: 'bash' }
+    const result = { k: 'edit_result' }
+    expect(
+      syncItemKeys(['p', 'edit', 'bash'], [p, edit, bash], [p, edit, result, bash], key, off),
+    ).toEqual(['p', 'edit', 'edit_result', 'bash'])
+  })
 })

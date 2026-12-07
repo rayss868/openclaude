@@ -208,6 +208,7 @@ const useScheduledTasks = require('../hooks/useScheduledTasks.js').useScheduledT
 /* eslint-enable @typescript-eslint/no-require-imports */
 import { isAgentSwarmsEnabled } from '../utils/agentSwarmsEnabled.js';
 import { decideStreamingTextUpdate } from './streamingTextPublish.js';
+import { dedupeMessagesByUuid } from '../utils/dedupeRepeatedAssistantText.js';
 import type { SandboxAskCallback, NetworkHostPattern } from '../utils/sandbox/sandbox-adapter.js';
 import { type IDEExtensionInstallationStatus, closeOpenDiffs, getConnectedIdeClient, type IdeType } from '../utils/ide.js';
 import { useIDEIntegration } from '../hooks/useIDEIntegration.js';
@@ -1367,26 +1368,33 @@ export function REPL({
       previousMessages: prev,
       nextMessages: next
     } = applyInterruptionCorrectionAwareMessageUpdate(messagesRef, action, interruptionCorrectionTracker);
-    if (next.length < userInputBaselineRef.current) {
+    // Collapse rows that share a uuid. Two sources cause this: a replayed
+    // message from a resumed session, and the same assistant response being
+    // appended twice when a stream settles. Both inflate the rendered
+    // transcript and make React render sibling rows with the same key. The
+    // transcript writer already dedupes by uuid, so filtering here restores
+    // the invariant the UI assumes: one row per uuid.
+    const deduped = dedupeMessagesByUuid(next);
+    if (deduped.length < userInputBaselineRef.current) {
       // Shrank (compact/rewind/clear) — clamp so placeholderText's length
       // check can't go stale.
       userInputBaselineRef.current = 0;
-    } else if (next.length > prev.length && userMessagePendingRef.current) {
+    } else if (deduped.length > prev.length && userMessagePendingRef.current) {
       // Grew while the submitted user message hasn't landed yet. If the
       // added messages don't include it (bridge status, hook results,
       // scheduled tasks landing async during processUserInputBase), bump
       // baseline so the placeholder stays visible. Once the user message
       // lands, stop tracking — later additions (assistant stream) should
       // not re-show the placeholder.
-      const delta = next.length - prev.length;
-      const added = prev.length === 0 || next[0] === prev[0] ? next.slice(-delta) : next.slice(0, delta);
+      const delta = deduped.length - prev.length;
+      const added = prev.length === 0 || deduped[0] === prev[0] ? deduped.slice(-delta) : deduped.slice(0, delta);
       if (added.some(isHumanTurn)) {
         userMessagePendingRef.current = false;
       } else {
-        userInputBaselineRef.current = next.length;
+        userInputBaselineRef.current = deduped.length;
       }
     }
-    rawSetMessages(next);
+    rawSetMessages(deduped);
   }, [interruptionCorrectionTracker]);
   // Capture the baseline message count alongside the placeholder text so
   // the render can hide it once displayedMessages grows past the baseline.
@@ -3156,7 +3164,17 @@ export function REPL({
           return [...oldMessages, newMessage];
         });
       } else {
-        setMessages(oldMessages => [...oldMessages, newMessage]);
+        setMessages(oldMessages => {
+          // Refuse a duplicate assistant reply at the source. Resuming a session
+          // can replay a row the store already holds (same uuid), and the query
+          // loop can re-deliver the same text after a nudge. Both would render
+          // as the same paragraph twice, so drop them here rather than only
+          // filtering at render time.
+          if (newMessage.type === 'assistant' && newMessage.uuid && oldMessages.some(m => m.uuid === newMessage.uuid)) {
+            return oldMessages;
+          }
+          return [...oldMessages, newMessage];
+        });
       }
       // Block ticks on API errors to prevent tick → error → tick
       // runaway loops (e.g., auth failure, rate limit, blocking limit).

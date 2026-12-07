@@ -107,7 +107,7 @@ export function _resetTmuxControlModeProbeForTesting(): void {
 
 /**
  * Whether fullscreen (flicker-free) mode is enabled. Env var takes highest
- * precedence, then the `flickerFreeMode` config setting, then defaults to on.
+ * precedence, then the `flickerFreeMode` config setting, then defaults to off.
  * Users can enable via `/config` instead of setting the env.
  *
  * Priority order:
@@ -115,7 +115,7 @@ export function _resetTmuxControlModeProbeForTesting(): void {
  *   CLAUDE_CODE_NO_FLICKER=1  → always on (overrides tmux -CC guard too)
  *   tmux -CC detected         → off (corrupts terminal state)
  *   config flickerFreeMode    → on/off per user preference
- *   default                   → on
+ *   default                   → off
  *
  * Mouse hover/click is not a separate toggle: it rides on alt-screen tracking.
  * Claude Code 2.1.331 wires it the same way — `<AlternateScreen
@@ -146,7 +146,7 @@ export function isFullscreenEnvEnabled(): boolean {
   // `/config` without having to set an env var.
   const configValue = getGlobalConfig().flickerFreeMode
   if (configValue !== undefined) return configValue
-  return true
+  return false
 }
 
 /**

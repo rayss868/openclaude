@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.37.5-by-rayss](https://github.com/rayss868/openclaude/compare/v0.37.4-by-rayss...v0.37.5-by-rayss) (2026-12-07)
+
+Stability and transcript-hygiene release: eliminates duplicate assistant replies across query loops, live state, and rendering; introduces `/delete-parsial-schat` with atomic session replacement; hardens Ink scroll fast-path and key synchronization; and adds Gemini Vertex / MiniMax / provider-selection utilities.
+
+### Features
+
+* **transcript:** add `/delete-parsial-schat` command and `replyDeletion` helper to select and remove specific AI replies (including associated `tool_result` rows) while keeping the session resume chain intact.
+* **providers:** add `gemini-vertex` vendor integration (`CLAUDE_CODE_USE_GEMINI_VERTEX`), centralized `PROVIDER_SELECTION_FLAGS` registry, cross-wire `tool_use` ID sanitization (`toolUseIds`), and `minimaxCatalog` filtering.
+
+### Bug Fixes
+
+* **query:** end the turn instead of re-nudging when the model answers a continuation or `TaskComplete` nudge with the same text, so a repeated reply no longer burns identical API calls.
+* **transcript:** drop repeated assistant text at render time (`dedupeRepeatedAssistantText`), skipping `system`, `tool_use`, and `tool_result` rows when comparing, so a conclusion restated after tool work is collapsed to a single paragraph.
+* **transcript:** collapse rows that share a `uuid` in the live message array (`REPL.tsx`) and guard source appends against duplicate assistant UUIDs.
+* **session:** add `removedMessageUuids` tombstones and atomic transcript replacement in `sessionStorage` so deleted replies do not reappear on subsequent sync-walks.
+* **renderer:** restrict Ink scroll fast-path to pure scrolls or bottom-only dirty growth (`isBottomOnlyDirty`) and detect `middleInserted` items in `syncItemKeys`, preventing stale rows and key collisions on mid-list updates.
+* **config:** change default `flickerFreeMode` from `true` to `false` in `Config` and `isFullscreenEnvEnabled`.
+
+### Tests & Docs
+
+* add unit and integration tests for Ink renderer, atomic session storage replacement, `syncItemKeys`, duplicate assistant text deduplication, `providerSelectionFlags`, `minimaxCatalog`, `gemini-vertex` routing, `toolUseIds`, proxy `NO_PROXY`, Windows paths, updater recovery, and VS Code extension chat/session/resume flows, plus design specs and plans in `docs/`.
+
 ## [0.37.4-by-rayss](https://github.com/rayss868/openclaude/compare/v0.37.3-by-rayss...v0.37.4-by-rayss) (2026-11-30)
 
 Mobile UX refinement release: full two-tier "OPEN CLAUDE" typographic banner for narrow terminals, fully responsive modal dialogs and Select lists on mobile-sized screens.

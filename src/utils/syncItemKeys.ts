@@ -18,10 +18,16 @@ export function syncItemKeys<M>(
     wasRekeyOnChange?: boolean
   },
 ): string[] {
+  const prevTailIdx = prevMessages.length - 1
+  const middleInserted =
+    messages.length > prevMessages.length &&
+    prevTailIdx >= 0 &&
+    messages[prevTailIdx] !== prevMessages[prevTailIdx]
   if (
     opts.itemKeyChanged ||
     messages.length < keys.length ||
     messages[0] !== prevMessages[0] ||
+    middleInserted ||
     ((opts.rekeyOnChange || opts.wasRekeyOnChange) && messages !== prevMessages)
   ) {
     return messages.map(m => itemKey(m))

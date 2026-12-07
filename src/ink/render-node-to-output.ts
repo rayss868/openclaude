@@ -943,11 +943,17 @@ function renderNodeToOutput(
           const scrollHeight = contentYoga.getComputedHeight()
           const prevHeight = contentCached?.height ?? scrollHeight
           const heightDelta = scrollHeight - prevHeight
+          const hasRemoved = pendingClears.has(content)
+          const pureScroll = heightDelta === 0 && !hasRemoved
+          const bottomOnlyGrowth =
+            hint !== null &&
+            hint.delta > 0 &&
+            heightDelta === hint.delta &&
+            !hasRemoved &&
+            isBottomOnlyDirty(content, scrollTop)
           const safeForFastPath =
             !hint ||
-            (!DISABLE_SCROLL_FAST_PATH &&
-              (heightDelta === 0 ||
-                (hint.delta > 0 && heightDelta === hint.delta)))
+            (!DISABLE_SCROLL_FAST_PATH && (pureScroll || bottomOnlyGrowth))
           // scrollHint is set above when hint is captured. If safeForFastPath
           // is false the full path renders a next.screen that doesn't match
           // the DECSTBM shift — emitting DECSTBM leaves stale rows (seen as
@@ -1418,6 +1424,25 @@ function blitEscapingAbsoluteDescendants(
     // Recurse — absolute descendants can be nested arbitrarily deep
     blitEscapingAbsoluteDescendants(elem, output, prevScreen, px, py, pw, ph)
   }
+}
+
+function isBottomOnlyDirty(content: DOMElement, scrollTop: number): boolean {
+  let seenDirty = false
+  for (const child of content.childNodes) {
+    if (!isElementNode(child)) continue
+    const cy = child.yogaNode
+    if (cy && cy.getComputedTop() + cy.getComputedHeight() <= scrollTop) {
+      // Culled children above the viewport never had their initial dirty flag
+      // cleared; ignore them so they don't look like middle-growth.
+      continue
+    }
+    if (child.dirty) {
+      seenDirty = true
+    } else if (seenDirty && nodeCache.has(child)) {
+      return false
+    }
+  }
+  return true
 }
 
 // Render children of a scroll container with viewport culling.

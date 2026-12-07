@@ -1018,6 +1018,7 @@ class Project {
   currentSessionFork: ForkMetadataEntry | undefined
 
   sessionFile: string | null = null
+  readonly removedMessageUuids = new Set<UUID>()
   // A conversation can start without a file when persistence is disabled.
   private hasStartedSession = false
   // Entries buffered while sessionFile is null, keyed by their transcript path
@@ -1367,6 +1368,10 @@ class Project {
         }
       : undefined
     this.sessionFile = null
+    // Deleted-reply tombstones are scoped to one transcript. A UUID can only
+    // collide with another session's messages under --fork, and a forked
+    // transcript legitimately re-inherits it.
+    this.removedMessageUuids.clear()
     // The "current session only" metadata caches must not survive the move to
     // another session: reAppendSessionMetadata would otherwise write them into
     // the next session's transcript. The CLI already paired
@@ -1791,7 +1796,8 @@ class Project {
         if (
           message.type === 'user' &&
           'sourceToolAssistantUUID' in message &&
-          message.sourceToolAssistantUUID
+          message.sourceToolAssistantUUID &&
+          !this.removedMessageUuids.has(message.sourceToolAssistantUUID)
         ) {
           effectiveParentUuid = message.sourceToolAssistantUUID
         }
@@ -1864,7 +1870,10 @@ class Project {
             // Replay tracking is best-effort and must not affect transcript writes.
           }
         }
-        if (isChainParticipant(message)) {
+        // Do not advance the chain cursor onto a message the user deleted —
+        // the next message would otherwise parent off a UUID that is not on
+        // disk, truncating the chain on resume.
+        if (isChainParticipant(message) && !this.removedMessageUuids.has(message.uuid)) {
           parentUuid = message.uuid
         }
       }
@@ -2045,6 +2054,11 @@ class Project {
       if (entry.type === 'queue-operation') {
         // Queue operations are always appended to the session file
         void this.enqueueWrite(sessionFile, entry)
+      } else if (isTranscriptMessage(entry) && this.removedMessageUuids.has(entry.uuid)) {
+        // A reply the user deleted mid-session. The renderer still holds the
+        // surviving tail, so useLogMessages' sync-walk can re-append it (the
+        // load-time cache still lists it). Without this guard the deletion
+        // would silently come back on the next append.
       } else if (isTranscriptMessage(entry)) {
         // At this point, entry must be a TranscriptMessage (user/assistant/attachment/system)
         // All other entry types have been handled above
@@ -2082,7 +2096,7 @@ class Project {
             // UUID the main thread hasn't written yet → 409 when main writes it.
             messageSet.add(entry.uuid)
 
-            if (isTranscriptMessage(entry)) {
+            if (isTranscriptMessage(entry) && !this.removedMessageUuids.has(entry.uuid)) {
               await this.persistToRemote(sessionId, entry)
             }
           }
@@ -2293,6 +2307,7 @@ export async function recordTranscript(
   const cleanedMessages = cleanMessagesForLogging(messages, allMessages)
   const sessionId = getSessionId() as UUID
   const messageSet = await getSessionMessages(sessionId)
+  for (const uuid of getProject().removedMessageUuids) messageSet.delete(uuid)
   const newMessages: typeof cleanedMessages = []
   let startingParentUuid: UUID | undefined = startingParentUuidHint
   let seenNewMessage = false
@@ -2349,7 +2364,140 @@ export async function recordQueueOperation(queueOp: QueueOperationMessage) {
  * Used when a tombstone is received for an orphaned message.
  */
 export async function removeTranscriptMessage(targetUuid: UUID): Promise<void> {
-  await getProject().removeMessageByUuid(targetUuid)
+  const project = getProject()
+  project.removedMessageUuids.add(targetUuid)
+  await project.removeMessageByUuid(targetUuid)
+  clearSessionMessagesCache()
+}
+
+type TranscriptLineEntry = {
+  uuid?: UUID
+  parentUuid?: UUID | null
+  sourceToolAssistantUUID?: UUID
+  [key: string]: unknown
+}
+
+/**
+ * Pure half of removeTranscriptMessageWithRelink: take the raw JSONL lines,
+ * drop the target entry, and repoint any child's parentUuid at the removed
+ * entry's parent. A tool_use reply owns its tool_result rows, so those rows
+ * are dropped too; otherwise they would reference an assistant that no longer
+ * exists. Returns null when the target is absent (a sidechain row or an
+ * already-pruned span) so the caller can skip the rewrite entirely.
+ * Unparseable lines are preserved verbatim.
+ */
+export function relinkRemovedTranscriptLines(
+  lines: readonly string[],
+  targetUuidOrUuids: UUID | readonly UUID[],
+  additionalDroppedUuids: ReadonlySet<string> = new Set(),
+): { lines: string[]; dropped: UUID[] } | null {
+  const targets = new Set<UUID>(
+    Array.isArray(targetUuidOrUuids) ? targetUuidOrUuids : [targetUuidOrUuids],
+  )
+  if (targets.size === 0) return null
+
+  const parsed = lines.map(raw => {
+    try {
+      return jsonParse(raw) as TranscriptLineEntry
+    } catch {
+      return null
+    }
+  })
+  const hasTarget = parsed.some(entry => entry?.uuid && targets.has(entry.uuid))
+  if (!hasTarget) return null
+
+  const dropped = new Set<UUID>(targets)
+  for (const entry of parsed) {
+    if (
+      entry?.sourceToolAssistantUUID &&
+      targets.has(entry.sourceToolAssistantUUID) &&
+      entry.uuid
+    ) {
+      dropped.add(entry.uuid)
+    }
+  }
+  for (const uuid of additionalDroppedUuids) {
+    dropped.add(uuid as UUID)
+  }
+  const parentOf = new Map<UUID, UUID | null>()
+  for (const entry of parsed) {
+    if (entry?.uuid) parentOf.set(entry.uuid, entry.parentUuid ?? null)
+  }
+  // Walk up past every dropped ancestor, so a chain of removed rows still
+  // lands on the nearest surviving parent.
+  const resolveParent = (uuid: UUID | null): UUID | null => {
+    const seen = new Set<UUID>()
+    let current = uuid
+    while (current && dropped.has(current) && !seen.has(current)) {
+      seen.add(current)
+      current = parentOf.get(current) ?? null
+    }
+    return current
+  }
+
+  const out: string[] = []
+  for (let i = 0; i < lines.length; i++) {
+    const entry = parsed[i]
+    if (entry?.uuid && dropped.has(entry.uuid)) continue
+    if (entry?.parentUuid && dropped.has(entry.parentUuid)) {
+      out.push(
+        jsonStringify({ ...entry, parentUuid: resolveParent(entry.parentUuid) }),
+      )
+    } else {
+      out.push(lines[i]!)
+    }
+  }
+  return { lines: out, dropped: [...dropped] }
+}
+
+/**
+ * Remove one mid-conversation message and relink its children's parentUuid to
+ * the removed row's parent. Tombstoning alone leaves `parentUuid` pointers
+ * dangling, so buildConversationChain stops at the gap and resume silently
+ * drops everything after the deleted reply.
+ */
+export async function removeTranscriptMessageWithRelink(
+  targetUuid: UUID,
+  additionalDroppedUuids: ReadonlySet<string> = new Set(),
+): Promise<void> {
+  return removeTranscriptMessagesWithRelink([targetUuid], additionalDroppedUuids)
+}
+
+export async function removeTranscriptMessagesWithRelink(
+  targetUuids: readonly UUID[],
+  additionalDroppedUuids: ReadonlySet<string> = new Set(),
+): Promise<void> {
+  if (targetUuids.length === 0) return
+  const project = getProject()
+  const sessionFile = project.sessionFile
+  if (sessionFile === null) return
+  for (const targetUuid of targetUuids) {
+    project.removedMessageUuids.add(targetUuid)
+  }
+
+  // Removal and relink must be one atomic rewrite: relinking needs the
+  // targets' own parentUuid, which is gone once the lines are deleted.
+  try {
+    if ((await stat(sessionFile)).size > MAX_TOMBSTONE_REWRITE_BYTES) {
+      logForDebugging('Skipping delete relink: session file too large')
+      return
+    }
+    const contents = await readFile(sessionFile, 'utf8')
+    const lines = contents.split('\n').filter(line => line.trim())
+    const relinked = relinkRemovedTranscriptLines(
+      lines,
+      targetUuids,
+      additionalDroppedUuids,
+    )
+    if (!relinked) return
+    for (const uuid of relinked.dropped) project.removedMessageUuids.add(uuid)
+    await project.replaceTranscriptFile(sessionFile, relinked.lines.join('\n') + '\n')
+    clearSessionMessagesCache()
+  } catch (error) {
+    // Deletion already applied in the UI; a failed relink leaves the old
+    // transcript intact rather than corrupting it.
+    logForDebugging(`Transcript relink after delete failed: ${error}`)
+  }
 }
 
 export async function recordFileHistorySnapshot(

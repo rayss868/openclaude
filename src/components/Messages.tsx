@@ -25,6 +25,7 @@ import { collapseHookSummaries } from '../utils/collapseHookSummaries.js';
 import { collapseReadSearchGroups } from '../utils/collapseReadSearch.js';
 import { collapseTeammateShutdowns } from '../utils/collapseTeammateShutdowns.js';
 import { getGlobalConfig } from '../utils/config.js';
+import { dedupeRepeatedAssistantText } from '../utils/dedupeRepeatedAssistantText.js';
 import { isEnvTruthy } from '../utils/envUtils.js';
 import { assembleFocusRows, selectFocusView, unseenDividerIndex } from '../utils/focusView.js';
 import { isFullscreenEnvEnabled } from '../utils/fullscreen.js';
@@ -44,7 +45,6 @@ import { OffscreenFreeze } from './OffscreenFreeze.js';
 import type { ToolUseConfirm } from './permissions/PermissionRequest.js';
 import { StatusNotices } from './StatusNotices.js';
 import { StartupScreenBanner } from './StartupScreen.js';
-import { isFullscreenEnvEnabled } from '../utils/fullscreen.js';
 import type { JumpHandle } from './VirtualMessageList.js';
 
 // Memoed logo header: this box is the FIRST sibling before all MessageRows
@@ -523,7 +523,11 @@ const MessagesImpl = ({
       replyToolNames: new Set(dropTextToolNames),
       syntheticToolUseIds: new Set(syntheticStreamingToolUseMessages.flatMap(m => m.message.content.flatMap(b => b.type === 'tool_use' ? [b.id] : [])))
     })) : briefFiltered;
-    const messagesToShow = shouldTruncate ? focusFiltered.slice(-MAX_MESSAGES_TO_SHOW_IN_TRANSCRIPT_MODE) : focusFiltered;
+    // Drop verbatim-repeat assistant replies before grouping. Covers both the
+    // live append path and resume, where the duplicate is already on disk and
+    // an append-time guard never sees it.
+    const dedupedMessages = dedupeRepeatedAssistantText(focusFiltered);
+    const messagesToShow = shouldTruncate ? dedupedMessages.slice(-MAX_MESSAGES_TO_SHOW_IN_TRANSCRIPT_MODE) : dedupedMessages;
     const hasTruncatedMessages = shouldTruncate && focusFiltered.length > MAX_MESSAGES_TO_SHOW_IN_TRANSCRIPT_MODE;
     const {
       messages: groupedMessages
