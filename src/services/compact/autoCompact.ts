@@ -4,6 +4,7 @@ import { getSdkBetas } from '../../bootstrap/state.js'
 import type { QuerySource } from '../../constants/querySource.js'
 import type { ToolUseContext } from '../../Tool.js'
 import type { Message } from '../../types/message.js'
+import { resolveAutoCompactTokenPercent } from '../../utils/autoCompactTokenPercent.js'
 import { getGlobalConfig } from '../../utils/config.js'
 import {
   getContextWindowForModel,
@@ -227,16 +228,20 @@ export function getAutoCompactThreshold(model: string): number {
   )
   const autocompactThreshold = effectiveContextWindow - buffer
 
-  // Override for easier testing of autocompact
-  const envPercent = process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE
-  if (envPercent) {
-    const parsed = parseFloat(envPercent)
-    if (!isNaN(parsed) && parsed > 0 && parsed <= 100) {
-      const percentageThreshold = Math.floor(
-        effectiveContextWindow * (parsed / 100),
-      )
-      return Math.min(percentageThreshold, autocompactThreshold)
-    }
+  // Token-percent trigger: a saved /config percentage takes precedence over
+  // the environment override. The percentage is of effective context and is
+  // earlier-only: it never postpones the normal threshold. Honor both the
+  // fork's legacy CLAUDE_* name and upstream's OPENCLAUDE_* name.
+  const percent = resolveAutoCompactTokenPercent(
+    getGlobalConfig().autoCompactTokenPercent,
+    process.env.OPENCLAUDE_AUTOCOMPACT_PCT_OVERRIDE ??
+      process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE,
+  )
+  if (percent !== undefined) {
+    const percentageThreshold = Math.floor(
+      effectiveContextWindow * (percent / 100),
+    )
+    return Math.min(percentageThreshold, autocompactThreshold)
   }
 
   return autocompactThreshold

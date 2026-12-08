@@ -921,7 +921,22 @@ fractional, or malformed values fall back to the `200` default. An
 The legacy `OPENCLAUDE_MAX_ACTIVE_MESSAGES` environment variable is honored
 when the setting is unset or `off`. An explicit numeric setting takes
 precedence over that legacy value. `OPENCLAUDE_MAX_ACTIVE_MESSAGES_HARD_CAP`
-overrides the safety cap on the unset path; set it to `0` only for diagnostics.
+can override the safety cap; set it to `0` only for diagnostics.
+
+### Token-percent compaction
+
+Select **Token-percent compaction** in `/config` to auto-compact earlier, at a
+percentage of effective context. Presets run from `50%` through `90%`; a
+whole-number value from `1` through `99` saved as `"autoCompactTokenPercent"`
+in `~/.openclaude.json` is also kept. The setting only moves compaction
+earlier: OpenClaude uses the lower of the percentage threshold and the normal
+threshold. It does not turn auto-compact on or off.
+
+A saved percentage takes precedence over the
+`OPENCLAUDE_AUTOCOMPACT_PCT_OVERRIDE` environment variable (the legacy
+`CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` name is also honored). **Default / use
+environment** clears the saved value, so that variable applies when set and
+the normal threshold applies otherwise.
 
 ### Long-session memory guard validation
 
