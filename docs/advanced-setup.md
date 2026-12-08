@@ -910,7 +910,12 @@ Message-count compaction defaults to `200` messages. Select
 **Message-count compaction** to choose a different threshold (`100`, `500`, or
 `1000`), or set it to `off` to disable message-count compaction entirely —
 including the built-in hard cap, which is part of the same guard. Token-based
-auto-compaction is unaffected and stays active as the backstop. An
+auto-compaction is unaffected and stays active as the backstop. A custom whole
+number of at least `100` saved as `maxMessagesCompactionThreshold` in the
+global config (for example `"350"`) is also honored, stays selectable in
+`/config`, and is limited to the active-message hard cap when that cap is
+enabled; `/config` shows the capped value in that case. Smaller, negative,
+fractional, or malformed values fall back to the `200` default. An
 `OPENCLAUDE_MAX_ACTIVE_MESSAGES` override still applies when configured.
 
 The legacy `OPENCLAUDE_MAX_ACTIVE_MESSAGES` environment variable is honored
