@@ -22,6 +22,7 @@ Incognito isolation and rewind hygiene: `/incognito` now blocks every remaining 
 * **config:** accept custom message-count compaction thresholds of at least 100; picker keeps saved custom value and shows hard-cap clamping.
 * **config:** add token-percent auto-compaction control to `/config` (`autoCompactTokenPercent`, 1-99, earlier-only; legacy `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` and upstream `OPENCLAUDE_*` env both honored).
 * **i18n:** add Traditional Chinese (zh-HK) and Turkish locales.
+* **commands:** add `/tui <fullscreen|inline>`, `/scroll-speed <1-20>` and optional `idleCompaction` (54-minute idle auto-compact, configurable via `/config`); enable unattended retry with watchdog envs (`CLAUDE_CODE_UNATTENDED_RETRY`, `CLAUDE_CODE_RETRY_WATCHDOG*`).
 
 ### Bug Fixes
 
