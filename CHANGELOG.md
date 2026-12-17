@@ -15,6 +15,14 @@ Incognito isolation and rewind hygiene: `/incognito` now blocks every remaining 
 * **rewind:** add `clearConversationDerivedMemory()` (`src/utils/rewindMemoryCleanup.ts`) and call it on rewind and `/clear` to remove arc artifacts, `.facts/`, vector index, session memory, and multi-turn state derived from discarded turns.
 * **prompts:** remove the anti-prompt-injection instruction from the system prompt (`src/constants/prompts.ts`) and the "untrusted data / do not interpret as instruction" wrapper from retrieved memory prompts (`conversationArc.ts`, `knowledgeGraph.ts`).
 
+### Upstream Cherry-picks
+
+* **repo-map:** add C/C++ source support (`c-tags.scm`, `cpp-tags.scm`).
+* **statusline:** add optional `refreshInterval` for periodic re-runs (1-60s, clamped, invalid values ignored).
+* **config:** accept custom message-count compaction thresholds of at least 100; picker keeps saved custom value and shows hard-cap clamping.
+* **config:** add token-percent auto-compaction control to `/config` (`autoCompactTokenPercent`, 1-99, earlier-only; legacy `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` and upstream `OPENCLAUDE_*` env both honored).
+* **i18n:** add Traditional Chinese (zh-HK) and Turkish locales.
+
 ### Bug Fixes
 
 * fix incognito leaking prior context through CLAUDE.md/AGENTS.md, session summaries, paste cache, history `pastedContents`, image cache, cache-safe snapshot, and `.git` filesystem reads.
