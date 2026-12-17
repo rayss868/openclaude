@@ -12,6 +12,7 @@ import { getCanonicalName } from './model/model.js'
 import { getModelCapability } from './model/modelCapabilities.js'
 import { resolveAntModel } from './model/antModels.js'
 import { getActiveProviderProfile } from './providerProfiles.js'
+import { getInitialSettings } from './settings/settings.js'
 
 // Model context window size (200k tokens for all models right now)
 export const MODEL_CONTEXT_WINDOW_DEFAULT = 200_000
@@ -265,6 +266,15 @@ export function getContextWindowForModel(
     }
     warnUnknownIntegrationRuntimeLimits(model)
     return OPENAI_FALLBACK_CONTEXT_WINDOW
+  }
+
+  const globalMaxContextWindow = getInitialSettings().maxContextWindow
+  if (
+    typeof globalMaxContextWindow === 'number' &&
+    Number.isFinite(globalMaxContextWindow) &&
+    globalMaxContextWindow > 0
+  ) {
+    return globalMaxContextWindow
   }
 
   const cap = getModelCapability(model)

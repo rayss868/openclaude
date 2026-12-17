@@ -222,5 +222,8 @@
   "allowScripts": {
     "protobufjs@7.6.4": true,
     "sharp@0.34.5": true
-  }
+  },
+  "trustedDependencies": [
+    "protobufjs"
+  ]
 }

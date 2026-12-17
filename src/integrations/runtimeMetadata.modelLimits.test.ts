@@ -116,17 +116,22 @@ test('resolveModelRuntimeLimits resolves a prefix settings key', async () => {
   expect(limits.contextWindow).toBe(333_333)
 })
 
-test('resolveModelRuntimeLimits keeps the model context window over settings maxContextWindow', async () => {
+test('resolveModelRuntimeLimits lets settings maxContextWindow override hardcoded model context window', async () => {
   mockSettings = { maxContextWindow: 500_000 }
   const { resolveModelRuntimeLimits } = await importFresh()
 
-  const limits = resolveModelRuntimeLimits({
+  const gpt4oLimits = resolveModelRuntimeLimits({
     model: 'gpt-4o',
     baseUrl: 'https://api.openai.com/v1',
     processEnv: { OPENAI_BASE_URL: 'https://api.openai.com/v1' },
   })
+  expect(gpt4oLimits.contextWindow).toBe(500_000)
 
-  expect(limits.contextWindow).toBe(128_000)
+  const minimaxLimits = resolveModelRuntimeLimits({
+    model: 'minimax-m2.7',
+    processEnv: { CLAUDE_CODE_USE_OPENAI: '1' },
+  })
+  expect(minimaxLimits.contextWindow).toBe(500_000)
 })
 
 test('resolveModelRuntimeLimits falls back to settings maxContextWindow for an unknown model', async () => {

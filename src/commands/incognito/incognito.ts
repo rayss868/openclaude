@@ -2,6 +2,8 @@ import { clearConversation } from '../clear/conversation.js'
 import type { LocalCommandCall } from '../../types/command.js'
 import { isIncognitoEnabled, setIncognitoEnabled } from '../../utils/incognito.js'
 import { clearSystemPromptSections } from '../../constants/systemPromptSections.js'
+import { resetGitFileWatcher } from '../../utils/git/gitFilesystem.js'
+import { getIsGit } from '../../utils/git.js'
 
 const USAGE = `Usage: /incognito [on|off|status]
 
@@ -34,6 +36,10 @@ export const call: LocalCommandCall = async (args, context) => {
   setIncognitoEnabled(enabled)
   // The memoized sections and context caches still hold the pre-toggle prompt.
   clearSystemPromptSections()
+  // Stop the .git watcher and drop cached branch/HEAD values so the toggle
+  // takes effect immediately in both directions.
+  resetGitFileWatcher()
+  getIsGit.cache.clear?.()
 
   await clearConversation({ ...context, preserveMcp: true })
 

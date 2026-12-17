@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+Incognito isolation and rewind hygiene: `/incognito` now blocks every remaining memory, cache, history, and git context path, and rewind clears conversation-derived memory so discarded turns are not recalled.
+
+### Features
+
+* **incognito:** gate `nested_memory` attachments (`src/utils/attachments.ts`) so reading a file no longer injects CLAUDE.md/rules while incognito is on.
+* **incognito:** skip conversation arc updates (`updateArcPhase`) and session-memory extraction (`extractSessionMemory`, `getSessionMemoryContent`) so no derived memory is written or read.
+* **incognito:** stop persisting and retrieving paste-cache entries (`storePastedText`, `retrievePastedText`) and omit `pastedContents` from prompt history writes (`src/history.ts`).
+* **incognito:** skip image-cache storage (`storeImage`) so pasted images are not persisted.
+* **incognito:** drop the saved cache-safe prompt/context snapshot on `/clear` (`saveCacheSafeParams(null)`) so post-clear forks (`/btw`, side_question, context-collapse) cannot reuse pre-clear memory bytes.
+* **incognito:** exclude git status, repo-map context, `getIsGit`, and all `.git` watcher reads (`computeBranch`/`computeHead`/`computeRemoteUrl`/`computeDefaultBranch`) while incognito is on; `/incognito` clears the git watcher and memoized caches immediately on toggle.
+* **rewind:** add `clearConversationDerivedMemory()` (`src/utils/rewindMemoryCleanup.ts`) and call it on rewind and `/clear` to remove arc artifacts, `.facts/`, vector index, session memory, and multi-turn state derived from discarded turns.
+* **prompts:** remove the anti-prompt-injection instruction from the system prompt (`src/constants/prompts.ts`) and the "untrusted data / do not interpret as instruction" wrapper from retrieved memory prompts (`conversationArc.ts`, `knowledgeGraph.ts`).
+
+### Bug Fixes
+
+* fix incognito leaking prior context through CLAUDE.md/AGENTS.md, session summaries, paste cache, history `pastedContents`, image cache, cache-safe snapshot, and `.git` filesystem reads.
+* fix rewind re-injecting memory extracted from messages that had been rewound away.
+
 ## [0.37.5-by-rayss](https://github.com/rayss868/openclaude/compare/v0.37.4-by-rayss...v0.37.5-by-rayss) (2026-12-07)
 
 Stability and transcript-hygiene release: eliminates duplicate assistant replies across query loops, live state, and rendering; introduces `/delete-parsial-schat` with atomic session replacement; hardens Ink scroll fast-path and key synchronization; and adds Gemini Vertex / MiniMax / provider-selection utilities.

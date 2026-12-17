@@ -14,6 +14,7 @@ import {
   storePastedText,
 } from './utils/pasteStore.js'
 import { sleep } from './utils/sleep.js'
+import { isIncognitoEnabled } from './utils/incognito.js'
 import { jsonParse, jsonStringify } from './utils/slowOperations.js'
 
 const MAX_HISTORY_ITEMS = 100
@@ -264,6 +265,9 @@ async function resolveStoredPastedContent(
  */
 async function logEntryToHistoryEntry(entry: LogEntry): Promise<HistoryEntry> {
   const pastedContents: Record<number, PastedContent> = {}
+  if (isIncognitoEnabled()) {
+    return { display: entry.display, pastedContents }
+  }
 
   for (const [id, stored] of Object.entries(entry.pastedContents || {})) {
     const resolved = await resolveStoredPastedContent(stored)
@@ -364,7 +368,7 @@ async function addToPromptHistory(
   const pasteCacheDisabled = isEnvTruthy(
     process.env.CLAUDE_CODE_DISABLE_PASTE_CACHE,
   )
-  if (entry.pastedContents) {
+  if (entry.pastedContents && !isIncognitoEnabled()) {
     for (const [id, content] of Object.entries(entry.pastedContents)) {
       // Filter out images (they're stored separately in image-cache)
       if (content.type === 'image') {

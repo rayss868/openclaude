@@ -16,6 +16,7 @@ import { unwatchFile, watchFile } from 'fs'
 import { readdir, readFile, stat } from 'fs/promises'
 import { join, resolve } from 'path'
 import { waitForScrollIdle } from '../../bootstrap/state.js'
+import { isIncognitoEnabled } from '../incognito.js'
 import { registerCleanup } from '../cleanupRegistry.js'
 import { getCwd } from '../cwd.js'
 import { findGitRoot } from '../git.js'
@@ -340,6 +341,9 @@ class GitFileWatcher {
   private cache = new Map<string, CacheEntry<unknown>>()
 
   async ensureStarted(): Promise<void> {
+    if (isIncognitoEnabled()) {
+      return
+    }
     if (this.initialized) {
       return
     }
@@ -498,6 +502,7 @@ class GitFileWatcher {
 const gitWatcher = new GitFileWatcher()
 
 async function computeBranch(): Promise<string> {
+  if (isIncognitoEnabled()) return 'HEAD'
   const gitDir = await resolveGitDir()
   if (!gitDir) {
     return 'HEAD'
@@ -510,6 +515,7 @@ async function computeBranch(): Promise<string> {
 }
 
 async function computeHead(): Promise<string> {
+  if (isIncognitoEnabled()) return ''
   const gitDir = await resolveGitDir()
   if (!gitDir) {
     return ''
@@ -525,6 +531,7 @@ async function computeHead(): Promise<string> {
 }
 
 async function computeRemoteUrl(): Promise<string | null> {
+  if (isIncognitoEnabled()) return null
   const gitDir = await resolveGitDir()
   if (!gitDir) {
     return null
@@ -542,6 +549,7 @@ async function computeRemoteUrl(): Promise<string | null> {
 }
 
 async function computeDefaultBranch(): Promise<string> {
+  if (isIncognitoEnabled()) return 'main'
   const gitDir = await resolveGitDir()
   if (!gitDir) {
     return 'main'

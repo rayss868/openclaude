@@ -546,22 +546,14 @@ export function resolveModelRuntimeLimits(options: {
 
   // Precedence (high → low):
   // 1. exact env override
-  // 2. built-in route catalog (so `:cloud` variants keep their catalog cap over
-  //    a broad base-model env *prefix*)
-  // 3. env *prefix* override
-  // 4. settings.json `modelLimits` (explicit user pin)
-  // 5. discovery cache
-  // 6. model descriptor default
-  // 7. settings.json global `maxContextWindow` (fallback only: the model's own
-  //    window always wins; this applies when no per-model value is known)
-  // Discovery stays authoritative over the descriptor: a gateway's advertised
-  // `context_length` is the endpoint's real cap (it may legitimately be a
-  // smaller deployment/tenant limit for a globally larger model), and the
-  // OpenAI-compatible response carries no signal that would let us tell a
-  // synthetic gateway default apart from a real cap. Users whose gateway
-  // advertises a wrong window pin it via an exact env override, `modelLimits`
-  // for an uncatalogued model, or `/set-context-window`; each applicable
-  // override sits above discovery here.
+  // 2. env *prefix* override (when no built-in route catalog entry claims the
+  //    variant, so `:cloud` variants keep their catalog cap over a broad
+  //    base-model env prefix)
+  // 3. settings.json `modelLimits` (explicit user pin)
+  // 4. settings.json global `maxContextWindow` (global user override, beats hardcoded model limits)
+  // 5. built-in route catalog
+  // 6. discovery cache
+  // 7. model descriptor default
   // Keep `settings` strictly below `prefix` so a broad env-prefix override is
   // never silently overtaken by a settings entry — matching the scalar
   // getOpenAIContextWindow, where env (exact or prefix) beats settings.
@@ -569,17 +561,21 @@ export function resolveModelRuntimeLimits(options: {
   return {
     contextWindow:
       externalContextWindow.exact ??
-      catalogEntry?.contextWindow ??
-      externalContextWindow.prefix ??
+      (catalogEntry?.contextWindow !== undefined
+        ? undefined
+        : externalContextWindow.prefix) ??
       externalContextWindow.settings ??
+      settings.maxContextWindow ??
+      catalogEntry?.contextWindow ??
       cachedCatalogEntry?.contextWindow ??
-      modelDescriptor?.contextWindow ??
-      settings.maxContextWindow,
+      modelDescriptor?.contextWindow,
     maxOutputTokens:
       externalMaxOutputTokens.exact ??
-      catalogEntry?.maxOutputTokens ??
-      externalMaxOutputTokens.prefix ??
+      (catalogEntry?.maxOutputTokens !== undefined
+        ? undefined
+        : externalMaxOutputTokens.prefix) ??
       externalMaxOutputTokens.settings ??
+      catalogEntry?.maxOutputTokens ??
       cachedCatalogEntry?.maxOutputTokens ??
       modelDescriptor?.maxOutputTokens,
   }

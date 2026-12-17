@@ -28,6 +28,7 @@ import { resetSentSkillNames } from '../../utils/attachments.js'
 import { clearCommandPrefixCaches } from '../../utils/bash/commands.js'
 import { resetGetMemoryFilesCache } from '../../utils/claudemd.js'
 import { clearRepositoryCaches } from '../../utils/detectRepository.js'
+import { saveCacheSafeParams } from '../../utils/forkedAgent.js'
 import { clearResolveGitDirCache } from '../../utils/git/gitFilesystem.js'
 import { clearStoredImagePaths } from '../../utils/imageStore.js'
 import { clearSessionEnvVars } from '../../utils/sessionEnvVars.js'
@@ -53,6 +54,9 @@ export function clearSessionCaches(
   getUserContext.cache.clear?.()
   getSystemContext.cache.clear?.()
   getGitStatus.cache.clear?.()
+  // Drop the saved prompt/context snapshot so post-clear forks (/btw,
+  // side_question, context-collapse) don't reuse pre-clear memory bytes.
+  saveCacheSafeParams(null)
   getSessionStartDate.cache.clear?.()
   // Clear file suggestion caches (for @ mentions)
   clearFileSuggestionCaches()

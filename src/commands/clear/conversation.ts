@@ -47,6 +47,7 @@ import {
 } from '../../utils/task/diskOutput.js'
 import { getCurrentWorktreeSession } from '../../utils/worktree.js'
 import { clearSessionCaches } from './caches.js'
+import { clearConversationDerivedMemory } from '../../utils/rewindMemoryCleanup.js'
 
 export async function clearConversation({
   setMessages,
@@ -137,6 +138,7 @@ export async function clearConversation({
   // tasks (invoked skills, pending permission callbacks, dump state, cache-break
   // tracking) is retained so those agents keep functioning.
   clearSessionCaches(preservedAgentIds)
+  clearConversationDerivedMemory()
 
   setCwd(getOriginalCwd())
   readFileState.clear()

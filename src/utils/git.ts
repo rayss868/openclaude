@@ -19,6 +19,7 @@ import {
   resolveGitDir,
 } from './git/gitFilesystem.js'
 import { logError } from './log.js'
+import { isIncognitoEnabled } from './incognito.js'
 import { memoizeWithLRU } from './memoize.js'
 import { whichSync } from './which.js'
 
@@ -216,6 +217,9 @@ export const gitExe = memoize((): string => {
 })
 
 export const getIsGit = memoize(async (): Promise<boolean> => {
+  if (isIncognitoEnabled()) {
+    return false
+  }
   const startTime = Date.now()
   logForDiagnosticsNoPII('info', 'is_git_check_started')
 

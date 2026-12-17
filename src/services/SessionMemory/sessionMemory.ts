@@ -39,6 +39,7 @@ import {
 import { sequential } from '../../utils/sequential.js'
 import { asSystemPrompt } from '../../utils/systemPromptType.js'
 import { getTokenUsage, tokenCountWithEstimation } from '../../utils/tokens.js'
+import { isIncognitoEnabled } from '../../utils/incognito.js'
 import { logEvent } from '../analytics/index.js'
 import { isAutoCompactEnabled } from '../compact/autoCompact.js'
 import {
@@ -277,6 +278,10 @@ const extractSessionMemory = sequential(async function (
   // Only run session memory on main REPL thread
   if (querySource !== 'repl_main_thread') {
     // Don't log this - it's expected for subagents, teammates, etc.
+    return
+  }
+
+  if (isIncognitoEnabled()) {
     return
   }
 

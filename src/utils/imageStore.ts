@@ -5,6 +5,7 @@ import type { PastedContent } from './config.js'
 import { logForDebugging } from './debug.js'
 import { getClaudeConfigHomeDir } from './envUtils.js'
 import { getFsImplementation } from './fsOperations.js'
+import { isIncognitoEnabled } from './incognito.js'
 
 const IMAGE_STORE_DIR = 'image-cache'
 const MAX_STORED_IMAGE_PATHS = 200
@@ -54,7 +55,7 @@ export function cacheImagePath(content: PastedContent): string | null {
 export async function storeImage(
   content: PastedContent,
 ): Promise<string | null> {
-  if (content.type !== 'image') {
+  if (content.type !== 'image' || isIncognitoEnabled()) {
     return null
   }
 

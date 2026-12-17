@@ -97,6 +97,9 @@ export const getGitStatus = memoize(async (): Promise<string | null> => {
     // Avoid cycles in tests
     return null
   }
+  if (isIncognitoEnabled()) {
+    return null
+  }
 
   const startTime = Date.now()
   logForDiagnosticsNoPII('info', 'git_status_started')
@@ -176,6 +179,7 @@ export const getRepoMapContext = memoize(
     const runtimeEnabled = isEnvTruthy(process.env.REPO_MAP)
     if (!feature('REPO_MAP') && !runtimeEnabled) return null
     if (isBareMode()) return null
+    if (isIncognitoEnabled()) return null
     if (isEnvTruthy(process.env.CLAUDE_CODE_REMOTE)) return null
 
     try {

@@ -247,6 +247,7 @@ import { isAgentSwarmsEnabled } from './agentSwarmsEnabled.js'
 import { findRelevantMemories } from '../memdir/findRelevantMemories.js'
 import { memoryAge, memoryFreshnessText } from '../memdir/memoryAge.js'
 import { getAutoMemPath, isAutoMemoryEnabled } from '../memdir/paths.js'
+import { isIncognitoEnabled } from './incognito.js'
 import { getAgentMemoryDir } from '../tools/AgentTool/agentMemory.js'
 import {
   readUnreadMessages,
@@ -1989,6 +1990,10 @@ async function getNestedMemoryAttachmentsForFile(
 ): Promise<Attachment[]> {
   const attachments: Attachment[] = []
 
+  if (isIncognitoEnabled()) {
+    return attachments
+  }
+
   try {
     // Early return if path is not in allowed working path
     if (!pathInAllowedWorkingPath(filePath, appState.toolPermissionContext)) {
@@ -2521,6 +2526,11 @@ async function getNestedMemoryAttachments(
 
   const appState = toolUseContext.getAppState()
   const attachments: Attachment[] = []
+
+  if (isIncognitoEnabled()) {
+    toolUseContext.nestedMemoryAttachmentTriggers.clear()
+    return attachments
+  }
 
   for (const filePath of toolUseContext.nestedMemoryAttachmentTriggers) {
     const nestedAttachments = await getNestedMemoryAttachmentsForFile(

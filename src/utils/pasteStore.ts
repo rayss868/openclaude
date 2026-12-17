@@ -3,6 +3,7 @@ import { mkdir, readdir, readFile, stat, unlink, writeFile } from 'fs/promises'
 import { join } from 'path'
 import { logForDebugging } from './debug.js'
 import { getClaudeConfigHomeDir } from './envUtils.js'
+import { isIncognitoEnabled } from './incognito.js'
 import { isENOENT } from './errors.js'
 
 const PASTE_STORE_DIR = 'paste-cache'
@@ -38,6 +39,7 @@ export async function storePastedText(
   hash: string,
   content: string,
 ): Promise<void> {
+  if (isIncognitoEnabled()) return
   try {
     const dir = getPasteStoreDir()
     await mkdir(dir, { recursive: true })
@@ -57,6 +59,7 @@ export async function storePastedText(
  * Returns null if not found or on error.
  */
 export async function retrievePastedText(hash: string): Promise<string | null> {
+  if (isIncognitoEnabled()) return null
   try {
     const pastePath = getPastePath(hash)
     return await readFile(pastePath, { encoding: 'utf8' })

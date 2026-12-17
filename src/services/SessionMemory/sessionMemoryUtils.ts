@@ -7,6 +7,7 @@ import { isFsInaccessible } from '../../utils/errors.js'
 import { getFsImplementation } from '../../utils/fsOperations.js'
 import { getSessionMemoryPath } from '../../utils/permissions/filesystem.js'
 import { sleep } from '../../utils/sleep.js'
+import { isIncognitoEnabled } from '../../utils/incognito.js'
 import { logEvent } from '../analytics/index.js'
 
 const EXTRACTION_WAIT_TIMEOUT_MS = 15000
@@ -108,6 +109,9 @@ export async function waitForSessionMemoryExtraction(): Promise<void> {
  * Get the current session memory content
  */
 export async function getSessionMemoryContent(): Promise<string | null> {
+  if (isIncognitoEnabled()) {
+    return null
+  }
   const fs = getFsImplementation()
   const memoryPath = getSessionMemoryPath()
 

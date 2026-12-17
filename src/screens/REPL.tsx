@@ -84,6 +84,7 @@ import { useFpsMetrics } from '../context/fpsMetrics.js';
 import { useAfterFirstRender } from '../hooks/useAfterFirstRender.js';
 import { useDeferredHookMessages } from '../hooks/useDeferredHookMessages.js';
 import { addToHistory, removeLastFromHistory, expandPastedTextRefs, parseReferences } from '../history.js';
+import { clearConversationDerivedMemory } from '../utils/rewindMemoryCleanup.js';
 import { prependModeCharacterToInput } from '../components/PromptInput/inputModes.js';
 import { prependToShellHistoryCache } from '../utils/suggestions/shellHistoryCompletion.js';
 import { useApiKeyVerification } from '../hooks/useApiKeyVerification.js';
@@ -4380,6 +4381,9 @@ export function REPL({
       rewindToMessageIndex: messageIndex
     });
     resetAutoCompactTracking();
+    // Drop memory derived from the discarded turns (arc, facts, session memory,
+    // multi-turn context) so rewind doesn't keep recalling them.
+    clearConversationDerivedMemory();
     // Careful, this has to happen after setMessages
     setConversationId(randomUUID());
     // Reset cached microcompact state so stale pinned cache edits
