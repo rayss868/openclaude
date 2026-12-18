@@ -1,4 +1,3 @@
-import { feature } from 'bun:bundle'
 import type {
   BetaContentBlock,
   BetaContentBlockParam,
@@ -121,6 +120,7 @@ const autoModeStateModule = feature('TRANSCRIPT_CLASSIFIER')
   ? (require('../../utils/permissions/autoModeState.js') as typeof import('../../utils/permissions/autoModeState.js'))
   : null
 
+import { feature } from 'bun:bundle'
 import type { ClientOptions } from '@anthropic-ai/sdk'
 import {
   APIError,
@@ -202,8 +202,8 @@ import { isMcpInstructionsDeltaEnabled } from 'src/utils/mcpInstructionsDelta.js
 import { calculateUSDCost } from 'src/utils/modelCost.js'
 import { endQueryProfile, queryCheckpoint } from 'src/utils/queryProfiler.js'
 import {
+  modelSupportsAdaptiveThinking,
   shouldUseThinkingForModel,
-  useAdaptiveThinkingForModel,
   type ThinkingConfig,
 } from 'src/utils/thinking.js'
 import {
@@ -224,7 +224,6 @@ import { validateBoundedIntEnvVar } from '../../utils/envValidation.js'
 import { safeParseJSON } from '../../utils/json.js'
 import { getInferenceProfileBackingModel } from '../../utils/model/bedrock.js'
 import {
-  isSamplingParametersRejected,
   normalizeModelStringForAPI,
   parseUserSpecifiedModel,
 } from '../../utils/model/model.js'
@@ -601,7 +600,7 @@ export async function verifyApiKey(
             model,
             max_tokens: 1,
             messages,
-            ...(!isSamplingParametersRejected(model) && { temperature: 1 }),
+            temperature: 1,
             ...(betas.length > 0 && { betas }),
             metadata: getAPIMetadata(),
             ...getExtraBodyParams(),
@@ -732,7 +731,6 @@ export type Options = {
   querySource: QuerySource
   agents: AgentDefinition[]
   allowedAgentTypes?: string[]
-  replPrimitiveToolNames?: readonly string[]
   hasAppendSystemPrompt: boolean
   fetchOverride?: ClientOptions['fetch']
   enablePromptCaching?: boolean
@@ -1407,7 +1405,6 @@ async function* queryModel(
         tools,
         agents: options.agents,
         allowedAgentTypes: options.allowedAgentTypes,
-        replPrimitiveToolNames: options.replPrimitiveToolNames,
         model: options.model,
         deferLoading: willDefer(tool),
       }),
@@ -1788,7 +1785,10 @@ async function* queryModel(
     // without notifying the model launch DRI and research. This is a sensitive
     // setting that can greatly affect model quality and bashing.
     if (hasThinking) {
-      if (useAdaptiveThinkingForModel(retryContext.model)) {
+      if (
+        !isEnvTruthy(process.env.OPENCLAUDE_DISABLE_ADAPTIVE_THINKING) &&
+        modelSupportsAdaptiveThinking(retryContext.model)
+      ) {
         // For models that support adaptive thinking, always use adaptive
         // thinking without a budget.
         thinking = {
@@ -1923,14 +1923,9 @@ async function* queryModel(
 
     // Only send temperature when thinking is disabled — the API requires
     // temperature: 1 when thinking is enabled, which is already the default.
-    // Opus 5, Opus 5.5, Sonnet 5.5, Fable 5.2, and Haiku 5.5 reject the
-    // field entirely, including when thinking is omitted.
-    const temperature =
-      hasThinking ||
-      isSamplingParametersRejected(retryContext.model) ||
-      isSamplingParametersRejected(options.model)
-        ? undefined
-        : (options.temperatureOverride ?? 1)
+    const temperature = !hasThinking
+      ? (options.temperatureOverride ?? 1)
+      : undefined
 
     lastRequestBetas = betasParams
 
@@ -1980,10 +1975,6 @@ async function* queryModel(
   let partialMessage: BetaMessage | undefined = undefined
   const contentBlocks: (BetaContentBlock | ConnectorTextBlock)[] = []
   let usage: NonNullableUsage = EMPTY_USAGE
-  // One key per stream attempt, set when the attempt starts: a stream can
-  // report usage in several message_delta events, which the local usage
-  // ledger merges into one.
-  let usageLedgerKey: string | undefined
   let costUSD = 0
   let stopReason: BetaStopReason | null = null
   // Whether the final SSE completion event was received. A well-formed stream
@@ -2153,7 +2144,6 @@ async function* queryModel(
     partialMessage = undefined
     contentBlocks.length = 0
     usage = EMPTY_USAGE
-    usageLedgerKey = randomUUID()
     stopReason = null
     isAdvisorInProgress = false
 
@@ -2696,12 +2686,6 @@ async function* queryModel(
               costUSDForPart,
               usage,
               options.model,
-              {
-                querySource: options.querySource,
-                agentId: options.agentId,
-                providerOverride: options.providerOverride,
-                requestKey: usageLedgerKey,
-              },
             )
 
             const refusalMessage = getErrorMessageIfRefusal(
@@ -3437,11 +3421,6 @@ async function* queryModel(
         fallbackCost,
         fallbackUsage,
         options.model,
-        {
-          querySource: options.querySource,
-          agentId: options.agentId,
-          providerOverride: options.providerOverride,
-        },
       )
     }
   }
@@ -3562,9 +3541,6 @@ export function updateUsage(
         ? partUsage.cache_read_input_tokens
         : usage.cache_read_input_tokens,
     output_tokens: partUsage.output_tokens ?? usage.output_tokens,
-    output_tokens_details:
-      partUsage.output_tokens_details ?? usage.output_tokens_details,
-    fallback_credit: partUsage.fallback_credit ?? usage.fallback_credit,
     server_tool_use: {
       web_search_requests:
         partUsage.server_tool_use?.web_search_requests ??
@@ -3623,11 +3599,6 @@ export function accumulateUsage(
     cache_read_input_tokens:
       totalUsage.cache_read_input_tokens + messageUsage.cache_read_input_tokens,
     output_tokens: totalUsage.output_tokens + messageUsage.output_tokens,
-    output_tokens_details: {
-      thinking_tokens:
-        totalUsage.output_tokens_details.thinking_tokens +
-        messageUsage.output_tokens_details.thinking_tokens,
-    },
     server_tool_use: {
       web_search_requests:
         totalUsage.server_tool_use.web_search_requests +
@@ -3637,7 +3608,6 @@ export function accumulateUsage(
         messageUsage.server_tool_use.web_fetch_requests,
     },
     service_tier: messageUsage.service_tier, // Use the most recent service tier
-    fallback_credit: messageUsage.fallback_credit, // Use the most recent outcome
     cache_creation: {
       ephemeral_1h_input_tokens:
         totalUsage.cache_creation.ephemeral_1h_input_tokens +

@@ -3,30 +3,16 @@
  *
  * Provides CRUD operations on sessions: list, get info, get messages,
  * rename, tag, delete, and fork.
- *
- * Host contract for delete vs portable JSONL mutations: `deleteSession`
- * marks a transcript deleted before removing it, but the portable appends
- * used by `renameSession`, `tagSession`, and `forkSession` (title) do not
- * consult that mark. Hosts must serialize a delete with any
- * rename/tag/fork title append on the same resolved transcript, or accept
- * that only internal/sessionStorage writers honor the deletion mark today.
  */
 
-import { randomUUID, type UUID } from 'crypto'
-import { createReadStream, existsSync } from 'fs'
+import { randomUUID } from 'crypto'
 import { appendFile, mkdir, unlink, writeFile } from 'fs/promises'
 import { dirname, join } from 'path'
-import { CODE_MODE_RESUME_GUIDANCE } from '../../tools/REPLTool/constants.js'
 import {
   listSessionsImpl,
   parseSessionInfoFromLite,
   type SessionInfo,
 } from '../../utils/listSessionsImpl.js'
-import {
-  finishDeletedSession,
-  forgetDeletedSession,
-  restoreSessionWrites,
-} from '../../utils/sessionStorage.js'
 import {
   readSessionLite,
   resolveSessionFilePath,
@@ -45,121 +31,6 @@ import {
   type ForkSessionResult,
   type SessionMessage,
 } from './shared.js'
-
-// ============================================================================
-// Internal: Code Mode transcript boundary enforcement
-// ============================================================================
-
-export class CodeModeTranscriptCompatibilityError extends Error {
-  constructor() {
-    super(CODE_MODE_RESUME_GUIDANCE)
-    this.name = 'CodeModeTranscriptCompatibilityError'
-  }
-}
-
-function codeModeFromEntries(
-  entries: JsonlEntry[],
-  sessionId: string,
-): boolean | undefined {
-  let codeMode: boolean | undefined
-  for (const entry of entries) {
-    if (entry.type !== 'code-mode' || entry.sessionId !== sessionId) continue
-    if (typeof entry.codeMode === 'boolean') codeMode = entry.codeMode
-  }
-  return codeMode
-}
-
-const CODE_MODE_MARKER = Buffer.from('"type":"code-mode"')
-const NEWLINE = 0x0a
-const MAX_METADATA_CARRY_BYTES = 64 * 1024
-
-function parseCodeModeLine(line: string, sessionId: string): boolean | undefined {
-  if (!line.includes('"type":"code-mode"')) return undefined
-  try {
-    const entry = JSON.parse(line) as JsonlEntry
-    if (entry.type !== 'code-mode' || entry.sessionId !== sessionId) {
-      return undefined
-    }
-    return typeof entry.codeMode === 'boolean' ? entry.codeMode : undefined
-  } catch {
-    return undefined
-  }
-}
-
-/**
- * Scan the bytes before a compact boundary for code-mode metadata. This is
- * the SDK-local equivalent of sessionStorage's metadata scan. It stays small
- * because importing the interactive resume module here would pull in UI and
- * hook modules that cycle back through SDK types.
- */
-async function scanPreBoundaryCodeMode(
-  filePath: string,
-  endOffset: number,
-  sessionId: string,
-): Promise<boolean | undefined> {
-  if (endOffset <= 0) return undefined
-
-  let codeMode: boolean | undefined
-  let carry: Buffer<ArrayBufferLike> = Buffer.alloc(0)
-  const stream = createReadStream(filePath, { end: endOffset - 1 })
-  for await (const chunk of stream) {
-    const chunkBuf = chunk as Buffer
-    const buf = carry.length > 0 ? Buffer.concat([carry, chunkBuf]) : chunkBuf
-    let lineStart = 0
-    let newline = buf.indexOf(NEWLINE)
-    while (newline !== -1) {
-      if (buf.subarray(lineStart, newline).includes(CODE_MODE_MARKER)) {
-        const parsed = parseCodeModeLine(
-          buf.toString('utf8', lineStart, newline),
-          sessionId,
-        )
-        if (parsed !== undefined) codeMode = parsed
-      }
-      lineStart = newline + 1
-      newline = buf.indexOf(NEWLINE, lineStart)
-    }
-    carry = buf.subarray(lineStart)
-    // Metadata entries are small. A larger carry is message content, and its
-    // continuation cannot parse as a complete metadata line anyway.
-    if (carry.length > MAX_METADATA_CARRY_BYTES) carry = Buffer.alloc(0)
-  }
-
-  if (carry.length > 0) {
-    const parsed = parseCodeModeLine(carry.toString('utf8'), sessionId)
-    if (parsed !== undefined) codeMode = parsed
-  }
-  return codeMode
-}
-
-/**
- * Reject interactive Code Mode transcripts before messages enter a direct-tool
- * SDK engine. A post-boundary marker is newer than anything before the last
- * compact boundary, so only scan pre-boundary bytes when no marker survives in
- * the parsed entries.
- */
-export async function enforceSdkCodeModeTranscriptCompatibility(input: {
-  filePath: string
-  entries: JsonlEntry[]
-  sessionId: string
-  preBoundaryEndOffset?: number
-}): Promise<void> {
-  let codeMode = codeModeFromEntries(input.entries, input.sessionId)
-  if (codeMode === undefined && input.preBoundaryEndOffset) {
-    codeMode = await scanPreBoundaryCodeMode(
-      input.filePath,
-      input.preBoundaryEndOffset,
-      input.sessionId,
-    )
-  }
-
-  rejectSdkCodeModeTranscript(codeMode)
-}
-
-function rejectSdkCodeModeTranscript(codeMode: boolean | undefined): void {
-  if (codeMode === true) {
-    throw new CodeModeTranscriptCompatibilityError()
-  }
-}
 
 // ============================================================================
 // Internal: SessionInfo → SDKSessionInfo mapping
@@ -262,9 +133,6 @@ function entryToSessionMessage(entry: JsonlEntry): SessionMessage {
     timestamp: entry.timestamp,
     uuid: entry.uuid,
     parentUuid: entry.parentUuid,
-    ...(typeof entry.isVirtual === 'boolean'
-      ? { isVirtual: entry.isVirtual }
-      : {}),
   }
 }
 
@@ -349,10 +217,6 @@ export async function getSessionMessages(
 
 // ============================================================================
 // Internal: append a JSONL entry to a session file (portable, no heavy deps)
-//
-// Note: this append does not consult the deletion mark set by
-// forgetDeletedSession, so callers must not interleave it with an in-flight
-// deleteSession on the same resolved transcript (see deleteSession).
 // ============================================================================
 
 async function appendJsonlEntry(
@@ -424,29 +288,6 @@ export async function tagSession(
 /**
  * Delete a session by removing its JSONL file from disk.
  *
- * Blocks later Project-tracked writes to it first (see
- * forgetDeletedSession): a pending AI title, task summary, or metadata
- * append would otherwise recreate the file and the session would come
- * back. That also drops the deleted session's per-context caches, so a
- * later query reusing its id and cwd starts clean instead of inheriting
- * its cached title/tag (#2489).
- *
- * This blocking covers internal/sessionStorage writers only. The portable
- * JSONL appends used by `renameSession`, `tagSession`, and `forkSession`
- * (title) do not consult the deletion mark, so a host must serialize a
- * delete with any rename/tag/fork title append on the same resolved
- * transcript — otherwise metadata can land during the mark-before-`unlink`
- * window and recreate the file. If hosts later need fully concurrent
- * lifecycle on one transcript, the append path needs a central guard
- * (see `appendJsonlEntry`).
- *
- * A query that starts while the deletion is still in flight waits for
- * it to settle (see waitForDeletionToSettle in sessionStorage.ts) instead
- * of materializing into the marked path and losing its first message to
- * the removal: once the file is gone it starts clean at the recycled
- * path, and if the removal fails the surviving transcript keeps
- * receiving writes.
- *
  * @param sessionId - UUID of the session to delete
  * @param options - Optional dir to narrow the search
  * @throws If sessionId is invalid or session file is not found
@@ -461,30 +302,7 @@ export async function deleteSession(
     throw new Error(`Session not found: ${sessionId}`)
   }
 
-  try {
-    await forgetDeletedSession(sessionId as UUID, resolved.filePath)
-  } catch (error) {
-    // Nothing was removed (a pending write failed while settling): undo the
-    // mark so the still-present transcript keeps receiving writes.
-    restoreSessionWrites(resolved.filePath)
-    finishDeletedSession(resolved.filePath)
-    throw error
-  }
-
-  try {
-    await unlink(resolved.filePath)
-  } catch (error) {
-    // The transcript survived (e.g. EBUSY on Windows): stop dropping writes
-    // to it, or disk and this process disagree until restart.
-    if (existsSync(resolved.filePath)) {
-      restoreSessionWrites(resolved.filePath)
-    }
-    finishDeletedSession(resolved.filePath)
-    throw error
-  }
-  // Removed: drop the metadata snapshot forgetDeletedSession kept for the
-  // failure path, or one snapshot lingers per deletion.
-  finishDeletedSession(resolved.filePath)
+  await unlink(resolved.filePath)
 }
 
 // ============================================================================
@@ -509,22 +327,6 @@ export async function forkSession(
   sessionId: string,
   options?: ForkSessionOptions,
 ): Promise<ForkSessionResult> {
-  return forkSessionImpl(sessionId, options, false)
-}
-
-/** Fork for immediate SDK execution, validating the source before publishing the fork. */
-export async function forkSessionForQuery(
-  sessionId: string,
-  options: ForkSessionOptions,
-): Promise<ForkSessionResult> {
-  return forkSessionImpl(sessionId, options, true)
-}
-
-async function forkSessionImpl(
-  sessionId: string,
-  options: ForkSessionOptions | undefined,
-  requireDirectTools: boolean,
-): Promise<ForkSessionResult> {
   assertValidSessionId(sessionId)
   const resolved = await resolveSessionFilePath(sessionId, options?.dir)
   if (!resolved) {
@@ -536,9 +338,6 @@ async function forkSessionImpl(
   if (entries.length === 0) {
     throw new Error(`Session is empty: ${sessionId}`)
   }
-
-  const codeMode = codeModeFromEntries(entries, sessionId)
-  if (requireDirectTools) rejectSdkCodeModeTranscript(codeMode)
 
   // Generate new session ID and UUID remapping
   const forkSessionId = randomUUID()
@@ -556,7 +355,7 @@ async function forkSessionImpl(
   const metadataEntries: JsonlEntry[] = []
   let hitUpTo = false
   for (const entry of entries) {
-    if (entry.isSidechain || entry.type === 'code-mode') continue
+    if (entry.isSidechain) continue
 
     if (!entry.uuid) {
       // Metadata entries without uuid (custom-title, tag, etc.)

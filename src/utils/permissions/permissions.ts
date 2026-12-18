@@ -16,14 +16,12 @@ import { BASH_TOOL_NAME } from '../../tools/BashTool/toolName.js'
 import { EXIT_PLAN_MODE_V2_TOOL_NAME } from '../../tools/ExitPlanModeTool/constants.js'
 import { FILE_EDIT_TOOL_NAME } from '../../tools/FileEditTool/constants.js'
 import { FILE_WRITE_TOOL_NAME } from '../../tools/FileWriteTool/constants.js'
-import { NOTEBOOK_EDIT_TOOL_NAME } from '../../tools/NotebookEditTool/constants.js'
 import { isPowerShellCommandReadOnly } from '../../tools/PowerShellTool/readOnlyValidation.js'
 import { POWERSHELL_TOOL_NAME } from '../../tools/PowerShellTool/toolName.js'
 import { REPL_TOOL_NAME } from '../../tools/REPLTool/constants.js'
 import { SEND_MESSAGE_TOOL_NAME } from '../../tools/SendMessageTool/constants.js'
 import type { AssistantMessage } from '../../types/message.js'
 import { extractOutputRedirections } from '../bash/commands.js'
-import { getAutoModeEndpointTrust } from '../betas.js'
 import { logForDebugging } from '../debug.js'
 import { AbortError, toError } from '../errors.js'
 import { logError } from '../log.js'
@@ -39,7 +37,6 @@ import {
   permissionModeTitle,
 } from './PermissionMode.js'
 import type {
-  PermissionAllowDecision,
   PermissionAskDecision,
   PermissionDecision,
   PermissionDecisionReason,
@@ -98,228 +95,6 @@ function isActivePlanFileForContext(
   return isActiveSessionPlanFile(path, agentId)
 }
 
-function hasWriteBoundary(tool: Tool): boolean {
-  return (
-    (tool.name === FILE_WRITE_TOOL_NAME ||
-      tool.name === FILE_EDIT_TOOL_NAME ||
-      tool.name === NOTEBOOK_EDIT_TOOL_NAME) &&
-    getInitialSettings().permissions?.blockWritesOutsideWorkingDirectories ===
-      true
-  )
-}
-
-// Apply the same boundary on early returns and approvals that can replace
-// the input after tool.checkPermissions has already run.
-export function checkWriteBoundaryForAskRule(
-  tool: Tool,
-  input: { [key: string]: unknown },
-  toolPermissionContext: ToolPermissionContext | undefined,
-): PermissionDenyDecision | null {
-  if (!hasWriteBoundary(tool)) {
-    return null
-  }
-  if (!toolPermissionContext) {
-    return {
-      behavior: 'deny',
-      message: `Cannot verify the working directories for ${tool.name} while permissions.blockWritesOutsideWorkingDirectories is enabled.`,
-      decisionReason: {
-        type: 'workingDir',
-        reason: 'Permission context is unavailable',
-      },
-    }
-  }
-  const parsed = tool.inputSchema.safeParse(input)
-  if (!parsed.success) {
-    return {
-      behavior: 'deny',
-      message: `Cannot verify the working directories for ${tool.name} because its input does not match the tool schema.`,
-      decisionReason: {
-        type: 'workingDir',
-        reason: 'Input failed schema validation',
-      },
-    }
-  }
-  const { checkWriteBoundaryForTool } =
-    require('./filesystem.js') as typeof import('./filesystem.js')
-  return checkWriteBoundaryForTool(tool, parsed.data, toolPermissionContext)
-}
-
-export function enforceForcedAllowWriteBoundary(
-  tool: Tool,
-  input: Record<string, unknown>,
-  context: ToolUseContext,
-  decision: PermissionDecision,
-): PermissionDecision {
-  if (decision.behavior !== 'allow' || !hasWriteBoundary(tool)) {
-    return decision
-  }
-  return (
-    checkWriteBoundaryForAskRule(
-      tool,
-      decision.updatedInput ?? input,
-      context.getAppState?.().toolPermissionContext,
-    ) ?? decision
-  )
-}
-
-/** Give automatic hooks a chance to answer before a prompt denial stands. */
-export async function resolvePermissionPromptSuppression(
-  tool: Tool,
-  input: Record<string, unknown>,
-  context: ToolUseContext,
-  toolUseID: string,
-  decision: PermissionDecision,
-): Promise<PermissionDecision> {
-  const result = decision.behavior === 'ask'
-    ? suppressPromptIfConfigured(tool, decision)
-    : decision
-  const ask = getSuppressedPermissionAsk(result)
-  if (!ask) return result
-
-  const hookDecision = await runPermissionRequestHooksForHeadlessAgent(
-    tool,
-    ask.updatedInput ?? input,
-    toolUseID,
-    context,
-    context.getAppState().toolPermissionContext.mode,
-    ask.suggestions,
-  )
-  return hookDecision ?? result
-}
-
-function commitPermissionRequestUpdates(
-  context: ToolUseContext,
-  updates: PermissionUpdate[],
-): void {
-  if (!updates.length) return
-
-  context.setAppState(prev => {
-    const toolPermissionContext = applyPermissionUpdatesToLiveContext(
-      prev.toolPermissionContext,
-      updates,
-    )
-    return prev.toolPermissionContext === toolPermissionContext
-      ? prev
-      : { ...prev, toolPermissionContext }
-  })
-  persistPermissionUpdates(updates)
-}
-
-/** Finish validation before publishing updates bundled with a write approval. */
-export async function revalidatePermissionRequestAllow(
-  tool: Tool,
-  originalInput: Record<string, unknown>,
-  finalInput: Record<string, unknown>,
-  context: ToolUseContext,
-  planModeWasActive: boolean,
-  updates: PermissionUpdate[],
-): Promise<PermissionDecision | null> {
-  if (!hasWriteBoundary(tool)) {
-    commitPermissionRequestUpdates(context, updates)
-    return revalidatePlanModePermissionAllowWithRaceGuard(
-      tool,
-      originalInput,
-      finalInput,
-      context,
-      planModeWasActive || context.getAppState().toolPermissionContext.mode === 'plan',
-    )
-  }
-
-  const updatesForContext = (permissionContext: ToolPermissionContext) =>
-    filterPermissionRequestHookUpdates(
-      updates,
-      planModeWasActive || permissionContext.mode === 'plan',
-    )
-  // Re-evaluate against live state on every read, so an unrelated directory
-  // removal during plan validation is visible before the updates are committed.
-  const stagedContext: ToolUseContext =
-    updates.length === 0
-      ? context
-      : {
-          ...context,
-          getAppState: () => {
-            const state = context.getAppState()
-            return {
-              ...state,
-              toolPermissionContext: applyPermissionUpdates(
-                state.toolPermissionContext,
-                updatesForContext(state.toolPermissionContext),
-              ),
-            }
-          },
-        }
-  const initialBoundary = checkWriteBoundaryForAskRule(
-    tool,
-    finalInput,
-    stagedContext.getAppState().toolPermissionContext,
-  )
-  if (initialBoundary) return initialBoundary
-
-  const planDecision = await revalidatePlanModePermissionAllowWithRaceGuard(
-    tool,
-    originalInput,
-    finalInput,
-    stagedContext,
-    planModeWasActive ||
-      stagedContext.getAppState().toolPermissionContext.mode === 'plan',
-  )
-  const liveContext = context.getAppState().toolPermissionContext
-  const finalUpdates = updatesForContext(liveContext)
-  const finalBoundary = checkWriteBoundaryForAskRule(
-    tool,
-    finalInput,
-    applyPermissionUpdates(liveContext, finalUpdates),
-  )
-  if (finalBoundary) return finalBoundary
-
-  // A deliberate mode transition still stands when only plan mode rejects
-  // the tool input. A boundary denial rejects the whole bundled approval.
-  commitPermissionRequestUpdates(context, finalUpdates)
-  return planDecision
-}
-
-// permissions.denyInsteadOfPrompting: a decision that survives to a user
-// prompt becomes a deny. Shared by the tail check in
-// hasPermissionsToUseToolWithModeHandling and by early returns (whole-tool
-// ask rules, auto-mode fallbacks to manual approval) that would otherwise
-// bypass it.
-export const DENY_INSTEAD_OF_PROMPTING_REASON =
-  'permissions.denyInsteadOfPrompting is enabled'
-
-// Keep the effective request available to local hook dispatch without adding
-// approval input or suggestions to the serialized denial.
-const suppressedPermissionAsk = Symbol('suppressedPermissionAsk')
-type SuppressionDeny = PermissionDenyDecision & {
-  [suppressedPermissionAsk]: PermissionAskDecision
-}
-
-export function getSuppressedPermissionAsk(
-  decision: PermissionDecision,
-): PermissionAskDecision | undefined {
-  return suppressedPermissionAsk in decision
-    ? (decision as SuppressionDeny)[suppressedPermissionAsk]
-    : undefined
-}
-
-export function suppressPromptIfConfigured<T extends PermissionDecision>(
-  tool: Tool,
-  res: T,
-): PermissionDenyDecision | T {
-  if (res.behavior !== 'ask' || !getInitialSettings().permissions?.denyInsteadOfPrompting) {
-    return res
-  }
-  const denial: SuppressionDeny = {
-    behavior: 'deny',
-    decisionReason: {
-      type: 'other',
-      reason: DENY_INSTEAD_OF_PROMPTING_REASON,
-    },
-    message: `${tool.name} requires permission, but ${DENY_INSTEAD_OF_PROMPTING_REASON}`,
-    [suppressedPermissionAsk]: res,
-  }
-  return denial
-}
-
 import {
   addToTurnClassifierDuration,
   getTotalCacheCreationInputTokens,
@@ -339,7 +114,6 @@ import {
 } from '../classifierApprovals.js'
 import { isInProtectedNamespace } from '../envUtils.js'
 import { executePermissionRequestHooks } from '../hooks.js'
-import { getInitialSettings } from '../settings/settings.js'
 import {
   AUTO_REJECT_MESSAGE,
   buildClassifierUnavailableMessage,
@@ -360,9 +134,9 @@ import {
 import {
   classifyYoloAction,
   formatActionForClassifier,
-  isJsonlTranscriptEnabled,
-  MAX_CLASSIFIER_BLOCK_VALUE_CHARS,
 } from './yoloClassifier.js'
+
+const CLASSIFIER_FAIL_CLOSED_REFRESH_MS = 30 * 60 * 1000 // 30 minutes
 
 const PERMISSION_RULE_SOURCES = [
   ...SETTING_SOURCES,
@@ -469,14 +243,13 @@ export function createPermissionRequestMessage(
 }
 
 export function getDenyRules(context: ToolPermissionContext): PermissionRule[] {
-  const rules = PERMISSION_RULE_SOURCES.flatMap<PermissionRule>(source =>
+  return PERMISSION_RULE_SOURCES.flatMap(source =>
     (context.alwaysDenyRules[source] || []).map(ruleString => ({
       source,
       ruleBehavior: 'deny',
       ruleValue: permissionRuleValueFromString(ruleString),
     })),
   )
-  return context.workspaceDenyRules ? rules.concat(context.workspaceDenyRules) : rules
 }
 
 export function getAskRules(context: ToolPermissionContext): PermissionRule[] {
@@ -656,7 +429,7 @@ export function getRuleByContentsForToolName(
  * Returns a PermissionDecision if a hook made a decision, or null if no
  * hook provided a decision (caller should proceed to auto-deny).
  */
-export async function runPermissionRequestHooksForHeadlessAgent(
+async function runPermissionRequestHooksForHeadlessAgent(
   tool: Tool,
   input: { [key: string]: unknown },
   toolUseID: string,
@@ -664,52 +437,6 @@ export async function runPermissionRequestHooksForHeadlessAgent(
   permissionMode: string | undefined,
   suggestions: PermissionUpdate[] | undefined,
 ): Promise<PermissionDecision | null> {
-  const planModeWasActive =
-    context.getAppState().toolPermissionContext.mode === 'plan'
-  const result = await resolvePermissionRequestHooksForHeadlessAgent(
-    tool,
-    input,
-    toolUseID,
-    context,
-    permissionMode,
-    suggestions,
-  )
-  if (!result || !('pendingUpdates' in result)) return result
-
-  return finishHeadlessHookAllow(tool, input, context, planModeWasActive, result)
-}
-
-type PendingHeadlessHookAllow = {
-  decision: PermissionAllowDecision & { updatedInput: Record<string, unknown> }
-  pendingUpdates: PermissionUpdate[]
-}
-
-async function finishHeadlessHookAllow(
-  tool: Tool,
-  input: Record<string, unknown>,
-  context: ToolUseContext,
-  planModeWasActive: boolean,
-  result: PendingHeadlessHookAllow,
-): Promise<PermissionDecision> {
-  const revalidation = await revalidatePermissionRequestAllow(
-    tool,
-    input,
-    result.decision.updatedInput,
-    context,
-    planModeWasActive,
-    result.pendingUpdates,
-  )
-  return revalidation ?? result.decision
-}
-
-async function resolvePermissionRequestHooksForHeadlessAgent(
-  tool: Tool,
-  input: Record<string, unknown>,
-  toolUseID: string,
-  context: ToolUseContext,
-  permissionMode: string | undefined,
-  suggestions: PermissionUpdate[] | undefined,
-): Promise<PermissionDecision | PendingHeadlessHookAllow | null> {
   const enforcePlanMode =
     context.getAppState().toolPermissionContext.mode === 'plan'
   const candidateRuleDecision = enforcePlanMode
@@ -734,16 +461,6 @@ async function resolvePermissionRequestHooksForHeadlessAgent(
       const decision = hookResult.permissionRequestResult
       if (decision.behavior === 'allow') {
         const finalInput = decision.updatedInput ?? input
-        // A hook approval may rewrite the input, but cannot grant itself a
-        // working directory for the write it is approving.
-        const writeBoundary = checkWriteBoundaryForAskRule(
-          tool,
-          finalInput,
-          context.getAppState().toolPermissionContext,
-        )
-        if (writeBoundary) {
-          return writeBoundary
-        }
         const finalPlanMode =
           enforcePlanMode ||
           context.getAppState().toolPermissionContext.mode === 'plan'
@@ -769,14 +486,32 @@ async function resolvePermissionRequestHooksForHeadlessAgent(
             finalRuleDecision,
           )
         ) {
-          return suppressPromptIfConfigured(tool, finalRuleDecision)
+          return finalRuleDecision
         }
+        // Persist permission updates if provided
         const permissionUpdates = filterPermissionRequestHookUpdates(
           decision.updatedPermissions ?? [],
           enforcePlanMode ||
             context.getAppState().toolPermissionContext.mode === 'plan',
         )
-        const allow: PendingHeadlessHookAllow['decision'] = {
+        if (permissionUpdates.length) {
+          // Capture so the narrowing survives into the setAppState callback
+          const updatedPermissions = permissionUpdates
+          let updatedContext = context.getAppState().toolPermissionContext
+          context.setAppState(prev => {
+            updatedContext = applyPermissionUpdatesToLiveContext(
+              prev.toolPermissionContext,
+              updatedPermissions,
+            )
+            if (prev.toolPermissionContext === updatedContext) return prev
+            return {
+              ...prev,
+              toolPermissionContext: updatedContext,
+            }
+          })
+          persistPermissionUpdates(permissionUpdates)
+        }
+        return {
           behavior: 'allow',
           updatedInput: finalInput,
           decisionReason: {
@@ -784,13 +519,6 @@ async function resolvePermissionRequestHooksForHeadlessAgent(
             hookName: 'PermissionRequest',
           },
         }
-        // The outer permission check owns the final, awaited validation.
-        // Keep this approval's updates staged until that check completes.
-        if (hasWriteBoundary(tool)) {
-          return { decision: allow, pendingUpdates: permissionUpdates }
-        }
-        commitPermissionRequestUpdates(context, permissionUpdates)
-        return allow
       }
       if (decision.behavior === 'deny') {
         if (decision.interrupt) {
@@ -825,35 +553,13 @@ async function resolvePermissionRequestHooksForHeadlessAgent(
   return null
 }
 
-// The classifier never receives input.code raw: toCompactBlock in
-// yoloClassifier.ts serializes the tool_use block first. JSONL mode
-// JSON-escapes the script inside a {"REPL":"..."} line, so escape-heavy
-// content inflates well beyond the raw length; legacy mode adds the
-// `REPL ` prefix and trailing newline. Measure the serialized form so the
-// guard trips exactly when the classifier input budget is exceeded. Because
-// escaping only inflates, any script passing this guard is also short enough
-// that truncateClassifierValue never truncates it before classification.
-export function replClassifierAppliesForMode(
-  mode: PermissionMode,
-  autoModeActive: boolean,
-): boolean {
-  return mode === 'auto' || (mode === 'plan' && autoModeActive)
-}
-
-function measureReplClassifierRepresentation(code: string): number {
-  if (isJsonlTranscriptEnabled()) {
-    return jsonStringify({ [REPL_TOOL_NAME]: code }).length + 1
-  }
-  return `${REPL_TOOL_NAME} ${code}\n`.length
-}
-
-async function hasPermissionsToUseToolWithModeHandling(
-  tool: Tool,
-  input: Record<string, unknown>,
-  context: ToolUseContext,
-  assistantMessage: AssistantMessage,
-  toolUseID: string,
-): Promise<PermissionDecision | PendingHeadlessHookAllow> {
+const hasPermissionsToUseToolWithModeHandling: CanUseToolFn = async (
+  tool,
+  input,
+  context,
+  assistantMessage,
+  toolUseID,
+): Promise<PermissionDecision> => {
   const result = await hasPermissionsToUseToolInner(tool, input, context)
 
   // Reset consecutive denials on any allowed tool use in auto mode.
@@ -891,34 +597,13 @@ async function hasPermissionsToUseToolWithModeHandling(
         message: DONT_ASK_REJECT_MESSAGE(tool.name),
       }
     }
-    const replClassifierApplies = replClassifierAppliesForMode(
-      appState.toolPermissionContext.mode,
-      autoModeStateModule?.isAutoModeActive() ?? false,
-    )
-    const oversizedReplScript =
-      replClassifierApplies &&
-      tool.name === REPL_TOOL_NAME &&
-      typeof input.code === 'string' &&
-      measureReplClassifierRepresentation(input.code) > MAX_CLASSIFIER_BLOCK_VALUE_CHARS
-    let promptResult = result
-    if (oversizedReplScript) {
-      logForDebugging(
-        `Skipping auto mode classifier for ${tool.name}: REPL script exceeds the classifier input budget`,
-      )
-      promptResult = {
-        ...result,
-        message: `REPL scripts whose serialized classifier form exceeds ${MAX_CLASSIFIER_BLOCK_VALUE_CHARS.toLocaleString('en-US')} characters require manual approval because auto mode cannot classify the complete script.`,
-      }
-    }
-
     // Apply auto mode: use AI classifier instead of prompting user
     // Check this BEFORE shouldAvoidPermissionPrompts so classifiers work in headless mode
     if (
       feature('TRANSCRIPT_CLASSIFIER') &&
-      replClassifierApplies &&
-      !oversizedReplScript &&
-      // The endpoint can change without a model change or a new gate check.
-      getAutoModeEndpointTrust() !== false
+      (appState.toolPermissionContext.mode === 'auto' ||
+        (appState.toolPermissionContext.mode === 'plan' &&
+          (autoModeStateModule?.isAutoModeActive() ?? false)))
     ) {
       // Non-classifier-approvable safetyCheck decisions stay immune to ALL
       // auto-approve paths: the acceptEdits fast-path, the safe-tool allowlist,
@@ -941,10 +626,10 @@ async function hasPermissionsToUseToolWithModeHandling(
             },
           }
         }
-        return suppressPromptIfConfigured(tool, result)
+        return result
       }
       if (tool.requiresUserInteraction?.() && result.behavior === 'ask') {
-        return suppressPromptIfConfigured(tool, result)
+        return result
       }
 
       // Use local denial tracking for async subagents (whose setAppState
@@ -984,7 +669,7 @@ async function hasPermissionsToUseToolWithModeHandling(
         logForDebugging(
           `Skipping auto mode classifier for ${tool.name}: tool requires explicit user permission`,
         )
-        return suppressPromptIfConfigured(tool, result)
+        return result
       }
 
       // Before running the auto mode classifier, check if acceptEdits mode would
@@ -1119,32 +804,14 @@ async function hasPermissionsToUseToolWithModeHandling(
           ? 'blocked'
           : 'allowed'
 
-      // Price each classifier request on its own. The combined usage total
-      // is only for telemetry; summing the tokens first would treat two
-      // short Haiku 5.5 prompts as one long prompt.
-      const stage1CostUSD =
-        classifierResult.stage1Usage && classifierResult.model
-          ? calculateCostFromTokens(
-              classifierResult.model,
-              classifierResult.stage1Usage,
-            )
-          : undefined
-      const stage2CostUSD =
-        classifierResult.stage2Usage && classifierResult.model
-          ? calculateCostFromTokens(
-              classifierResult.model,
-              classifierResult.stage2Usage,
-            )
-          : undefined
+      // Compute classifier cost in USD for overhead analysis
       const classifierCostUSD =
-        stage1CostUSD !== undefined || stage2CostUSD !== undefined
-          ? (stage1CostUSD ?? 0) + (stage2CostUSD ?? 0)
-          : classifierResult.usage && classifierResult.model
-            ? calculateCostFromTokens(
-                classifierResult.model,
-                classifierResult.usage,
-              )
-            : undefined
+        classifierResult.usage && classifierResult.model
+          ? calculateCostFromTokens(
+              classifierResult.model,
+              classifierResult.usage,
+            )
+          : undefined
       logEvent('tengu_auto_mode_decision', {
         decision:
           yoloDecision as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
@@ -1198,7 +865,13 @@ async function hasPermissionsToUseToolWithModeHandling(
           classifierResult.stage1RequestId as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
         classifierStage1MsgId:
           classifierResult.stage1MsgId as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-        classifierStage1CostUSD: stage1CostUSD,
+        classifierStage1CostUSD:
+          classifierResult.stage1Usage && classifierResult.model
+            ? calculateCostFromTokens(
+                classifierResult.model,
+                classifierResult.stage1Usage,
+              )
+            : undefined,
         classifierStage2InputTokens: classifierResult.stage2Usage?.inputTokens,
         classifierStage2OutputTokens:
           classifierResult.stage2Usage?.outputTokens,
@@ -1211,7 +884,13 @@ async function hasPermissionsToUseToolWithModeHandling(
           classifierResult.stage2RequestId as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
         classifierStage2MsgId:
           classifierResult.stage2MsgId as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-        classifierStage2CostUSD: stage2CostUSD,
+        classifierStage2CostUSD:
+          classifierResult.stage2Usage && classifierResult.model
+            ? calculateCostFromTokens(
+                classifierResult.model,
+                classifierResult.stage2Usage,
+              )
+            : undefined,
       })
 
       if (classifierResult.durationMs !== undefined) {
@@ -1234,20 +913,21 @@ async function hasPermissionsToUseToolWithModeHandling(
             'Auto mode classifier transcript too long, falling back to normal permission handling',
             { level: 'warn' },
           )
-          return suppressPromptIfConfigured(tool, {
+          return {
             ...result,
             decisionReason: {
               type: 'other',
               reason:
-                'Auto mode classifier transcript exceeded context window, falling back to manual approval',
+                'Auto mode classifier transcript exceeded context window — falling back to manual approval',
             },
-          })
+          }
         }
         // When classifier is unavailable (API error), behavior depends on
         // the tengu_iron_gate_closed gate.
         if (classifierResult.unavailable) {
           if (
-            // The local growthbook shim takes no refresh-interval argument.
+            // The local growthbook shim takes no refresh-interval argument;
+            // CLASSIFIER_FAIL_CLOSED_REFRESH_MS documents the intended cadence.
             getFeatureValue_CACHED_WITH_REFRESH('tengu_iron_gate_closed', true)
           ) {
             logForDebugging(
@@ -1272,7 +952,7 @@ async function hasPermissionsToUseToolWithModeHandling(
             'Auto mode classifier unavailable, falling back to normal permission handling (fail open)',
             { level: 'warn' },
           )
-          return suppressPromptIfConfigured(tool, result)
+          return result
         }
 
         // Update denial tracking and check limits
@@ -1297,7 +977,7 @@ async function hasPermissionsToUseToolWithModeHandling(
           context,
         )
         if (denialLimitResult) {
-          return suppressPromptIfConfigured(tool, denialLimitResult)
+          return denialLimitResult
         }
 
         return {
@@ -1330,13 +1010,13 @@ async function hasPermissionsToUseToolWithModeHandling(
     // run PermissionRequest hooks first to give them a chance to allow/deny.
     // Only auto-deny if no hook provides a decision.
     if (appState.toolPermissionContext.shouldAvoidPermissionPrompts) {
-      const hookDecision = await resolvePermissionRequestHooksForHeadlessAgent(
+      const hookDecision = await runPermissionRequestHooksForHeadlessAgent(
         tool,
         input,
         toolUseID,
         context,
         appState.toolPermissionContext.mode,
-        promptResult.suggestions,
+        result.suggestions,
       )
       if (hookDecision) {
         return hookDecision
@@ -1347,15 +1027,9 @@ async function hasPermissionsToUseToolWithModeHandling(
           type: 'asyncAgent',
           reason: 'Permission prompts are not available in this context',
         },
-        message: oversizedReplScript ? promptResult.message : AUTO_REJECT_MESSAGE(tool.name),
+        message: AUTO_REJECT_MESSAGE(tool.name),
       }
     }
-
-    // permissions.denyInsteadOfPrompting: any decision that survived to this
-    // point would wait on a user prompt, so deny it instead. Runs last in the
-    // ask block so dontAsk mode, auto-mode classification, and headless deny
-    // keep their existing precedence.
-    return suppressPromptIfConfigured(tool, promptResult)
   }
 
   return result
@@ -1377,9 +1051,6 @@ export const hasPermissionsToUseTool: CanUseToolFn = async (
     assistantMessage,
     toolUseID,
   )
-  if ('pendingUpdates' in result) {
-    return finishHeadlessHookAllow(tool, input, context, planModeWasActive, result)
-  }
   if (result.behavior !== 'allow') {
     return result
   }
@@ -1393,18 +1064,7 @@ export const hasPermissionsToUseTool: CanUseToolFn = async (
       context,
       planModeWasActive,
     )
-  if (planModeDecision) {
-    return planModeDecision
-  }
-  // The awaited revalidation can span a concurrent removal of the directory
-  // covering finalInput; the allow must hold against the live boundary.
-  return (
-    checkWriteBoundaryForAskRule(
-      tool,
-      finalInput,
-      context.getAppState().toolPermissionContext,
-    ) ?? result
-  )
+  return planModeDecision ?? result
 }
 
 /**
@@ -1551,17 +1211,6 @@ export async function checkRuleBasedPermissions(
       shouldUseSandbox(input)
 
     if (!canSandboxAutoAllow && !isFullAccessMode) {
-      const writeBoundary = checkWriteBoundaryForAskRule(
-        tool,
-        input,
-        appState.toolPermissionContext,
-      )
-      if (writeBoundary) {
-        return writeBoundary
-      }
-      // Return the raw ask so intermediate callers can still run
-      // PermissionRequest hooks before deciding. Prompt suppression is
-      // applied where a rule-derived ask escapes as the final decision.
       return {
         behavior: 'ask',
         decisionReason: {
@@ -1713,10 +1362,7 @@ export async function revalidatePlanModePermissionAllow(
     finalRuleDecision?.behavior === 'ask' &&
     !samePermissionAskConstraint(candidateRuleDecision, finalRuleDecision)
   ) {
-    return suppressPromptIfConfigured(tool, {
-      ...finalRuleDecision,
-      updatedInput: finalInput,
-    })
+    return { ...finalRuleDecision, updatedInput: finalInput }
   }
 
   return null
@@ -1854,15 +1500,6 @@ export async function checkPlanModePermissions(
     return null
   }
 
-  // REPL is a transparent orchestration wrapper with no direct filesystem,
-  // process, or network capability. Every inner effect passes back through
-  // this same plan-mode guard under the inner tool identity, so the wrapper
-  // itself is safe to use for read-only planning even though a particular
-  // script may contain mutations that will be denied when reached.
-  if (tool.name === REPL_TOOL_NAME) {
-    return null
-  }
-
   // Transparent wrappers execute operations other than the action described
   // by their own input. Their inner calls remain guarded separately, but the
   // wrapper itself is not proof of a read-only invocation.
@@ -1932,14 +1569,6 @@ async function hasPermissionsToUseToolInner(
       !isFullAccessMode &&
       appState.toolPermissionContext.mode !== 'plan'
     ) {
-      const writeBoundary = checkWriteBoundaryForAskRule(
-        tool,
-        input,
-        appState.toolPermissionContext,
-      )
-      if (writeBoundary) {
-        return writeBoundary
-      }
       return {
         behavior: 'ask',
         decisionReason: {

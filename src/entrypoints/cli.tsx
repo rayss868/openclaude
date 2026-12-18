@@ -10,12 +10,11 @@ import {
 import { applyChildProcessHeapOptions } from './applyChildProcessHeapOptions.js'
 import {
   argsBeforeModelOwningSubcommand,
-  findRootCommandPathIndex,
   parseRootOptionValue,
 } from '../utils/printFlag.js'
 
 // Defensive compatibility guard for environments where globalThis.File is
-// unexpectedly absent. OpenClaude's supported runtime is Node >=24.22.1; this is
+// unexpectedly absent. OpenClaude's supported runtime is Node >=22; this is
 // not a Node 18 support guarantee. The guard is harmless on supported Node
 // versions and prevents undici's module evaluation from throwing in unusual
 // embedded/runtime setups.
@@ -515,11 +514,10 @@ export async function main(
 
   const { applyStartupEnvFromProfile } = await importers.providerProfile()
   let startupProfileWarning: string | undefined
-  // Built-in Anthropic has no positive OPENCLAUDE_USE_* flag, so process-env
+  // Built-in Anthropic has no positive CLAUDE_CODE_USE_* flag, so process-env
   // inference cannot preserve an explicit `--provider anthropic` selection.
-  // ChatGPT plan has its own credentials and must never recover a Codex profile.
-  const managingChatGPTPlan = findRootCommandPathIndex(args, ['auth', 'chatgpt-plan']) >= 0
-  const startupProfileError = appliedExplicitAnthropic || managingChatGPTPlan || requestedProvider === 'chatgpt-plan'
+  // Other providers retain their existing profile/credential recovery path.
+  const startupProfileError = appliedExplicitAnthropic
     ? null
     : await applyStartupEnvFromProfile({
         processEnv: process.env,
@@ -623,9 +621,7 @@ export async function main(
     earlyModelFlag =
       appliedTeammateModel ?? parsedRootModel ?? undefined
     if (!appliedTeammateModel) {
-      const result = applyModelFlagFromArgs(modelOptionArgs, {
-        rememberForSettingsEnv: true,
-      })
+      const result = applyModelFlagFromArgs(modelOptionArgs)
       if (result?.error) {
         console.error(`Error: ${result.error}`)
         process.exit(1)
@@ -636,31 +632,13 @@ export async function main(
 
   const { validateProviderEnvForStartupOrExit } =
     await importers.providerValidation()
-  if (!managingChatGPTPlan) await validateProviderEnvForStartupOrExit()
+  await validateProviderEnvForStartupOrExit()
 
   // Print the gradient startup screen before the Ink UI loads. Plain CLI
   // management subcommands should stay script-friendly and avoid the banner.
-  // First-run onboarding shows the logo as a welcome banner, without provider
-  // details until onboarding is complete — but only when onboarding will
-  // actually run. Demo mode skips onboarding, so it keeps the full banner.
   if (args[0] !== 'skills') {
-    const { getGlobalConfig } = await importers.config()
-    const config = getGlobalConfig()
     const { printStartupScreen } = await importers.startupScreen()
-    // Match showSetupScreens' onboarding gate (getRequiredSetupScreens):
-    // onboarding runs when the theme is unset or onboarding was never
-    // completed. The old check omitted the theme case, so a user with
-    // hasCompletedOnboarding=true but no theme got logo-only output even
-    // though setup still ran.
-    const onboardingWillRun =
-      !process.env.IS_DEMO &&
-      process.env.NODE_ENV !== 'test' &&
-      (!config.theme || !config.hasCompletedOnboarding)
-    if (onboardingWillRun) {
-      printStartupScreen(earlyModelFlag, { logoOnly: true })
-    } else {
-      printStartupScreen(earlyModelFlag)
-    }
+    printStartupScreen(earlyModelFlag)
   }
 
   // For all other paths, load the startup profiler

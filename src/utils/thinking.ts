@@ -26,7 +26,7 @@ export type ThinkingConfig =
   | { type: 'disabled' }
 
 export function isUltrathinkDisabledByEnv(): boolean {
-  return isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_ULTRATHINK)
+  return isEnvTruthy(process.env.OPENCLAUDE_DISABLE_ULTRATHINK)
 }
 
 /**

@@ -15,7 +15,7 @@ import {
   resolveAppliedEffort,
   modelSupportsShimReasoningEffort,
   modelSupportsWireEffort,
-  shimWireEffort,
+  standardEffortToOpenAI,
   type OpenAIShimEffortLevel,
 } from 'src/utils/effort.js'
 import { getUserAgent } from 'src/utils/http.js'
@@ -41,10 +41,8 @@ import {
   getFireworksBaseUrlOverride,
   getLongcatBaseUrlOverride,
   getMiniMaxBaseUrlOverride,
-  getMiniMaxBaseUrlValidationError,
-  isMiniMaxBaseUrl,
   getNearaiBaseUrlOverride,
-  isCanonicalApiRouteInferenceBaseUrl,
+  isMiniMaxBaseUrl,
   isCanonicalApismartInferenceBaseUrl,
   isCanonicalConcentrateInferenceBaseUrl,
   getRouteDefaultBaseUrl,
@@ -55,23 +53,12 @@ import {
 } from '../../integrations/routeMetadata.js'
 import { resolveOpenAIShimRuntimeContext } from '../../integrations/runtimeMetadata.js'
 import {
-  DEFAULT_GEMINI_VERTEX_MODEL,
-  getGeminiVertexEndpointError,
-  getGeminiVertexGlobalEndpointError,
-  resolveGeminiVertexAuthMode,
-  getGeminiVertexLocation,
-  getGeminiVertexModel,
-  getGeminiVertexProjectId,
-  resolveGeminiCredential,
-} from '../../utils/geminiAuth.js'
-import {
   shouldUseCustomAnthropicBearerAuth,
   shouldUseFirstPartyAnthropicAuthForProvider,
   type ProviderOverride,
 } from './authRouting.js'
 import { hasUsableOpenAICredential } from './credentialPool.js'
 import { getApiTimeoutMs } from './openaiShim/transport.js'
-import { legacyProviderSelectionFlag } from '../../utils/providerSelectionFlags.js'
 import { AnthropicVertex } from './vertexClient.js'
 import { importOptionalRuntimeModule } from '../../utils/optionalRuntimeModule.js'
 
@@ -207,17 +194,6 @@ function isXaiModelName(value: string | undefined): boolean {
 }
 
 function applyMiniMaxEnvOnlyDefaults(model: string | undefined): void {
-  const baseUrlOverride = getMiniMaxBaseUrlOverride()
-  const validationError = getMiniMaxBaseUrlValidationError(baseUrlOverride)
-  if (validationError) throw new Error(validationError)
-  // ANTHROPIC_BASE_URL already describes the native endpoint. Legacy OpenAI
-  // URL hints select the region, but still need the native /anthropic path.
-  const baseUrl = isMiniMaxBaseUrl(process.env.ANTHROPIC_BASE_URL)
-    ? process.env.ANTHROPIC_BASE_URL!.trim()
-    : baseUrlOverride
-      ? new URL('/anthropic', baseUrlOverride).toString()
-      : getRouteDefaultBaseUrl('minimax')
-
   const modelOverride =
     (isMiniMaxModelName(model) ? model?.trim() : undefined) ??
     process.env.OPENAI_MODEL?.trim() ??
@@ -231,17 +207,13 @@ function applyMiniMaxEnvOnlyDefaults(model: string | undefined): void {
     process.env.ANTHROPIC_API_KEY = apiKey
   }
 
-  process.env.ANTHROPIC_BASE_URL = baseUrl
+  process.env.ANTHROPIC_BASE_URL = 'https://api.minimax.io/anthropic'
   process.env.ANTHROPIC_MODEL =
     (isMiniMaxModelName(modelOverride)
       ? modelOverride
       : undefined) ??
     getRouteDefaultModel('minimax')
-  // Drop both spellings of the OpenAI selector: the legacy CLAUDE_CODE_USE_*
-  // alias stays valid during the rename and would otherwise keep the OpenAI
-  // route selected under MiniMax's native Anthropic endpoint.
   delete process.env.OPENCLAUDE_USE_OPENAI
-  delete process.env[legacyProviderSelectionFlag('OPENCLAUDE_USE_OPENAI')]
   delete process.env.OPENAI_API_FORMAT
   delete process.env.OPENAI_AZURE_STYLE
   delete process.env.OPENAI_AUTH_HEADER
@@ -489,39 +461,6 @@ function applyConcentrateEnvOnlyDefaults(): void {
   delete process.env.ANTHROPIC_CUSTOM_HEADERS
 }
 
-function applyApiRouteEnvOnlyDefaults(): void {
-  const baseUrlOverride =
-    usableProviderConfigEnvValue(process.env.OPENAI_BASE_URL) ||
-    usableProviderConfigEnvValue(process.env.OPENAI_API_BASE) ||
-    undefined
-  const modelOverride =
-    usableProviderConfigEnvValue(process.env.API_ROUTE_MODEL) ||
-    usableProviderConfigEnvValue(process.env.OPENAI_MODEL) ||
-    undefined
-  const apiKey = process.env.API_ROUTE_API_KEY
-
-  process.env.OPENCLAUDE_USE_OPENAI = '1'
-  process.env.OPENAI_BASE_URL =
-    baseUrlOverride ?? getRouteDefaultBaseUrl('api-route')
-  process.env.OPENAI_MODEL = modelOverride ?? getRouteDefaultModel('api-route')
-  if (
-    hasUsableOpenAICredential(apiKey) &&
-    isCanonicalApiRouteInferenceBaseUrl(process.env.OPENAI_BASE_URL)
-  ) {
-    process.env.OPENAI_API_KEY = apiKey
-    delete process.env.OPENAI_API_KEYS
-  } else {
-    delete process.env.OPENAI_API_KEY
-    delete process.env.OPENAI_API_KEYS
-  }
-  delete process.env.OPENAI_API_FORMAT
-  delete process.env.OPENAI_AZURE_STYLE
-  delete process.env.OPENAI_AUTH_HEADER
-  delete process.env.OPENAI_AUTH_SCHEME
-  delete process.env.OPENAI_AUTH_HEADER_VALUE
-  delete process.env.ANTHROPIC_CUSTOM_HEADERS
-}
-
 function usableProviderConfigEnvValue(
   value: string | undefined,
 ): string | undefined {
@@ -633,8 +572,6 @@ export async function getAnthropicClient({
     envOnlyProviderRouteId === 'apismart' && !useMiniMaxEnvOnlyProvider
   const useConcentrateEnvOnlyProvider =
     envOnlyProviderRouteId === 'concentrate' && !useMiniMaxEnvOnlyProvider
-  const useApiRouteEnvOnlyProvider =
-    envOnlyProviderRouteId === 'api-route' && !useMiniMaxEnvOnlyProvider
   if (useMiniMaxEnvOnlyProvider) applyMiniMaxEnvOnlyDefaults(model)
   if (useXiaomiMimoEnvOnlyProvider) applyXiaomiMimoEnvOnlyDefaults()
   if (useXaiEnvOnlyProvider) applyXaiEnvOnlyDefaults()
@@ -644,7 +581,6 @@ export async function getAnthropicClient({
   if (useAimlapiEnvOnlyProvider) applyAimlapiEnvOnlyDefaults()
   if (useApismartEnvOnlyProvider) applyApismartEnvOnlyDefaults()
   if (useConcentrateEnvOnlyProvider) applyConcentrateEnvOnlyDefaults()
-  if (useApiRouteEnvOnlyProvider) applyApiRouteEnvOnlyDefaults()
 
   const containerId = process.env.OPENCLAUDE_CONTAINER_ID
   const remoteSessionId = process.env.OPENCLAUDE_REMOTE_SESSION_ID
@@ -773,47 +709,6 @@ export async function getAnthropicClient({
     }
     return new Anthropic(nativeArgs)
   }
-
-  // This routing layer is env/CLI-only; saved native profiles are deferred.
-  if (isEnvTruthy(process.env.OPENCLAUDE_USE_GEMINI_VERTEX)) {
-    const project = getGeminiVertexProjectId(process.env)
-    const location = getGeminiVertexLocation(process.env)
-    const geminiVertexModel = model?.trim() || getGeminiVertexModel(process.env) || DEFAULT_GEMINI_VERTEX_MODEL
-    const resolveVertexCredential = () => resolveGeminiCredential({
-      ...process.env,
-      GEMINI_AUTH_MODE: resolveGeminiVertexAuthMode(process.env),
-      GEMINI_API_KEY: undefined,
-      GOOGLE_API_KEY: undefined,
-    }, { allowAmbientAdc: true })
-    const credential = await resolveVertexCredential()
-    if (credential.kind === 'none') {
-      throw new Error('Gemini Vertex authentication requires GEMINI_ACCESS_TOKEN or Google ADC credentials')
-    }
-    const vertexProject = project ?? (credential.kind === 'adc' ? credential.projectId : undefined)
-    if (!vertexProject) {
-      throw new Error('Gemini Vertex project is required via GEMINI_VERTEX_PROJECT or GOOGLE_CLOUD_PROJECT')
-    }
-    const endpointError = getGeminiVertexEndpointError({
-      project: vertexProject, location, model: geminiVertexModel,
-    }) ?? getGeminiVertexGlobalEndpointError(geminiVertexModel, location)
-    if (endpointError) throw new Error(endpointError)
-
-    const { createGeminiVertexClient } = await import('./geminiVertexClient.js')
-    return createGeminiVertexClient({
-      project: vertexProject,
-      location,
-      model: geminiVertexModel,
-      getAccessToken: async () => {
-        const fresh = await resolveVertexCredential()
-        if (fresh.kind === 'none') {
-          throw new Error('Gemini Vertex authentication is no longer available; refresh the access token or Google ADC credentials.')
-        }
-        return fresh.credential
-      },
-      ...(resolvedFetch ? { fetch: resolvedFetch } : {}),
-    }) as unknown as Anthropic
-  }
-
   if (
     useXiaomiMimoEnvOnlyProvider ||
     useXaiEnvOnlyProvider ||
@@ -923,9 +818,6 @@ export async function getAnthropicClient({
     return new AnthropicFoundry(foundryArgs) as unknown as Anthropic
   }
   if (isEnvTruthy(process.env.OPENCLAUDE_USE_VERTEX)) {
-    // Anthropic-on-Vertex (Claude models). The Gemini-on-Vertex case already
-    // returned above, so reaching this branch means the user really
-    // selected Anthropic-on-Vertex.
     // Refresh GCP credentials if gcpAuthRefresh is configured and credentials are expired
     // This is similar to how we handle AWS credential refresh for Bedrock
     if (!isEnvTruthy(process.env.OPENCLAUDE_SKIP_VERTEX_AUTH)) {

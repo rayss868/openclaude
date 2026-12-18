@@ -6,7 +6,7 @@
  * analytics-driven GrowthBook client with a local-only implementation that
  * reads feature flags from ~/.openclaude/feature-flags.json for developer overrides.
  *
- * Priority: OPENCLAUDE_FEATURE_FLAGS_FILE env > CLAUDE_FEATURE_FLAGS_FILE env > ~/.openclaude/feature-flags.json > defaultValue
+ * Priority: OPENCLAUDE_FEATURE_FLAGS_FILE env > OPENCLAUDE_FEATURE_FLAGS_FILE env > ~/.openclaude/feature-flags.json > defaultValue
  */
 
 import { readFileSync } from 'node:fs'
@@ -31,7 +31,7 @@ function _loadFlags(): void {
 	try {
 		const flagsPath =
 			process.env.OPENCLAUDE_FEATURE_FLAGS_FILE ||
-			process.env.CLAUDE_FEATURE_FLAGS_FILE ||
+			process.env.OPENCLAUDE_FEATURE_FLAGS_FILE ||
 			join(homedir(), '.openclaude', 'feature-flags.json')
 		const parsed = JSON.parse(readFileSync(flagsPath, 'utf-8'))
 		_flags =

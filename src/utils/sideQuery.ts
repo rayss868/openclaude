@@ -16,13 +16,8 @@ import type { AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS } from 
 import { getAPIMetadata } from '../services/api/claude.js'
 import { resolveCurrentAnthropicAttributionPolicy } from '../services/api/authRouting.js'
 import { getAnthropicClient } from '../services/api/client.js'
-import { recordUsageEvent } from '../services/usage/ledger.js'
 import { applyAnthropicAttributionPolicy } from './anthropicAttribution.js'
-import {
-  getAutoModeEndpointTrust,
-  getModelBetas,
-  modelSupportsStructuredOutputs,
-} from './betas.js'
+import { getModelBetas, modelSupportsStructuredOutputs } from './betas.js'
 import { computeFingerprint } from './fingerprint.js'
 import { normalizeModelStringForAPI } from './model/model.js'
 import { publicBuildVersion } from './version.js'
@@ -136,11 +131,6 @@ export async function sideQuery(opts: SideQueryOptions): Promise<BetaMessage> {
     model,
     source: 'side_query',
   })
-  // Client setup can change the active route. Recheck before sending any
-  // classifier transcript, including a sub-agent handoff.
-  if (opts.querySource === 'auto_mode' && getAutoModeEndpointTrust() === false) {
-    throw new Error('Auto mode endpoint no longer matches the trusted URL')
-  }
   const betas = [...getModelBetas(model)]
   // Add structured-outputs beta if using output_format and provider supports it
   if (
@@ -190,19 +180,9 @@ export async function sideQuery(opts: SideQueryOptions): Promise<BetaMessage> {
     attributionPolicy,
   )
 
-  const normalizedModel = normalizeModelStringForAPI(model)
-  const rejectsDisabledThinking =
-    isDisabledThinkingRejected(model) ||
-    isDisabledThinkingRejected(normalizedModel)
-  const rejectsSamplingParameters =
-    isSamplingParametersRejected(model) ||
-    isSamplingParametersRejected(normalizedModel)
-
   let thinkingConfig: BetaThinkingConfigParam | undefined
   if (thinking === false) {
-    if (!rejectsDisabledThinking) {
-      thinkingConfig = { type: 'disabled' }
-    }
+    thinkingConfig = { type: 'disabled' }
   } else if (thinking !== undefined) {
     thinkingConfig = {
       type: 'enabled',
@@ -210,6 +190,7 @@ export async function sideQuery(opts: SideQueryOptions): Promise<BetaMessage> {
     }
   }
 
+  const normalizedModel = normalizeModelStringForAPI(model)
   const start = Date.now()
   // biome-ignore lint/plugin: this IS the wrapper that handles OAuth attribution
   const response = await client.beta.messages.create(
@@ -221,8 +202,7 @@ export async function sideQuery(opts: SideQueryOptions): Promise<BetaMessage> {
       ...(tools && { tools }),
       ...(tool_choice && { tool_choice }),
       ...(output_format && { output_config: { format: output_format } }),
-      ...(temperature !== undefined &&
-        !rejectsSamplingParameters && { temperature }),
+      ...(temperature !== undefined && { temperature }),
       ...(stop_sequences && { stop_sequences }),
       ...(thinkingConfig && { thinking: thinkingConfig }),
       ...(betas.length > 0 && { betas }),
@@ -251,12 +231,6 @@ export async function sideQuery(opts: SideQueryOptions): Promise<BetaMessage> {
       lastCompletion !== null ? now - lastCompletion : undefined,
   })
   setLastApiCompletionTimestamp(now)
-  // Side queries bypass the session cost tracker; still count them locally.
-  recordUsageEvent({
-    usage: response.usage,
-    model,
-    querySource: opts.querySource,
-  })
 
   return response
 }

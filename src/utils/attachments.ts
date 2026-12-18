@@ -2153,7 +2153,7 @@ async function processAtMentionedFiles(
 }
 
 export function isFileMentionsDisabledByEnv(): boolean {
-  return isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_FILE_MENTIONS)
+  return isEnvTruthy(process.env.OPENCLAUDE_DISABLE_FILE_MENTIONS)
 }
 
 async function processAtMentionedFilesWithDependencies(

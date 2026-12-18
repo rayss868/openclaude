@@ -33,7 +33,6 @@ import {
   checkRuleBasedPermissions,
   hasPermissionsToUseTool,
   samePermissionAskConstraint,
-  suppressPromptIfConfigured,
 } from '../../utils/permissions/permissions.js'
 import { formatError } from '../../utils/toolErrors.js'
 import { getAutoFixConfig } from '../autoFix/autoFixConfig.js'
@@ -48,7 +47,7 @@ import type { McpServerType, MessageUpdateLazy } from './toolExecution.js'
 
 export type PostToolUseHooksResult<Output> =
   | MessageUpdateLazy<AttachmentMessage | ProgressMessage<HookProgress>>
-  | { updatedToolOutput: Output }
+  | { updatedMCPToolOutput: Output }
 
 export async function* runPostToolUseHooks<Input extends AnyObject, Output>(
   toolUseContext: ToolUseContext,
@@ -156,36 +155,11 @@ export async function* runPostToolUseHooks<Input extends AnyObject, Output>(
           }
         }
 
-        // Generic updatedToolOutput applies to every tool. The legacy
-        // MCP-only alias remains accepted only for MCP tools. Hooks execute
-        // concurrently, so the last yielded replacement wins downstream.
-        const replacement = result.updatedToolOutput !== undefined
-          ? result.updatedToolOutput
-          : isMcpTool(tool)
-            ? result.updatedMCPToolOutput
-            : undefined
-        if (replacement !== undefined) {
-          const outputSchema = tool.outputSchema
-          if (outputSchema) {
-            const parsedOutput = outputSchema.safeParse(replacement)
-            if (!parsedOutput.success) {
-              const issues = parsedOutput.error.issues
-                .map(issue => {
-                  const path = issue.path.length > 0 ? issue.path.join('.') : '<root>'
-                  return `  - ${path}: ${issue.message}`
-                })
-                .join('\n')
-              throw new Error(
-                `PostToolUse hook replacement output for ${tool.name} failed output schema validation:\n${issues}`,
-              )
-            }
-            toolOutput = parsedOutput.data as Output
-          } else {
-            // Schema-less tools have no local output contract to validate against.
-            toolOutput = replacement as Output
-          }
+        // If hooks provided updatedMCPToolOutput, yield it if this is an MCP tool
+        if (result.updatedMCPToolOutput && isMcpTool(tool)) {
+          toolOutput = result.updatedMCPToolOutput as Output
           yield {
-            updatedToolOutput: toolOutput,
+            updatedMCPToolOutput: toolOutput,
           }
         }
       } catch (error) {
@@ -511,10 +485,7 @@ export async function resolveHookPermissionDecision(
         !samePermissionAskConstraint(candidateRuleDecision, finalRuleDecision)
       ) {
         if (remainingRuleApprovalReplays === 0) {
-          return {
-            decision: suppressPromptIfConfigured(tool, finalRuleDecision),
-            input: finalInput,
-          }
+          return { decision: finalRuleDecision, input: finalInput }
         }
         return callCanUseToolWithPlanGuard(
           finalInput,

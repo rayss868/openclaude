@@ -18,7 +18,6 @@ import type { AppState } from '../../state/AppState.js'
 import { isInProcessTeammateTask } from '../../tasks/InProcessTeammateTask/types.js'
 import {
   isLocalAgentTask,
-  initAgentTaskOutput,
   type LocalAgentTaskState,
 } from '../../tasks/LocalAgentTask/LocalAgentTask.js'
 import { isLocalShellTask } from '../../tasks/LocalShellTask/guards.js'
@@ -33,7 +32,6 @@ import {
 } from '../../utils/hooks.js'
 import { logError } from '../../utils/log.js'
 import { clearAllPlanSlugs } from '../../utils/plans.js'
-import { resetReplModeToSessionEligibility } from '../../tools/REPLTool/constants.js'
 import { setCwd } from '../../utils/Shell.js'
 import { processSessionStartHooks } from '../../utils/sessionStart.js'
 import {
@@ -41,11 +39,11 @@ import {
   getAgentTranscriptPath,
   recordGoalState,
   resetSessionFilePointer,
-  saveCodeModeState,
   saveWorktreeState,
 } from '../../utils/sessionStorage.js'
 import {
   evictTaskOutput,
+  initTaskOutputAsSymlink,
 } from '../../utils/task/diskOutput.js'
 import { getCurrentWorktreeSession } from '../../utils/worktree.js'
 import { clearSessionCaches } from './caches.js'
@@ -162,7 +160,7 @@ export async function clearConversation({
         try {
           if (task.status === 'running') {
             if (isLocalShellTask(task)) {
-              void task.shellCommand?.kill()
+              task.shellCommand?.kill()
               task.shellCommand?.cleanup()
               if (task.cleanupTimeoutId) {
                 clearTimeout(task.cleanupTimeoutId)
@@ -227,31 +225,21 @@ export async function clearConversation({
     process.env.OPENCLAUDE_SESSION_ID = getSessionId()
   }
   await resetSessionFilePointer()
-  saveCodeModeState(resetReplModeToSessionEligibility())
 
   // Preserved local_agent tasks had their TaskOutput symlink baked against the
   // old session ID at spawn time, but post-clear transcript writes land under
-  // the new session directory (new chains capture the current session). Re-point
+  // the new session directory (appendEntry re-reads getSessionId()). Re-point
   // the symlinks so TaskOutput reads the live file instead of a frozen pre-clear
   // snapshot. Only re-point running tasks — finished tasks will never write
   // again, so re-pointing would replace a valid symlink with a dangling one.
   // Main-session tasks use the same per-agent path (they write via
   // recordSidechainTranscript to getAgentTranscriptPath), so no special case.
   for (const task of preservedLocalAgents) {
-    // Re-read after clear's awaits: completion may have finished the producer
-    // since preservedLocalAgents was captured, without publishing success yet.
-    const currentTask = getAppState?.().tasks[task.id]
-    if (!isLocalAgentTask(currentTask) || currentTask.status !== 'running' || currentTask.producerFinished) continue
-    const destination = getAgentTranscriptPath(asAgentId(task.agentId))
-    const outputReady = initAgentTaskOutput(task.id, destination)
-    void outputReady.catch(() => {})
-    // Publish before yielding so completion joins this replacement. Once
-    // completion starts, producerFinished prevents any further retargeting.
-    setAppState?.(prev => {
-      const current = prev.tasks[task.id]
-      if (!isLocalAgentTask(current) || current.status !== 'running' || current.producerFinished) return prev
-      return { ...prev, tasks: { ...prev.tasks, [task.id]: { ...current, outputReady } } }
-    })
+    if (task.status !== 'running') continue
+    void initTaskOutputAsSymlink(
+      task.id,
+      getAgentTranscriptPath(asAgentId(task.agentId)),
+    )
   }
 
   // Re-persist mode and worktree state after the clear so future --resume

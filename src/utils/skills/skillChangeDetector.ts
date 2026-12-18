@@ -10,7 +10,6 @@ import {
   logEvent,
 } from '../../services/analytics/index.js'
 import {
-  getEnabledSiblingSkillsHomes,
   getSkillsPath,
   onDynamicSkillsLoaded,
 } from '../../skills/loadSkillsDir.js'
@@ -20,8 +19,6 @@ import { registerCleanup } from '../cleanupRegistry.js'
 import { logForDebugging } from '../debug.js'
 import { getFsImplementation } from '../fsOperations.js'
 import { executeConfigChangeHooks, hasBlockingResult } from '../hooks.js'
-import { logError } from '../log.js'
-import { settingsChangeDetector } from '../settings/changeDetector.js'
 import { createSignal } from '../signal.js'
 
 /**
@@ -50,7 +47,7 @@ const RELOAD_DEBOUNCE_MS = 3000
 const RELOAD_COOLDOWN_MS = 5000
 
 /**
- * Polling interval for chokidar when the polling backend is enabled.
+ * Polling interval for chokidar when usePolling is enabled.
  * Skill files change rarely (manual edits, git operations), so a 2s interval
  * trades negligible latency for far fewer stat() calls than the default 100ms.
  */
@@ -70,12 +67,6 @@ const POLLING_INTERVAL_MS = 2000
 const USE_POLLING = typeof Bun !== 'undefined'
 
 let watcher: FSWatcher | null = null
-let siblingWatcher: FSWatcher | null = null
-let ownWatchPaths: string[] = []
-let siblingWatchUpdate: Promise<void> = Promise.resolve()
-let siblingWatchPaths: string[] = []
-let siblingSourcePaths: string[] = []
-let unsubscribeSettingsChanges: (() => void) | null = null
 let reloadTimer: ReturnType<typeof setTimeout> | null = null
 const pendingChangedPaths = new Set<string>()
 let lastReloadTime = 0
@@ -104,13 +95,10 @@ const defaultDependencies = {
   getFsImplementation,
   getAdditionalDirectoriesForClaudeMd,
   getSkillsPath,
-  getSiblingSkillsHomePaths: (): string[] =>
-    getEnabledSiblingSkillsHomes().map(home => home.path),
   hasBlockingResult,
   onDynamicSkillsLoaded,
   resetSentSkillNames,
   watch: chokidar.watch.bind(chokidar),
-  subscribeToSettingsChanges: settingsChangeDetector.subscribe,
 }
 type SkillChangeDetectorDependencies = typeof defaultDependencies
 let dependencies: SkillChangeDetectorDependencies = defaultDependencies
@@ -126,17 +114,6 @@ export async function initialize(): Promise<void> {
   // async path discovery.
   unregisterCleanup = registerCleanup(async () => {
     await dispose()
-  })
-
-  siblingSourcePaths = dependencies.getSiblingSkillsHomePaths()
-  unsubscribeSettingsChanges = dependencies.subscribeToSettingsChanges(() => {
-    if (disposed) return
-    const paths = dependencies.getSiblingSkillsHomePaths()
-    if (paths.length === siblingSourcePaths.length &&
-      paths.every((path, index) => path === siblingSourcePaths[index])) return
-    // The settings notifier has already invalidated its cache. Use effective
-    // eligibility so unrelated settings changes do not reset activated skills.
-    void reloadAfterSkillSourceSettingsChange().catch(logError)
   })
 
   // Register callback for when dynamic skills are loaded (only once)
@@ -156,58 +133,13 @@ export async function initialize(): Promise<void> {
 
   const paths = await getWatchablePaths()
   if (disposed) return
-  ownWatchPaths = paths
-  watcher = watchPaths(paths)
-  await reconcileSiblingWatchPaths()
-}
-
-/** Serialize live toggles so a slower path lookup cannot restore an old source. */
-function reconcileSiblingWatchPaths(): Promise<void> {
-  const update = siblingWatchUpdate.then(updateSiblingWatchPaths)
-  siblingWatchUpdate = update.catch(() => {})
-  return update
-}
-
-async function updateSiblingWatchPaths(): Promise<void> {
-  if (disposed) return
-  const fs = dependencies.getFsImplementation()
-  const paths: string[] = []
-  for (const path of dependencies.getSiblingSkillsHomePaths()) {
-    if (ownWatchPaths.includes(path)) continue
-    try {
-      await fs.stat(path)
-      paths.push(path)
-    } catch {
-      // Only existing skill homes are watched, as at startup.
-    }
-  }
-  if (disposed) return
-  if (
-    paths.length === siblingWatchPaths.length &&
-    paths.every(path => siblingWatchPaths.includes(path))
-  ) return
-  // Chokidar unwatch(root) leaves existing descendant file watchers active.
-  // Give sibling subscriptions their own lifetime so closing them fully does
-  // not interrupt OpenClaude-owned watches.
-  const previous = siblingWatcher
-  siblingWatcher = null
-  if (previous) await previous.close()
-  if (disposed) return
-  siblingWatchPaths = paths
-  siblingWatcher = watchPaths(paths, true)
-}
-
-/**
- * Create a watcher for one group of skill sources. Empty groups need no watcher.
- */
-function watchPaths(paths: string[], allowSkillLinks = false): FSWatcher | null {
-  if (paths.length === 0) return null
+  if (paths.length === 0) return
 
   logForDebugging(
     `Watching for changes in skill/command directories: ${paths.join(', ')}...`,
   )
 
-  const sourceWatcher = dependencies.watch(paths, {
+  watcher = dependencies.watch(paths, {
     persistent: true,
     ignoreInitial: true,
     awaitWriteFinish: {
@@ -217,24 +149,21 @@ function watchPaths(paths: string[], allowSkillLinks = false): FSWatcher | null 
         testOverrides?.pollInterval ?? FILE_STABILITY_POLL_INTERVAL_MS,
     },
     // Ignore special file types (sockets, FIFOs, devices) - they cannot be watched
-    // and will error with EOPNOTSUPP on macOS. Sibling discovery also follows
-    // links; let Chokidar traverse those and check the resolved target's type.
+    // and will error with EOPNOTSUPP on macOS. Only allow regular files and directories.
     ignored: (path, stats) => {
-      if (stats && !stats.isFile() && !stats.isDirectory() &&
-        !(allowSkillLinks && stats.isSymbolicLink())) return true
+      if (stats && !stats.isFile() && !stats.isDirectory()) return true
       // Ignore .git directories
       return path.split(platformPath.sep).some(dir => dir === '.git')
     },
     ignorePermissionErrors: true,
-    backend: USE_POLLING ? 'polling' : 'auto',
-    pollingInterval: testOverrides?.chokidarInterval ?? POLLING_INTERVAL_MS,
+    usePolling: USE_POLLING,
+    interval: testOverrides?.chokidarInterval ?? POLLING_INTERVAL_MS,
     atomic: true,
   })
 
-  sourceWatcher.on('add', handleChange)
-  sourceWatcher.on('change', handleChange)
-  sourceWatcher.on('unlink', handleChange)
-  return sourceWatcher
+  watcher.on('add', handleChange)
+  watcher.on('change', handleChange)
+  watcher.on('unlink', handleChange)
 }
 
 /**
@@ -242,9 +171,6 @@ function watchPaths(paths: string[], allowSkillLinks = false): FSWatcher | null 
  */
 export function dispose(): Promise<void> {
   disposed = true
-  unsubscribeSettingsChanges?.()
-  unsubscribeSettingsChanges = null
-  siblingSourcePaths = []
   if (unregisterCleanup) {
     unregisterCleanup()
     unregisterCleanup = null
@@ -254,11 +180,11 @@ export function dispose(): Promise<void> {
     unregisterDynamicSkillsCallback = null
     dynamicSkillsCallbackRegistered = false
   }
-  const closing = [watcher?.close(), siblingWatcher?.close(), siblingWatchUpdate]
-  watcher = null
-  siblingWatcher = null
-  ownWatchPaths = []
-  siblingWatchPaths = []
+  let closePromise: Promise<void> = Promise.resolve()
+  if (watcher) {
+    closePromise = watcher.close()
+    watcher = null
+  }
   if (reloadTimer) {
     clearTimeout(reloadTimer)
     reloadTimer = null
@@ -267,7 +193,7 @@ export function dispose(): Promise<void> {
   lastReloadTime = 0
   reloadInProgress = false
   skillsChanged.clear()
-  return Promise.all(closing).then(() => {})
+  return closePromise
 }
 
 /**
@@ -406,17 +332,11 @@ export async function resetForTesting(overrides?: {
   reloadCooldown?: number
   chokidarInterval?: number
 }): Promise<void> {
-  // Drain in-flight source updates before restoring test state.
-  disposed = true
-  unsubscribeSettingsChanges?.()
-  unsubscribeSettingsChanges = null
-  siblingSourcePaths = []
-  await siblingWatchUpdate
-  await Promise.all([watcher?.close(), siblingWatcher?.close()])
-  watcher = null
-  siblingWatcher = null
-  ownWatchPaths = []
-  siblingWatchPaths = []
+  // Clean up existing watcher if present to avoid resource leaks
+  if (watcher) {
+    await watcher.close()
+    watcher = null
+  }
   if (unregisterCleanup) {
     unregisterCleanup()
     unregisterCleanup = null

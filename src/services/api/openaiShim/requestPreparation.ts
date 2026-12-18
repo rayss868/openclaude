@@ -6,7 +6,6 @@ import {
   resolveModelRuntimeLimits,
   resolveOpenAIShimRuntimeContext,
 } from '../../../integrations/runtimeMetadata.js'
-import { isVeniceBaseUrl } from '../../../integrations/routeMetadata.js'
 import { compressToolHistory } from '../compressToolHistory.js'
 import {
   convertAnthropicMessagesToResponsesInput,
@@ -22,10 +21,6 @@ import {
   modelRejectsToolsWithReasoningEffort,
   resolveProviderRequest,
 } from '../providerConfig.js'
-import {
-  isDefaultOrDirectOpenAIBaseUrl,
-  GPT_6_LUNA_MODEL,
-} from '../../../utils/model/openaiDefaults.js'
 import { stableStringifyJson } from '../../../utils/stableStringify.js'
 import {
   hasCerebrasApiHost,
@@ -37,10 +32,7 @@ import {
   getOllamaNumCtx,
   normalizeOllamaNativeMessages,
 } from './ollamaAdapter.js'
-import {
-  createRequestBodyPlanner,
-  isOpenAIStrictJsonSchema,
-} from './requestPlanner.js'
+import { createRequestBodyPlanner } from './requestPlanner.js'
 
 type RawMessage = {
   role: string
@@ -113,39 +105,6 @@ function providerUsesImplicitPrefixCaching(
     return PREFIX_CACHING_HOSTNAMES.has(new URL(baseUrl).hostname.toLowerCase())
   } catch {
     return false
-  }
-}
-
-const CHAT_JSON_SCHEMA_UNSUPPORTED_ROUTE_IDS = new Set([
-  'deepseek',
-  'moonshot',
-  'kimi-code',
-  'zai',
-  'minimax',
-  'xiaomi-mimo',
-  'xiaomi-mimo-token',
-  'longcat',
-])
-const CHAT_JSON_SCHEMA_UNSUPPORTED_HOSTNAMES = new Set([
-  'api.deepseek.com',
-])
-
-function routeSupportsChatJsonSchema(
-  routeId: string | null | undefined,
-  baseUrl: string | undefined,
-): boolean {
-  if (routeId && CHAT_JSON_SCHEMA_UNSUPPORTED_ROUTE_IDS.has(routeId)) {
-    return false
-  }
-  if (!baseUrl) {
-    return true
-  }
-  try {
-    return !CHAT_JSON_SCHEMA_UNSUPPORTED_HOSTNAMES.has(
-      new URL(baseUrl).hostname.toLowerCase(),
-    )
-  } catch {
-    return true
   }
 }
 
@@ -254,7 +213,7 @@ export function prepareOpenAIRequest({
     modelRejectsToolsWithReasoningEffort(request.resolvedModel)
   const reasoningRequestPlan = resolveOpenAIShimReasoningRequestPlan({
     model: runtimeModel,
-    requestedEffort: suppressReasoningWithTools
+    requestedEffort: suppressReasoningForForcedChat
       ? undefined
       : request.reasoning?.effort,
     requestThinkingType:
@@ -358,34 +317,6 @@ export function prepareOpenAIRequest({
       reasoningRequestPlan,
     )
   }
-  // Venice rejects DeepSeek's top-level thinking field. Its equivalent toggle
-  // is reasoning.enabled; reasoning_effort is already OpenAI-compatible.
-  if (isVeniceBaseUrl(request.baseUrl) && reasoningRequestPlan.thinkingType) {
-    const enabled = reasoningRequestPlan.thinkingType === 'enabled'
-    delete body.thinking
-    body.reasoning = { enabled }
-    if (!enabled) delete body.reasoning_effort
-  }
-  const outputFormat = (
-    params.output_config as
-      | { format?: { type?: string; schema?: Record<string, unknown> } }
-      | undefined
-  )?.format
-  if (
-    effectiveTransport === 'chat_completions' &&
-    outputFormat?.type === 'json_schema' &&
-    outputFormat.schema &&
-    routeSupportsChatJsonSchema(runtimeShimContext.routeId, request.baseUrl)
-  ) {
-    body.response_format = {
-      type: 'json_schema',
-      json_schema: {
-        name: 'structured_output',
-        strict: isOpenAIStrictJsonSchema(outputFormat.schema),
-        schema: outputFormat.schema,
-      },
-    }
-  }
   for (const field of shimConfig.removeBodyFields ?? []) delete body[field]
 
   if (
@@ -399,12 +330,6 @@ export function prepareOpenAIRequest({
     }>, { skipStrict: fastPath.skipStrictTools })
     if (converted.length > 0) {
       body.tools = converted
-      // GPT-6 Luna only supports Chat Completions function calling without reasoning.
-      if (
-        effectiveTransport === 'chat_completions' &&
-        request.resolvedModel === GPT_6_LUNA_MODEL &&
-        isDefaultOrDirectOpenAIBaseUrl(request.baseUrl)
-      ) body.reasoning_effort = 'none'
       if (
         effectiveTransport === 'chat_completions' &&
         params.stream &&

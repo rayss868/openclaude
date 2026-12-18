@@ -30,14 +30,14 @@ const ENV_KEYS = [
   'OPENCLAUDE_USE_FOUNDRY',
   // Legacy aliases stay valid during the rename; snapshot them so the
   // legacy-only switch test cannot leak into sibling tests.
-  'CLAUDE_CODE_USE_OPENAI',
-  'CLAUDE_CODE_USE_GEMINI',
-  'CLAUDE_CODE_USE_GEMINI_VERTEX',
-  'CLAUDE_CODE_USE_GITHUB',
-  'CLAUDE_CODE_USE_MISTRAL',
-  'CLAUDE_CODE_USE_BEDROCK',
-  'CLAUDE_CODE_USE_VERTEX',
-  'CLAUDE_CODE_USE_FOUNDRY',
+  'OPENCLAUDE_USE_OPENAI',
+  'OPENCLAUDE_USE_GEMINI',
+  'OPENCLAUDE_USE_GEMINI_VERTEX',
+  'OPENCLAUDE_USE_GITHUB',
+  'OPENCLAUDE_USE_MISTRAL',
+  'OPENCLAUDE_USE_BEDROCK',
+  'OPENCLAUDE_USE_VERTEX',
+  'OPENCLAUDE_USE_FOUNDRY',
   'OPENAI_BASE_URL',
   'OPENAI_API_BASE',
   'OPENAI_API_KEYS',
@@ -177,15 +177,15 @@ describe('applyProviderFlag - anthropic', () => {
     // it into OPENCLAUDE_USE_OPENAI, but the legacy key survives a
     // canonical-only cleanup and subprocesses/the VS Code fallback still read
     // it. Switching must drop both spellings.
-    process.env.CLAUDE_CODE_USE_OPENAI = '1'
     process.env.OPENCLAUDE_USE_OPENAI = '1'
-    process.env.CLAUDE_CODE_USE_GEMINI_VERTEX = '1'
+    process.env.OPENCLAUDE_USE_OPENAI = '1'
+    process.env.OPENCLAUDE_USE_GEMINI_VERTEX = '1'
 
     applyProviderFlag('anthropic', [])
 
     expect(process.env.OPENCLAUDE_USE_OPENAI).toBeUndefined()
-    expect(process.env.CLAUDE_CODE_USE_OPENAI).toBeUndefined()
-    expect(process.env.CLAUDE_CODE_USE_GEMINI_VERTEX).toBeUndefined()
+    expect(process.env.OPENCLAUDE_USE_OPENAI).toBeUndefined()
+    expect(process.env.OPENCLAUDE_USE_GEMINI_VERTEX).toBeUndefined()
   })
 
   test('clears a previously selected custom Anthropic endpoint', () => {

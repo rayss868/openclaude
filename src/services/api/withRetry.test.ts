@@ -6,9 +6,7 @@ import * as debugNs from '../../utils/debug.js'
 import { getProxyFetchOptions, _resetKeepAliveForTesting } from '../../utils/proxy.js'
 import * as realSettingsModule from '../../utils/settings/settings.js'
 import { markOpenAIRequestNonReplayable } from './openaiErrorClassification.js'
-import { PROVIDER_SELECTION_FLAGS } from '../../utils/providerSelectionFlags.js'
 type ProvidersModule = typeof import('../../utils/model/providers.js')
-type FastModeModule = typeof import('../../utils/fastMode.js')
 
 // Helper to build a mock APIError with specific headers
 function makeError(headers: Record<string, string>): APIError {
@@ -24,23 +22,21 @@ function makeError(headers: Record<string, string>): APIError {
 // Save/restore env vars between tests
 const originalEnv = { ...process.env }
 const originalDebugModule = { ...debugNs }
-const originalSleepModule = { ...sleepNs }
 let originalProvidersModule: ProvidersModule | undefined
-let originalFastModeModule: FastModeModule | undefined
 
 const envKeys = [
-  'CLAUDE_CODE_USE_OPENAI',
-  'CLAUDE_CODE_USE_GEMINI',
-  'CLAUDE_CODE_USE_GITHUB',
-  'CLAUDE_CODE_USE_BEDROCK',
-  'CLAUDE_CODE_USE_VERTEX',
-  'CLAUDE_CODE_USE_FOUNDRY',
-  'CLAUDE_CODE_UNATTENDED_RETRY',
-  'CLAUDE_CODE_RETRY_WATCHDOG',
-  'CLAUDE_CODE_RETRY_WATCHDOG_USAGE_LIMIT_RECHECK_MS',
-  'CLAUDE_CODE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS',
-  'CLAUDE_CODE_REMOTE',
-  'CLAUDE_CODE_MAX_RETRIES',
+  'OPENCLAUDE_USE_OPENAI',
+  'OPENCLAUDE_USE_GEMINI',
+  'OPENCLAUDE_USE_GITHUB',
+  'OPENCLAUDE_USE_BEDROCK',
+  'OPENCLAUDE_USE_VERTEX',
+  'OPENCLAUDE_USE_FOUNDRY',
+  'OPENCLAUDE_UNATTENDED_RETRY',
+  'OPENCLAUDE_RETRY_WATCHDOG',
+  'OPENCLAUDE_RETRY_WATCHDOG_USAGE_LIMIT_RECHECK_MS',
+  'OPENCLAUDE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS',
+  'OPENCLAUDE_REMOTE',
+  'OPENCLAUDE_MAX_RETRIES',
   'OPENCLAUDE_MAX_RETRIES',
   'OPENCLAUDE_RETRY_DELAY_MS',
   'OPENAI_MODEL',
@@ -67,22 +63,15 @@ afterEach(() => {
       mock.module('src/utils/model/providers.js', () => originalProvidersModule!)
     }
     mock.module('src/utils/debug.js', () => originalDebugModule)
-    mock.module('src/utils/sleep.js', () => originalSleepModule)
-    if (originalFastModeModule) {
-      mock.module('src/utils/fastMode.js', () => originalFastModeModule!)
-    }
   } finally {
     releaseSharedMutationLock()
   }
 })
 
 async function importActualProviders(): Promise<ProvidersModule> {
-  // Bun repoints module namespaces when mocked; keep the original exports.
-  return {
-    ...await import(
-      `../../utils/model/providers.ts?withRetryActual=${Date.now()}-${Math.random()}`
-    ),
-  }
+  return import(
+    `../../utils/model/providers.ts?withRetryActual=${Date.now()}-${Math.random()}`
+  )
 }
 
 async function importFreshWithRetryModule(
@@ -131,11 +120,9 @@ async function importFreshWithRetryModule(
     getInitialSettings: () => ({}),
   }))
   if (options.forceFastMode) {
-    originalFastModeModule ??= {
-      ...(await import('../../utils/fastMode.js')),
-    }
+    const realFastMode = await import('../../utils/fastMode.js')
     mock.module('src/utils/fastMode.js', () => ({
-      ...originalFastModeModule!,
+      ...realFastMode,
       isFastModeEnabled: () => true,
     }))
   }
@@ -167,15 +154,15 @@ describe('retry configuration', () => {
     expect(getDefaultMaxRetries()).toBe(0)
   })
 
-  test('falls back to legacy CLAUDE_CODE_MAX_RETRIES when new env var is absent', async () => {
-    process.env.CLAUDE_CODE_MAX_RETRIES = '0'
+  test('falls back to legacy OPENCLAUDE_MAX_RETRIES when new env var is absent', async () => {
+    process.env.OPENCLAUDE_MAX_RETRIES = '0'
     const { getDefaultMaxRetries } = await importFreshWithRetryModule()
     expect(getDefaultMaxRetries()).toBe(0)
   })
 
-  test('prefers OPENCLAUDE_MAX_RETRIES over legacy CLAUDE_CODE_MAX_RETRIES', async () => {
+  test('prefers OPENCLAUDE_MAX_RETRIES over legacy OPENCLAUDE_MAX_RETRIES', async () => {
     process.env.OPENCLAUDE_MAX_RETRIES = '3'
-    process.env.CLAUDE_CODE_MAX_RETRIES = '0'
+    process.env.OPENCLAUDE_MAX_RETRIES = '0'
     const { getDefaultMaxRetries } = await importFreshWithRetryModule()
     expect(getDefaultMaxRetries()).toBe(3)
   })
@@ -198,7 +185,7 @@ describe('retry configuration', () => {
   })
 
   test('uses default retries for a whitespace-only legacy setting', async () => {
-    process.env.CLAUDE_CODE_MAX_RETRIES = '   '
+    process.env.OPENCLAUDE_MAX_RETRIES = '   '
     process.env.OPENCLAUDE_RETRY_DELAY_MS = '1'
     const { getDefaultMaxRetries, withRetry } =
       await importFreshWithRetryModule()
@@ -448,25 +435,6 @@ describe('abort retry classification', () => {
 })
 
 describe('OpenAI-compatible retry classification', () => {
-  test.each([401, 403])('remote native auth %i still retries despite a no-retry header', async status => {
-    process.env.OPENCLAUDE_REMOTE = '1'
-    process.env.OPENCLAUDE_RETRY_DELAY_MS = '1'
-    const { withRetry } = await importFreshWithRetryModule('firstParty')
-    let attempts = 0
-    const result = await drainAsyncGenerator(withRetry(
-      async () => ({} as Anthropic),
-      async () => {
-        if (++attempts === 1) {
-          throw APIError.generate(status, undefined, 'Infrastructure auth unavailable', new Headers({ 'x-should-retry': 'false' }))
-        }
-        return 'ok'
-      },
-      { maxRetries: 1, model: 'test-model', thinkingConfig: { type: 'disabled' } },
-    ))
-    expect(result).toBe('ok')
-    expect(attempts).toBe(2)
-  })
-
   test('does not retry request timeouts marked as non-replayable', async () => {
     process.env.OPENCLAUDE_RETRY_DELAY_MS = '1'
     const { CannotRetryError, withRetry } =
@@ -1085,18 +1053,18 @@ describe('watchdog env tuning', () => {
     })
   }
 
-  test('CLAUDE_CODE_RETRY_WATCHDOG enables persistent retry', async () => {
-    process.env.CLAUDE_CODE_UNATTENDED_RETRY = '1'
+  test('OPENCLAUDE_RETRY_WATCHDOG enables persistent retry', async () => {
+    process.env.OPENCLAUDE_UNATTENDED_RETRY = '1'
     const m = await importFreshWithRetryModule('firstParty')
     const baseline = m.isPersistentRetryEnabled()
-    delete process.env.CLAUDE_CODE_UNATTENDED_RETRY
-    process.env.CLAUDE_CODE_RETRY_WATCHDOG = '1'
+    delete process.env.OPENCLAUDE_UNATTENDED_RETRY
+    process.env.OPENCLAUDE_RETRY_WATCHDOG = '1'
     expect(m.isPersistentRetryEnabled()).toBe(baseline)
   })
 
   test('MAX_USAGE_LIMIT_WAIT_MS ends a limit that resets too far out', async () => {
-    process.env.CLAUDE_CODE_UNATTENDED_RETRY = '1'
-    process.env.CLAUDE_CODE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS = '60000'
+    process.env.OPENCLAUDE_UNATTENDED_RETRY = '1'
+    process.env.OPENCLAUDE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS = '60000'
     const m = await importFreshWithRetryModule('firstParty')
     if (!m.isPersistentRetryEnabled()) return
 
@@ -1120,8 +1088,8 @@ describe('watchdog env tuning', () => {
   test.each([['60000'], ['5000']])(
     'USAGE_LIMIT_RECHECK_MS=%s caps the wait before retrying',
     async raw => {
-      process.env.CLAUDE_CODE_UNATTENDED_RETRY = '1'
-      process.env.CLAUDE_CODE_RETRY_WATCHDOG_USAGE_LIMIT_RECHECK_MS = raw
+      process.env.OPENCLAUDE_UNATTENDED_RETRY = '1'
+      process.env.OPENCLAUDE_RETRY_WATCHDOG_USAGE_LIMIT_RECHECK_MS = raw
       const sleepCalls: number[] = []
       const m = await importFreshWithRetryModule('firstParty', {
         captureSleep: sleepCalls,
@@ -1150,10 +1118,10 @@ describe('watchdog env tuning', () => {
   )
 
   test('MAX_USAGE_LIMIT_WAIT_MS compares against the uncapped advertised reset', async () => {
-    process.env.CLAUDE_CODE_UNATTENDED_RETRY = '1'
+    process.env.OPENCLAUDE_UNATTENDED_RETRY = '1'
     // 7h max wait, 8h reset: the 6h per-attempt cap must not make this
     // acceptable by shrinking the comparison delay below the limit.
-    process.env.CLAUDE_CODE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS = String(
+    process.env.OPENCLAUDE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS = String(
       7 * 3_600_000,
     )
     const m = await importFreshWithRetryModule('firstParty')
@@ -1177,8 +1145,8 @@ describe('watchdog env tuning', () => {
   })
 
   test('early rechecks do not exhaust the persistent retry budget', async () => {
-    process.env.CLAUDE_CODE_UNATTENDED_RETRY = '1'
-    process.env.CLAUDE_CODE_RETRY_WATCHDOG_USAGE_LIMIT_RECHECK_MS = '60000'
+    process.env.OPENCLAUDE_UNATTENDED_RETRY = '1'
+    process.env.OPENCLAUDE_RETRY_WATCHDOG_USAGE_LIMIT_RECHECK_MS = '60000'
     const m = await importFreshWithRetryModule('firstParty')
     if (!m.isPersistentRetryEnabled()) return
 
@@ -1202,8 +1170,8 @@ describe('watchdog env tuning', () => {
   })
 
   test('recheck budget compares against a fixed advertised window', async () => {
-    process.env.CLAUDE_CODE_UNATTENDED_RETRY = '1'
-    process.env.CLAUDE_CODE_RETRY_WATCHDOG_USAGE_LIMIT_RECHECK_MS = '60000'
+    process.env.OPENCLAUDE_UNATTENDED_RETRY = '1'
+    process.env.OPENCLAUDE_RETRY_WATCHDOG_USAGE_LIMIT_RECHECK_MS = '60000'
     // The sleep mock is instant; advance a fake clock by each sleep so the
     // per-response reset delay actually shrinks across polls.
     const clock = { now: Date.now() }

@@ -229,7 +229,7 @@ describe('OPENCLAUDE_ALWAYS_ENABLE_EFFORT precedence', () => {
       modelSupportsWireEffort(model, context),
     ]
 
-    delete process.env.CLAUDE_CODE_ALWAYS_ENABLE_EFFORT
+    delete process.env.OPENCLAUDE_ALWAYS_ENABLE_EFFORT
     // Universal effort (local): unresolved custom-route models are
     // effort-capable by default, so the picker exposes levels everywhere.
     expect(support()).toEqual([true, true, true])
@@ -254,7 +254,7 @@ describe('OPENCLAUDE_ALWAYS_ENABLE_EFFORT precedence', () => {
       routeId: 'custom',
       useRuntimeFallback: false,
     }
-    delete process.env.CLAUDE_CODE_ALWAYS_ENABLE_EFFORT
+    delete process.env.OPENCLAUDE_ALWAYS_ENABLE_EFFORT
     expect(modelSupportsEffort(model, customContext)).toBe(true)
     expect(resolveAppliedEffort(model, 'medium', customContext)).toBe('medium')
 

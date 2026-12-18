@@ -248,7 +248,21 @@ export function applySafeConfigEnvironmentVariables(): void {
  * dangerous environment variables such as LD_PRELOAD, PATH, etc.
  */
 export function applyConfigEnvironmentVariables(): void {
-  const previousEnv = { ...process.env }
+  // Bun on Windows drops some pre-existing keys (notably HTTP_PROXY/HTTPS_PROXY/
+  // NO_PROXY) from process.env enumeration, so a spread misses them and the
+  // rollback below would leave a partial settings merge behind. Capture them by
+  // explicit read instead.
+  const previousEnv: Record<string, string | undefined> = { ...process.env }
+  for (const key of [
+    'HTTP_PROXY',
+    'HTTPS_PROXY',
+    'NO_PROXY',
+    'http_proxy',
+    'https_proxy',
+    'no_proxy',
+  ]) {
+    if (!(key in previousEnv)) previousEnv[key] = process.env[key]
+  }
   try {
     Object.assign(process.env, filterSettingsEnv(getGlobalConfig().env))
 

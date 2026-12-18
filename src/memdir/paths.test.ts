@@ -114,8 +114,8 @@ test('incognito wins over an explicit settings opt-in', () => {
   expect(isAutoMemoryEnabled()).toBe(false)
 })
 
-test('CLAUDE_CODE_DISABLE_AUTO_MEMORY=0 cannot re-enable during incognito', () => {
-  process.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = '0'
+test('OPENCLAUDE_DISABLE_AUTO_MEMORY=0 cannot re-enable during incognito', () => {
+  process.env.OPENCLAUDE_DISABLE_AUTO_MEMORY = '0'
   mockSources([{ source: 'userSettings', settings: {} }])
   setIncognitoEnabled(true)
   expect(isAutoMemoryEnabled()).toBe(false)

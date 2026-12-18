@@ -12,6 +12,7 @@ import {
   getTransportKindForRoute,
   resolveActiveRouteIdFromEnv,
 } from '../integrations/routeMetadata.js'
+import { getModelCapability } from './model/modelCapabilities.js'
 import { getCanonicalName } from './model/model.js'
 import { isClaude5ModelId } from './model/modelIdMatch.js'
 import { resolveAntModel } from './model/antModels.js'
@@ -228,6 +229,10 @@ function warnUnknownIntegrationRuntimeLimits(model: string): void {
 }
 
 export type ContextWindowSource =
+  | 'settings-max-context-window'
+  | 'openai-fallback'
+  | 'capability-capped'
+  | 'capability'
   | 'internal-env-override'
   | 'session-override'
   | '1m-suffix'
@@ -240,6 +245,10 @@ export type ContextWindowSource =
   | 'default'
 
 export const CONTEXT_WINDOW_SOURCE_LABELS: Record<ContextWindowSource, string> = {
+  'settings-max-context-window': 'maxContextWindow in settings',
+  'openai-fallback': 'openai-compatible fallback',
+  'capability-capped': 'model capability (capped)',
+  capability: 'model capability',
   'internal-env-override': 'OPENCLAUDE_MAX_CONTEXT_TOKENS',
   'session-override': 'session override (/set-context-window)',
   '1m-suffix': '[1m] model suffix',
@@ -323,7 +332,7 @@ export function resolveContextWindowForModel(
       }
     }
     warnUnknownIntegrationRuntimeLimits(model)
-    return OPENAI_FALLBACK_CONTEXT_WINDOW
+    return { contextWindow: OPENAI_FALLBACK_CONTEXT_WINDOW, source: 'openai-fallback' }
   }
 
   const globalMaxContextWindow = getInitialSettings().maxContextWindow
@@ -332,7 +341,7 @@ export function resolveContextWindowForModel(
     Number.isFinite(globalMaxContextWindow) &&
     globalMaxContextWindow > 0
   ) {
-    return globalMaxContextWindow
+    return { contextWindow: globalMaxContextWindow, source: 'settings-max-context-window' }
   }
 
   const cap = getModelCapability(model)
@@ -341,9 +350,9 @@ export function resolveContextWindowForModel(
       cap.max_input_tokens > MODEL_CONTEXT_WINDOW_DEFAULT &&
       is1mContextDisabled()
     ) {
-      return MODEL_CONTEXT_WINDOW_DEFAULT
+      return { contextWindow: MODEL_CONTEXT_WINDOW_DEFAULT, source: 'capability-capped' }
     }
-    return cap.max_input_tokens
+    return { contextWindow: cap.max_input_tokens, source: 'capability' }
   }
 
   if (betas?.includes(CONTEXT_1M_BETA_HEADER) && modelSupports1M(model)) {

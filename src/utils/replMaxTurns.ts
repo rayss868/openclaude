@@ -36,7 +36,7 @@ export function parseMaxTurnsCommanderArgument(value: string): number {
 }
 
 /**
- * Prefer OPENCLAUDE_MAX_TURNS; honor legacy CLAUDE_CODE_MAX_TURNS only when
+ * Prefer OPENCLAUDE_MAX_TURNS; honor legacy OPENCLAUDE_MAX_TURNS only when
  * the new variable is unset/empty. Invalid, zero, negative, non-integer, or
  * unsafe values are ignored (treated as absent for the chosen variable).
  */
@@ -82,7 +82,7 @@ function resolveConfiguredReplMaxTurns(): number {
  * Resolve the per-prompt local interactive REPL turn cap.
  *
  * Precedence: explicit prop (CLI `--max-turns`) → OPENCLAUDE_MAX_TURNS →
- * CLAUDE_CODE_MAX_TURNS (only if OPENCLAUDE_MAX_TURNS unset) →
+ * OPENCLAUDE_MAX_TURNS (only if OPENCLAUDE_MAX_TURNS unset) →
  * `/config` `replMaxTurns` → DEFAULT_REPL_MAX_TURNS (unlimited).
  *
  * Applies to local interactive query loops only. Remote-backed sessions
@@ -122,7 +122,7 @@ export function resolveReplMaxTurns(maxTurns?: number): number | undefined {
     return DEFAULT_REPL_MAX_TURNS
   }
 
-  const legacy = parsePositiveTurnEnv('CLAUDE_CODE_MAX_TURNS')
+  const legacy = parsePositiveTurnEnv('OPENCLAUDE_MAX_TURNS')
   if (legacy !== undefined) {
     return legacy
   }

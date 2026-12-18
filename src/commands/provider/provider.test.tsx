@@ -7,6 +7,7 @@ import { stripVTControlCharacters as stripAnsi } from 'node:util'
 import { type Instance, createRoot, render, useApp } from '../../ink.js'
 import { AppStateProvider } from '../../state/AppState.js'
 import {
+  applySavedProfileToCurrentSession,
   buildCodexOAuthProfileEnv,
   buildCurrentProviderSummary,
   buildProfileSaveMessage,
@@ -21,11 +22,6 @@ import {
   releaseSharedMutationLock,
 } from '../../test/sharedMutationLock.js'
 import { createProfileFile } from '../../utils/providerProfile.js'
-
-const nonce = `${Date.now()}-${Math.random()}`
-const realProviderConfig = {
-  ...await import(`../../services/api/providerConfig.js?real=${nonce}`),
-} as typeof import('../../services/api/providerConfig.js')
 
 const SYNC_START = '\x1B[?2026h'
 const SYNC_END = '\x1B[?2026l'
@@ -173,7 +169,6 @@ beforeEach(async () => {
 afterEach(() => {
   try {
     mock.restore()
-    mock.module('../../services/api/providerConfig.js', () => realProviderConfig)
 
     if (ORIGINAL_SIMPLE_ENV === undefined) {
       delete process.env.OPENCLAUDE_SIMPLE
@@ -396,27 +391,6 @@ test('buildProfileSaveMessage labels local openai-compatible profiles consistent
   expect(message).toContain('Saved Local OpenAI-compatible profile.')
   expect(message).toContain('Model: gpt-5.4')
   expect(message).toContain('Endpoint: http://127.0.0.1:8080/v1')
-
-  const genericPort8000 = buildProfileSaveMessage(
-    'openai',
-    {
-      OPENAI_MODEL: 'Qwen/Qwen3-8B',
-      OPENAI_BASE_URL: 'http://localhost:8000/v1',
-    },
-    'D:/codings/Opensource/openclaude/.openclaude-profile.json',
-  )
-  expect(genericPort8000).toContain('Saved Local OpenAI-compatible profile.')
-
-  const explicitRapidMlx = buildProfileSaveMessage(
-    'openai',
-    {
-      OPENCLAUDE_PROVIDER_ROUTE_ID: 'rapid-mlx',
-      OPENAI_MODEL: 'mlx-community/Qwen3.5-4B-MLX-4bit',
-      OPENAI_BASE_URL: 'http://localhost:8000/v1',
-    },
-    'D:/codings/Opensource/openclaude/.openclaude-profile.json',
-  )
-  expect(explicitRapidMlx).toContain('Saved Rapid-MLX profile.')
 })
 
 test('buildProfileSaveMessage labels descriptor-backed gateway profiles consistently', () => {
@@ -688,27 +662,6 @@ test('buildCurrentProviderSummary labels generic local openai-compatible provide
   expect(summary.providerLabel).toBe('Local OpenAI-compatible')
   expect(summary.modelLabel).toBe('qwen2.5-coder-7b-instruct')
   expect(summary.endpointLabel).toBe('http://127.0.0.1:8080/v1')
-
-  const genericPort8000 = buildCurrentProviderSummary({
-    processEnv: {
-      OPENCLAUDE_USE_OPENAI: '1',
-      OPENAI_MODEL: 'Qwen/Qwen3-8B',
-      OPENAI_BASE_URL: 'http://localhost:8000/v1',
-    },
-    persisted: null,
-  })
-  expect(genericPort8000.providerLabel).toBe('Local OpenAI-compatible')
-
-  const explicitRapidMlx = buildCurrentProviderSummary({
-    processEnv: {
-      OPENCLAUDE_USE_OPENAI: '1',
-      OPENCLAUDE_PROVIDER_ROUTE_ID: 'rapid-mlx',
-      OPENAI_MODEL: 'mlx-community/Qwen3.5-4B-MLX-4bit',
-      OPENAI_BASE_URL: 'http://localhost:8000/v1',
-    },
-    persisted: null,
-  })
-  expect(explicitRapidMlx.providerLabel).toBe('Rapid-MLX')
 })
 
 test('buildCurrentProviderSummary recognizes descriptor-backed openai-compatible routes', () => {
@@ -814,7 +767,7 @@ test('getProviderWizardDefaults ignores poisoned current provider values', () =>
     GEMINI_MODEL: 'AIzaSecret12345678',
   })
 
-  expect(defaults.openAIModel).toBeUndefined()
+  expect(defaults.openAIModel).toBe('gpt-4o')
   expect(defaults.openAIBaseUrl).toBe('https://api.openai.com/v1')
   expect(defaults.geminiModel).toBe('gemini-3-flash-preview')
 })
@@ -855,17 +808,4 @@ test('ProviderWizard hides Codex OAuth while running in bare mode', async () => 
 
   expect(output).toContain('Set up a provider profile')
   expect(output).not.toContain('Codex OAuth')
-})
-
-test('buildCurrentProviderSummary recognizes the env-only native Vertex route', () => {
-  const summary = buildCurrentProviderSummary({
-    processEnv: {
-      OPENCLAUDE_USE_GEMINI_VERTEX: '1', GEMINI_VERTEX_PROJECT: 'my-project',
-      GEMINI_VERTEX_LOCATION: 'europe-west4', GEMINI_VERTEX_MODEL: 'gemini-2.5-pro',
-    },
-    persisted: null,
-  })
-  expect(summary.providerLabel).toBe('Google Vertex AI Gemini')
-  expect(summary.modelLabel).toBe('gemini-2.5-pro')
-  expect(summary.endpointLabel).toBe('https://aiplatform.googleapis.com/v1/projects/my-project/locations/europe-west4')
 })

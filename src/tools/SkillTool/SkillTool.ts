@@ -61,7 +61,7 @@ import { resolveSkillModelOverride } from '../../utils/model/model.js'
 import { findClosestSkillNames } from '../../utils/suggestions/commandSuggestions.js'
 import { recordSkillUsage } from '../../utils/suggestions/skillUsageTracking.js'
 import { createAgentId } from '../../utils/uuid.js'
-import { getForkedCommandToolPool, runAgent } from '../AgentTool/runAgent.js'
+import { runAgent } from '../AgentTool/runAgent.js'
 import {
   getToolUseIDFromParentMessage,
   tagMessagesWithToolUseID,
@@ -234,7 +234,7 @@ async function executeForkedSkill(
       isAsync: false,
       querySource: 'agent:custom',
       model: command.model as ModelAlias | undefined,
-      ...getForkedCommandToolPool(agentDefinition, context),
+      availableTools: context.options.tools,
       override: { agentId },
     })) {
       agentMessages.push(message)
@@ -646,15 +646,6 @@ export const SkillTool: Tool<InputSchema, Output, Progress> = buildTool({
         canUseTool,
         parentMessage,
         onProgress,
-      )
-    }
-
-    // Reject before command expansion can register persistent skill hooks.
-    const requestedModel = command?.type === 'prompt' ? command.model : undefined
-    if (requestedModel && !isModelAllowed(requestedModel) &&
-      !isModelAllowed(resolveSkillModelOverride(requestedModel, context.options.mainLoopModel))) {
-      throw new Error(
-        `Model '${requestedModel}' is not available. Your organization restricts model selection.`,
       )
     }
 

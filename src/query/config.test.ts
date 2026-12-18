@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
 
-const originalEnv = process.env.CLAUDE_CODE_EMIT_TOOL_USE_SUMMARIES
+const originalEnv = process.env.OPENCLAUDE_EMIT_TOOL_USE_SUMMARIES
 const getSettingsForSource = mock(() => null as { toolUseSummariesEnabled?: boolean } | null)
 const getSessionId = mock(() => 'test-session' as never)
 const checkStatsigFeatureGate = mock(() => false)
@@ -23,17 +23,17 @@ beforeEach(() => {
 
 afterEach(() => {
   if (originalEnv === undefined) {
-    delete process.env.CLAUDE_CODE_EMIT_TOOL_USE_SUMMARIES
+    delete process.env.OPENCLAUDE_EMIT_TOOL_USE_SUMMARIES
   } else {
-    process.env.CLAUDE_CODE_EMIT_TOOL_USE_SUMMARIES = originalEnv
+    process.env.OPENCLAUDE_EMIT_TOOL_USE_SUMMARIES = originalEnv
   }
 })
 
 function configure(settings: { toolUseSummariesEnabled?: boolean } | null, env?: string) {
   if (env === undefined) {
-    delete process.env.CLAUDE_CODE_EMIT_TOOL_USE_SUMMARIES
+    delete process.env.OPENCLAUDE_EMIT_TOOL_USE_SUMMARIES
   } else {
-    process.env.CLAUDE_CODE_EMIT_TOOL_USE_SUMMARIES = env
+    process.env.OPENCLAUDE_EMIT_TOOL_USE_SUMMARIES = env
   }
   getSettingsForSource.mockReturnValue(settings)
 }

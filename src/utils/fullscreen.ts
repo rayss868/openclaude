@@ -152,10 +152,10 @@ export function isFullscreenEnvEnabled(): boolean {
 /**
  * Whether fullscreen mode should enable SGR mouse tracking (DEC 1000/1002/1006).
  * Required for mouse wheel scrolling and interactive selection in fullscreen.
- * Set CLAUDE_CODE_DISABLE_MOUSE=1 to disable mouse tracking.
+ * Set OPENCLAUDE_DISABLE_MOUSE=1 to disable mouse tracking.
  */
 export function isMouseTrackingEnabled(): boolean {
-  if (isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_MOUSE)) return false
+  if (isEnvTruthy(process.env.OPENCLAUDE_DISABLE_MOUSE)) return false
   const configValue = getGlobalConfig().mouseTracking
   if (configValue !== undefined) return configValue
   return true
@@ -178,8 +178,8 @@ export function isMouseClicksDisabled(): boolean {
  * auto-copy-on-select stays off so the clipboard is not overwritten.
  */
 export function isTextSelectionEnabled(): boolean {
-  if (isEnvDefinedFalsy(process.env.CLAUDE_CODE_TEXT_SELECTION)) return false
-  if (isEnvTruthy(process.env.CLAUDE_CODE_TEXT_SELECTION)) return true
+  if (isEnvDefinedFalsy(process.env.OPENCLAUDE_TEXT_SELECTION)) return false
+  if (isEnvTruthy(process.env.OPENCLAUDE_TEXT_SELECTION)) return true
   const configValue = getGlobalConfig().textSelectionEnabled
   if (configValue !== undefined) return configValue
   return true

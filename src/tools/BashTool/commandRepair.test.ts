@@ -5,7 +5,7 @@ import { join } from 'path'
 
 import { repairCommand } from './commandRepair.js'
 
-// repairCommand uses getClaudeTempDir() internally, which reads CLAUDE_CODE_TMPDIR.
+// repairCommand uses getClaudeTempDir() internally, which reads OPENCLAUDE_TMPDIR.
 // We need to set it before importing, or rely on the real temp dir.
 // For tests, we'll just verify the rewriting logic without full file-system round-trips.
 

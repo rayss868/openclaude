@@ -36,7 +36,7 @@ import {
 } from '../utils/replMaxTurns.js'
 import * as debug from '../utils/debug.js'
 
-const ENV_KEYS = ['OPENCLAUDE_MAX_TURNS', 'CLAUDE_CODE_MAX_TURNS'] as const
+const ENV_KEYS = ['OPENCLAUDE_MAX_TURNS', 'OPENCLAUDE_MAX_TURNS'] as const
 const savedEnv: Partial<Record<(typeof ENV_KEYS)[number], string | undefined>> =
   {}
 const savedReplMaxTurns = getGlobalConfig().replMaxTurns
@@ -109,23 +109,23 @@ describe('interactive REPL max-turn cap', () => {
     expect(resolveReplMaxTurns()).toBe(200)
   })
 
-  test('falls back to CLAUDE_CODE_MAX_TURNS when OPENCLAUDE_MAX_TURNS is unset', () => {
+  test('falls back to OPENCLAUDE_MAX_TURNS when OPENCLAUDE_MAX_TURNS is unset', () => {
     clearTurnEnv()
-    process.env.CLAUDE_CODE_MAX_TURNS = '125'
+    process.env.OPENCLAUDE_MAX_TURNS = '125'
     expect(resolveReplMaxTurns()).toBe(125)
   })
 
-  test('prefers OPENCLAUDE_MAX_TURNS over CLAUDE_CODE_MAX_TURNS', () => {
+  test('prefers OPENCLAUDE_MAX_TURNS over OPENCLAUDE_MAX_TURNS', () => {
     clearTurnEnv()
     process.env.OPENCLAUDE_MAX_TURNS = '90'
-    process.env.CLAUDE_CODE_MAX_TURNS = '30'
+    process.env.OPENCLAUDE_MAX_TURNS = '30'
     expect(resolveReplMaxTurns()).toBe(90)
   })
 
   test('invalid OPENCLAUDE_MAX_TURNS does not fall through to legacy', () => {
     clearTurnEnv()
     process.env.OPENCLAUDE_MAX_TURNS = 'nope'
-    process.env.CLAUDE_CODE_MAX_TURNS = '125'
+    process.env.OPENCLAUDE_MAX_TURNS = '125'
     expect(resolveReplMaxTurns()).toBe(DEFAULT_REPL_MAX_TURNS)
   })
 

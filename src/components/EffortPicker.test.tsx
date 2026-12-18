@@ -13,11 +13,11 @@ import {
 import type { EffortLevel } from '../utils/effort.js'
 
 const ENV_KEYS = [
-  'CLAUDE_CODE_USE_OPENAI',
+  'OPENCLAUDE_USE_OPENAI',
   'OPENAI_API_KEY',
   'OPENAI_BASE_URL',
   'OPENAI_API_BASE',
-  'CLAUDE_CODE_EFFORT_LEVEL',
+  'OPENCLAUDE_EFFORT_LEVEL',
 ] as const
 const savedEnv: Record<string, string | undefined> = {}
 
@@ -27,7 +27,7 @@ beforeEach(async () => {
     savedEnv[key] = process.env[key]
     delete process.env[key]
   }
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_API_KEY = 'test-key'
   process.env.OPENAI_BASE_URL = 'https://gateway.example.test/v1'
 })

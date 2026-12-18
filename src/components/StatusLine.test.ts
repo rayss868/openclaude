@@ -14,6 +14,10 @@ import {
 import { buildPromptCacheStatus } from '../utils/statusLinePromptCache.js'
 import type { AssistantMessage, Message } from '../types/message.js'
 
+;(globalThis as unknown as { MACRO: { VERSION: string } }).MACRO = {
+  VERSION: 'test-version',
+}
+
 const assistantMessage = (
   content: string,
   id = 'msg_unsupported',

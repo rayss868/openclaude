@@ -490,13 +490,13 @@ test.each(['explicit clear', 'session switch'])(
 )
 
 test('a nonpersisted session does not pass runtime worktree metadata to the next session', async () => {
-  const skipHistory = process.env.CLAUDE_CODE_SKIP_PROMPT_HISTORY
+  const skipHistory = process.env.OPENCLAUDE_SKIP_PROMPT_HISTORY
   const testPersistence = process.env.TEST_ENABLE_SESSION_PERSISTENCE
   try {
     // query(options.env) can disable persistence for one SDK session while
     // its EnterWorktree tool still caches worktree state.
     process.env.TEST_ENABLE_SESSION_PERSISTENCE = 'false'
-    process.env.CLAUDE_CODE_SKIP_PROMPT_HISTORY = '1'
+    process.env.OPENCLAUDE_SKIP_PROMPT_HISTORY = '1'
     switchSession(FIRST as never, null)
     await recordTranscript([message(randomUUID(), 'nonpersisted turn')])
     saveWorktreeState({
@@ -507,8 +507,8 @@ test('a nonpersisted session does not pass runtime worktree metadata to the next
     })
     expect(existsSync(getTranscriptPathForSession(FIRST))).toBe(false)
   } finally {
-    if (skipHistory === undefined) delete process.env.CLAUDE_CODE_SKIP_PROMPT_HISTORY
-    else process.env.CLAUDE_CODE_SKIP_PROMPT_HISTORY = skipHistory
+    if (skipHistory === undefined) delete process.env.OPENCLAUDE_SKIP_PROMPT_HISTORY
+    else process.env.OPENCLAUDE_SKIP_PROMPT_HISTORY = skipHistory
     if (testPersistence === undefined) delete process.env.TEST_ENABLE_SESSION_PERSISTENCE
     else process.env.TEST_ENABLE_SESSION_PERSISTENCE = testPersistence
   }

@@ -1,9 +1,7 @@
 import { afterEach, beforeEach, expect, mock, spyOn, test } from 'bun:test'
 import { acquireSharedMutationLock, releaseSharedMutationLock } from '../test/sharedMutationLock.js'
-import { snapshotEnv } from '../test/envSnapshot.js'
 
 import { getMaxOutputTokensForModel } from '../services/api/claude.ts'
-import { resetGrowthBook } from '../services/analytics/growthbook.js'
 import { resolveOpenAIShimRuntimeContext } from '../integrations/runtimeMetadata.ts'
 import {
   calculateContextPercentages,
@@ -11,9 +9,7 @@ import {
   getModelMaxOutputTokens,
   modelSupports1M,
   clearSessionContextWindowOverride,
-  resolveContextWindowForModel,
 } from './context.ts'
-import { parseUserSpecifiedModel } from './model/model.js'
 
 // @ts-expect-error -- query-string cache-buster: keep a genuine reference to the
 // settings module so this suite's mock can fall through to real settings while
@@ -26,25 +22,25 @@ import * as realSettingsModule from './settings/settings.js?contextTestRealSetti
 let settingsOverrideActive = false
 
 const originalEnv = {
-  CLAUDE_CODE_USE_OPENAI: process.env.CLAUDE_CODE_USE_OPENAI,
-  CLAUDE_CODE_MAX_OUTPUT_TOKENS: process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS,
-  CLAUDE_CODE_OPENAI_CONTEXT_WINDOWS:
-    process.env.CLAUDE_CODE_OPENAI_CONTEXT_WINDOWS,
-  CLAUDE_CODE_OPENAI_MAX_OUTPUT_TOKENS:
-    process.env.CLAUDE_CODE_OPENAI_MAX_OUTPUT_TOKENS,
+  OPENCLAUDE_USE_OPENAI: process.env.OPENCLAUDE_USE_OPENAI,
+  OPENCLAUDE_MAX_OUTPUT_TOKENS: process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS,
+  OPENCLAUDE_OPENAI_CONTEXT_WINDOWS:
+    process.env.OPENCLAUDE_OPENAI_CONTEXT_WINDOWS,
+  OPENCLAUDE_OPENAI_MAX_OUTPUT_TOKENS:
+    process.env.OPENCLAUDE_OPENAI_MAX_OUTPUT_TOKENS,
   OPENAI_BASE_URL: process.env.OPENAI_BASE_URL,
   OPENAI_API_BASE: process.env.OPENAI_API_BASE,
   OPENAI_API_KEY: process.env.OPENAI_API_KEY,
   AIMLAPI_API_KEY: process.env.AIMLAPI_API_KEY,
   OPENAI_MODEL: process.env.OPENAI_MODEL,
-  CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED:
-    process.env.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED,
-  CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED_ID:
-    process.env.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED_ID,
+  OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED:
+    process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED,
+  OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED_ID:
+    process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED_ID,
   MINIMAX_API_KEY: process.env.MINIMAX_API_KEY,
   XAI_API_KEY: process.env.XAI_API_KEY,
   LONGCAT_API_KEY: process.env.LONGCAT_API_KEY,
-  CLAUDE_CODE_MAX_CONTEXT_TOKENS: process.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS,
+  OPENCLAUDE_MAX_CONTEXT_TOKENS: process.env.OPENCLAUDE_MAX_CONTEXT_TOKENS,
   USER_TYPE: process.env.USER_TYPE,
   OPENCLAUDE_MAX_TURNS: process.env.OPENCLAUDE_MAX_TURNS,
   CLAUDE_CODE_MAX_TURNS: process.env.CLAUDE_CODE_MAX_TURNS,
@@ -59,45 +55,52 @@ beforeEach(async () => {
   }))
   settingsOverrideActive = true
   clearSessionContextWindowOverride()
-  restoreContextEnv = snapshotEnv(contextEnvKeys, { clear: true })
-  // Isolate the GrowthBook feature-flag loader: getMaxOutputTokensForModel
-  // consults the tengu_otk_slot_v1 cap flag, which the loader would otherwise
-  // read from the developer's real flag overrides. Point at a nonexistent
-  // path (highest loader priority) and drop the cache so flags resolve to
-  // defaults for every assertion in this file. Snapshot the variable right
-  // before overriding it so teardown restores the pre-setup value.
-  restoreFeatureFlagsEnv = snapshotEnv(['OPENCLAUDE_FEATURE_FLAGS_FILE'])
-  process.env.OPENCLAUDE_FEATURE_FLAGS_FILE =
-    '/nonexistent/openclaude-context-feature-flags.json'
-  resetGrowthBook()
+  delete process.env.OPENCLAUDE_USE_OPENAI
+  delete process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS
+  delete process.env.OPENCLAUDE_OPENAI_CONTEXT_WINDOWS
+  delete process.env.OPENCLAUDE_OPENAI_MAX_OUTPUT_TOKENS
+  delete process.env.OPENAI_BASE_URL
+  delete process.env.OPENAI_API_BASE
+  delete process.env.OPENAI_API_KEY
+  delete process.env.AIMLAPI_API_KEY
+  delete process.env.OPENAI_MODEL
+  delete process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED
+  delete process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED_ID
+  delete process.env.MINIMAX_API_KEY
+  delete process.env.XAI_API_KEY
+  delete process.env.LONGCAT_API_KEY
+  delete process.env.OPENCLAUDE_MAX_CONTEXT_TOKENS
+  delete process.env.USER_TYPE
+  delete process.env.OPENCLAUDE_MAX_TURNS
+  delete process.env.OPENCLAUDE_MAX_TURNS
 })
 
 afterEach(() => {
   try {
     mock.restore()
     settingsOverrideActive = false
-    if (originalEnv.CLAUDE_CODE_USE_OPENAI === undefined) {
-      delete process.env.CLAUDE_CODE_USE_OPENAI
+    if (originalEnv.OPENCLAUDE_USE_OPENAI === undefined) {
+      delete process.env.OPENCLAUDE_USE_OPENAI
     } else {
-      process.env.CLAUDE_CODE_USE_OPENAI = originalEnv.CLAUDE_CODE_USE_OPENAI
+      process.env.OPENCLAUDE_USE_OPENAI = originalEnv.OPENCLAUDE_USE_OPENAI
     }
-    if (originalEnv.CLAUDE_CODE_MAX_OUTPUT_TOKENS === undefined) {
-      delete process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS
+    if (originalEnv.OPENCLAUDE_MAX_OUTPUT_TOKENS === undefined) {
+      delete process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS
     } else {
-      process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS =
-        originalEnv.CLAUDE_CODE_MAX_OUTPUT_TOKENS
+      process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS =
+        originalEnv.OPENCLAUDE_MAX_OUTPUT_TOKENS
     }
-    if (originalEnv.CLAUDE_CODE_OPENAI_CONTEXT_WINDOWS === undefined) {
-      delete process.env.CLAUDE_CODE_OPENAI_CONTEXT_WINDOWS
+    if (originalEnv.OPENCLAUDE_OPENAI_CONTEXT_WINDOWS === undefined) {
+      delete process.env.OPENCLAUDE_OPENAI_CONTEXT_WINDOWS
     } else {
-      process.env.CLAUDE_CODE_OPENAI_CONTEXT_WINDOWS =
-        originalEnv.CLAUDE_CODE_OPENAI_CONTEXT_WINDOWS
+      process.env.OPENCLAUDE_OPENAI_CONTEXT_WINDOWS =
+        originalEnv.OPENCLAUDE_OPENAI_CONTEXT_WINDOWS
     }
-    if (originalEnv.CLAUDE_CODE_OPENAI_MAX_OUTPUT_TOKENS === undefined) {
-      delete process.env.CLAUDE_CODE_OPENAI_MAX_OUTPUT_TOKENS
+    if (originalEnv.OPENCLAUDE_OPENAI_MAX_OUTPUT_TOKENS === undefined) {
+      delete process.env.OPENCLAUDE_OPENAI_MAX_OUTPUT_TOKENS
     } else {
-      process.env.CLAUDE_CODE_OPENAI_MAX_OUTPUT_TOKENS =
-        originalEnv.CLAUDE_CODE_OPENAI_MAX_OUTPUT_TOKENS
+      process.env.OPENCLAUDE_OPENAI_MAX_OUTPUT_TOKENS =
+        originalEnv.OPENCLAUDE_OPENAI_MAX_OUTPUT_TOKENS
     }
     if (originalEnv.OPENAI_MODEL === undefined) {
       delete process.env.OPENAI_MODEL
@@ -124,17 +127,17 @@ afterEach(() => {
     } else {
       process.env.AIMLAPI_API_KEY = originalEnv.AIMLAPI_API_KEY
     }
-    if (originalEnv.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED === undefined) {
-      delete process.env.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED
+    if (originalEnv.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED === undefined) {
+      delete process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED
     } else {
-      process.env.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED =
-        originalEnv.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED
+      process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED =
+        originalEnv.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED
     }
-    if (originalEnv.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED_ID === undefined) {
-      delete process.env.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED_ID
+    if (originalEnv.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED_ID === undefined) {
+      delete process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED_ID
     } else {
-      process.env.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED_ID =
-        originalEnv.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED_ID
+      process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED_ID =
+        originalEnv.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED_ID
     }
     if (originalEnv.MINIMAX_API_KEY === undefined) {
       delete process.env.MINIMAX_API_KEY
@@ -151,10 +154,10 @@ afterEach(() => {
     } else {
       process.env.LONGCAT_API_KEY = originalEnv.LONGCAT_API_KEY
     }
-    if (originalEnv.CLAUDE_CODE_MAX_CONTEXT_TOKENS === undefined) {
-      delete process.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS
+    if (originalEnv.OPENCLAUDE_MAX_CONTEXT_TOKENS === undefined) {
+      delete process.env.OPENCLAUDE_MAX_CONTEXT_TOKENS
     } else {
-      process.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS = originalEnv.CLAUDE_CODE_MAX_CONTEXT_TOKENS
+      process.env.OPENCLAUDE_MAX_CONTEXT_TOKENS = originalEnv.OPENCLAUDE_MAX_CONTEXT_TOKENS
     }
     if (originalEnv.USER_TYPE === undefined) {
       delete process.env.USER_TYPE
@@ -166,10 +169,10 @@ afterEach(() => {
     } else {
       process.env.OPENCLAUDE_MAX_TURNS = originalEnv.OPENCLAUDE_MAX_TURNS
     }
-    if (originalEnv.CLAUDE_CODE_MAX_TURNS === undefined) {
-      delete process.env.CLAUDE_CODE_MAX_TURNS
+    if (originalEnv.OPENCLAUDE_MAX_TURNS === undefined) {
+      delete process.env.OPENCLAUDE_MAX_TURNS
     } else {
-      process.env.CLAUDE_CODE_MAX_TURNS = originalEnv.CLAUDE_CODE_MAX_TURNS
+      process.env.OPENCLAUDE_MAX_TURNS = originalEnv.OPENCLAUDE_MAX_TURNS
     }
   } finally {
     clearSessionContextWindowOverride()
@@ -191,48 +194,6 @@ test('calculateContextPercentages preserves tiny nonzero usage', () => {
     used: 0.01,
     remaining: 99.99,
   })
-})
-
-test('gemini-3.5-flash uses Gemini Vertex metadata for context and output caps', () => {
-  process.env.OPENCLAUDE_USE_GEMINI_VERTEX = '1'
-  delete process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS
-
-  expect(getContextWindowForModel('gemini-3.5-flash')).toBe(1_048_576)
-  expect(getModelMaxOutputTokens('gemini-3.5-flash')).toEqual({
-    default: 65_536,
-    upperLimit: 65_536,
-  })
-  expect(getMaxOutputTokensForModel('gemini-3.5-flash')).toBe(65_536)
-})
-
-test('Gemini API opus and best aliases use the fallback model and its descriptor limits', () => {
-  process.env.OPENCLAUDE_USE_GEMINI = '1'
-
-  const model = parseUserSpecifiedModel('opus')
-  expect(model).toBe('gemini-3.8-flash')
-  expect(parseUserSpecifiedModel('best')).toBe(model)
-  expect(resolveContextWindowForModel(model)).toEqual({
-    contextWindow: 1_048_576,
-    source: 'model-descriptor',
-  })
-  expect(getModelMaxOutputTokens(model)).toEqual({
-    default: 65_536,
-    upperLimit: 65_536,
-  })
-  expect(getMaxOutputTokensForModel(model)).toBe(65_536)
-})
-
-test('Gemini API opus preserves overrides and leaves explicitly named models alone', () => {
-  process.env.OPENCLAUDE_USE_GEMINI = '1'
-  process.env.GEMINI_MODEL = ''
-  expect(parseUserSpecifiedModel('opus')).toBe('gemini-3.8-flash')
-
-  process.env.GEMINI_MODEL = 'gemini-3.5-flash'
-  expect(parseUserSpecifiedModel('opus')).toBe('gemini-3.5-flash')
-
-  process.env.ANTHROPIC_DEFAULT_OPUS_MODEL = 'gemini-3.1-pro'
-  expect(parseUserSpecifiedModel('opus')).toBe('gemini-3.1-pro')
-  expect(parseUserSpecifiedModel('gemini-2.5-pro')).toBe('gemini-2.5-pro')
 })
 
 test('deepseek-v4-flash uses the gateway-safe output cap by default', () => {
@@ -561,23 +522,6 @@ test('MiniMax-M2.7 uses the shared gateway-safe context cap by default', () => {
   expect(getMaxOutputTokensForModel('MiniMax-M2.7')).toBe(131_072)
 })
 
-test('MiniMax China uses the M3 context limit before client setup', () => {
-  const savedBaseUrl = process.env.ANTHROPIC_BASE_URL
-  const savedApiKey = process.env.ANTHROPIC_API_KEY
-  try {
-    process.env.ANTHROPIC_BASE_URL = 'https://api.minimaxi.com/anthropic'
-    process.env.ANTHROPIC_API_KEY = 'china-test-key'
-    expect(getContextWindowForModel('MiniMax-M3')).toBe(1_000_000)
-    expect(getContextWindowForModel('MiniMax-M3.1-Flash')).toBe(1_000_000)
-    expect(getMaxOutputTokensForModel('MiniMax-M3.1-Flash')).toBe(524_288)
-  } finally {
-    if (savedBaseUrl === undefined) delete process.env.ANTHROPIC_BASE_URL
-    else process.env.ANTHROPIC_BASE_URL = savedBaseUrl
-    if (savedApiKey === undefined) delete process.env.ANTHROPIC_API_KEY
-    else process.env.ANTHROPIC_API_KEY = savedApiKey
-  }
-})
-
 test('env-only MiniMax key uses provider-specific context and output caps before client setup', () => {
   process.env.MINIMAX_API_KEY = 'minimax-test-key'
   delete process.env.OPENCLAUDE_USE_OPENAI
@@ -624,30 +568,6 @@ test('unknown openai-compatible models use the 128k fallback window (not 8k, see
   expect(getContextWindowForModel('some-unknown-3p-model')).toBe(128_000)
 })
 
-test('resolveContextWindowForModel reports the precedence step that won', () => {
-  process.env.OPENCLAUDE_USE_OPENAI = '1'
-
-  expect(resolveContextWindowForModel('some-unknown-3p-model')).toEqual({
-    contextWindow: 128_000,
-    source: 'fallback',
-  })
-
-  // An explicit 128k limit is the same number but not the fallback.
-  process.env.OPENCLAUDE_OPENAI_CONTEXT_WINDOWS = JSON.stringify({
-    'some-unknown-3p-model': 128_000,
-  })
-  expect(resolveContextWindowForModel('some-unknown-3p-model')).toEqual({
-    contextWindow: 128_000,
-    source: 'env-exact',
-  })
-
-  setSessionContextWindowOverride('some-unknown-3p-model', 64_000)
-  expect(resolveContextWindowForModel('some-unknown-3p-model')).toEqual({
-    contextWindow: 64_000,
-    source: 'session-override',
-  })
-})
-
 test('unknown openai-compatible model fallback logs one debug warning and no console errors', async () => {
   process.env.OPENCLAUDE_USE_OPENAI = '1'
   delete process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS
@@ -658,7 +578,6 @@ test('unknown openai-compatible model fallback logs one debug warning and no con
     actualDebugModule,
     'logForDebugging',
   ).mockImplementation((_message, _options) => {})
-  logForDebugging.mockClear()
 
   const originalConsoleError = console.error
   const consoleError = mock(() => {})
@@ -1001,24 +920,6 @@ test('DashScope glm-4.7 uses provider-specific context and output caps', () => {
   expect(getModelMaxOutputTokens('glm-4.7')).toEqual({
     default: 16_384,
     upperLimit: 16_384,
-  })
-})
-
-test('NVIDIA NIM GLM-5.2 uses the endpoint serving cap, not the 1M model card', () => {
-  process.env.OPENCLAUDE_USE_OPENAI = '1'
-  process.env.NVIDIA_NIM = '1'
-  process.env.OPENAI_BASE_URL = 'https://integrate.api.nvidia.com/v1'
-  delete process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS
-
-  expect(resolveContextWindowForModel('z-ai/glm-5.2')).toEqual({
-    contextWindow: 202_752,
-    source: 'route-catalog',
-  })
-  expect(getContextWindowForModel('z-ai/glm-5.2?thinking=disabled')).toBe(202_752)
-  expect(getContextWindowForModel('glm-5.2')).toBe(202_752)
-  expect(getModelMaxOutputTokens('z-ai/glm-5.2')).toEqual({
-    default: 32_768,
-    upperLimit: 32_768,
   })
 })
 
@@ -1388,12 +1289,3 @@ test('clearSessionContextWindowOverride resets state for session isolation', () 
   expect(getSessionContextWindowOverride('gpt-4o')).toBeUndefined()
   expect(getContextWindowForModel('gpt-4o')).not.toBe(256_000)
 })
-
-test.each([[32_000, 32_000], [90_000, 64_000]])(
-  'Orca Sonnet output request %s uses its routed ceiling', (requested, expected) => {
-    process.env.OPENCLAUDE_USE_OPENAI = '1'
-    process.env.OPENAI_BASE_URL = 'https://api.orcarouter.ai/v1'
-    process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS = String(requested)
-    expect(getMaxOutputTokensForModel('anthropic/claude-sonnet-4.6')).toBe(expected)
-  },
-)

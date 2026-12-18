@@ -1,5 +1,3 @@
-import { isEnvTruthy } from '../utils/envUtils.js'
-import { getGeminiVertexModel, getGeminiVertexLocation, getGeminiVertexProjectId, geminiVertexAdcWillResolveProject } from '../utils/geminiAuth.js'
 /**
  * OpenClaude startup screen — filled-block text logo with sunset gradient.
  * Called once at CLI startup before the Ink UI renders.
@@ -8,7 +6,9 @@ import { getGeminiVertexModel, getGeminiVertexLocation, getGeminiVertexProjectId
  */
 
 import * as React from 'react'
-import { isLocalProviderUrl, resolveProviderRequest } from '../services/api/providerConfig.js'
+import { isEnvTruthy } from '../utils/envUtils.js'
+import { getConfiguredOpenAIModel, isLocalProviderUrl, resolveProviderRequest } from '../services/api/providerConfig.js'
+import { getGeminiVertexModel, getGeminiVertexLocation, getGeminiVertexProjectId, geminiVertexAdcWillResolveProject } from '../utils/geminiAuth.js'
 import {
   getRouteLabel,
   isMiniMaxBaseUrl,
@@ -124,8 +124,7 @@ export function detectProvider(modelOverride?: string): { name: string; model: s
         : null)
     let name = 'OpenAI'
     // Explicit dedicated-provider env flags win.
-    if (resolvedRequest.transport === 'chatgpt_plan') name = 'ChatGPT plan'
-    else if (process.env.NVIDIA_NIM) name = 'NVIDIA NIM'
+    if (process.env.NVIDIA_NIM) name = 'NVIDIA NIM'
     else if (process.env.MINIMAX_API_KEY) name = 'MiniMax'
     else if (
       resolvedRequest.transport === 'codex_responses' ||
@@ -339,6 +338,6 @@ export const StartupScreenBanner = React.memo(function StartupScreenBanner(): Re
   return React.createElement(
     Box,
     { flexDirection: 'column' },
-    lines.map((line, i) => React.createElement(Ansi, { key: i }, line)),
+    lines.map((line, i) => React.createElement(Ansi, { key: i, children: line })),
   )
 })

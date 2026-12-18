@@ -101,7 +101,7 @@ function shouldRetry529(querySource: QuerySource | undefined): boolean {
   )
 }
 
-// CLAUDE_CODE_UNATTENDED_RETRY / CLAUDE_CODE_RETRY_WATCHDOG: for unattended
+// OPENCLAUDE_UNATTENDED_RETRY / OPENCLAUDE_RETRY_WATCHDOG: for unattended
 // sessions. Retries 429/529 indefinitely with higher backoff and periodic
 // keep-alive yields so the host environment does not mark the session idle
 // mid-wait.
@@ -112,9 +112,9 @@ const PERSISTENT_RESET_CAP_MS = 6 * 60 * 60 * 1000
 const HEARTBEAT_INTERVAL_MS = 30_000
 const PERSISTENT_MAX_ATTEMPTS = 100
 
-// Watchdog tuning envs: CLAUDE_CODE_RETRY_WATCHDOG_USAGE_LIMIT_RECHECK_MS
+// Watchdog tuning envs: OPENCLAUDE_RETRY_WATCHDOG_USAGE_LIMIT_RECHECK_MS
 // retries a lifted-early usage limit sooner than the advertised reset, and
-// CLAUDE_CODE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS ends the request when a
+// OPENCLAUDE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS ends the request when a
 // limit resets too far out. The recheck interval is clamped to the documented
 // 60s-3h range.
 const RECHECK_MS_MIN = 60_000
@@ -129,7 +129,7 @@ function readPositiveEnvMs(name: string): number | null {
 
 function readWatchdogRecheckMs(): number | null {
   const n = readPositiveEnvMs(
-    'CLAUDE_CODE_RETRY_WATCHDOG_USAGE_LIMIT_RECHECK_MS',
+    'OPENCLAUDE_RETRY_WATCHDOG_USAGE_LIMIT_RECHECK_MS',
   )
   return n === null
     ? null
@@ -137,7 +137,7 @@ function readWatchdogRecheckMs(): number | null {
 }
 
 function readWatchdogMaxWaitMs(): number | null {
-  return readPositiveEnvMs('CLAUDE_CODE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS')
+  return readPositiveEnvMs('OPENCLAUDE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS')
 }
 // Exposed for unit-test assertion only. The persistent retry cap itself is
 // driven by isPersistentRetryEnabled() — there is no runtime override seam
@@ -147,8 +147,8 @@ export { PERSISTENT_MAX_ATTEMPTS as _PERSISTENT_MAX_ATTEMPTS_FOR_TEST, isPersist
 
 function isPersistentRetryEnabled(): boolean {
   return feature('UNATTENDED_RETRY')
-    ? isEnvTruthy(process.env.CLAUDE_CODE_UNATTENDED_RETRY) ||
-        isEnvTruthy(process.env.CLAUDE_CODE_RETRY_WATCHDOG)
+    ? isEnvTruthy(process.env.OPENCLAUDE_UNATTENDED_RETRY) ||
+        isEnvTruthy(process.env.OPENCLAUDE_RETRY_WATCHDOG)
     : false
 }
 
@@ -1091,13 +1091,13 @@ export function getDefaultMaxRetries(): number {
     )
   }
 
-  const legacyMaxRetries = process.env.CLAUDE_CODE_MAX_RETRIES
+  const legacyMaxRetries = process.env.OPENCLAUDE_MAX_RETRIES
   if (legacyMaxRetries) {
     logForDebugging(
-      'CLAUDE_CODE_MAX_RETRIES is deprecated; use OPENCLAUDE_MAX_RETRIES instead',
+      'OPENCLAUDE_MAX_RETRIES is deprecated; use OPENCLAUDE_MAX_RETRIES instead',
     )
     return validateRetryAttemptsEnvVar(
-      'CLAUDE_CODE_MAX_RETRIES',
+      'OPENCLAUDE_MAX_RETRIES',
       legacyMaxRetries,
     )
   }

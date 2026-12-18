@@ -1,5 +1,6 @@
 import { c as _c } from "react-compiler-runtime";
 import chalk from 'chalk';
+import Fuse from 'fuse.js';
 import figures from 'figures';
 import React from 'react';
 import { getOriginalCwd, getSessionId } from '../bootstrap/state.js';
@@ -11,7 +12,7 @@ import type { Color } from '../ink/styles.js';
 import { Box, Text, useInput, useTerminalFocus, useTheme } from '../ink.js';
 import { useKeybinding } from '../keybindings/useKeybinding.js';
 import { logEvent } from '../services/analytics/index.js';
-import type { LogOption } from '../types/logs.js';
+import type { LogOption, SerializedMessage } from '../types/logs.js';
 import { formatLogMetadata, truncateToWidth } from '../utils/format.js';
 import { getWorktreePaths } from '../utils/getWorktreePaths.js';
 import { getBranch } from '../utils/git.js';
@@ -315,6 +316,7 @@ export function LogSelector(t0: LogSelectorProps) {
   const [focusedIndex, setFocusedIndex] = React.useState(1);
   const [viewMode, setViewMode] = React.useState<ViewMode>("list");
   const [previewLog, setPreviewLog] = React.useState<LogOption | null>(null);
+  const [searchableTextByLog, setSearchableTextByLog] = React.useState(() => new Map<LogOption, string>());
   const prevFocusedIdRef = React.useRef<string | null>(null);
   const [selectedTag, setSelectedTag] = React.useState("All");
   let t8: AgenticSearchState;
@@ -1593,6 +1595,32 @@ export function LogSelector(t0: LogSelectorProps) {
  * Extracts searchable text content from a message.
  * Handles both string content and structured content blocks.
  */
+function _temp5(fuseIndex_0: Fuse<{ log: LogOption; searchableText: string }>, debouncedDeepSearchQuery_0: string, setDeepSearchResults_0: (v: { results: DeepSearchResult[]; query: string }) => void, setIsSearching_0: (v: boolean) => void) {
+  const results = fuseIndex_0.search(debouncedDeepSearchQuery_0);
+  results.sort(_temp3);
+  setDeepSearchResults_0({
+    results: results.map(_temp4),
+    query: debouncedDeepSearchQuery_0
+  });
+  setIsSearching_0(false);
+}
+function _temp4(r: { item: { log: LogOption; searchableText: string }; score?: number }): DeepSearchResult {
+  return {
+    log: r.item.log,
+    score: r.score,
+    searchableText: r.item.searchableText
+  };
+}
+function _temp3(a: { item: { log: LogOption }; score?: number }, b: { item: { log: LogOption }; score?: number }) {
+  const aTime = new Date(a.item.log.modified).getTime();
+  const bTime = new Date(b.item.log.modified).getTime();
+  const timeDiff = bTime - aTime;
+  if (Math.abs(timeDiff) > DATE_TIE_THRESHOLD_MS) {
+    return timeDiff;
+  }
+  return (a.score ?? 1) - (b.score ?? 1);
+}
+
 function _temp7(r_0: DeepSearchResult): LogOption {
   return r_0.log;
 }

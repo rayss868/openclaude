@@ -3,7 +3,6 @@ import {
   beforeEach,
   describe,
   expect,
-  jest,
   spyOn,
   test,
 } from 'bun:test'
@@ -92,7 +91,6 @@ function makeBetaMessage(
     content,
     container: null,
     context_management: null,
-    diagnostics: null,
     stop_details: null,
     stop_reason: 'end_turn',
     stop_sequence: null,
@@ -140,8 +138,6 @@ function makeCompleteStreamEvents(): BetaRawMessageStreamEvent[] {
         input_tokens: null,
         iterations: null,
         output_tokens: 1,
-        output_tokens_details: null,
-        fallback_credit: null,
         server_tool_use: null,
       },
     },
@@ -296,16 +292,14 @@ async function collectStreamingMessages(
   return messages
 }
 
-function fireStreamWatchdog(signal: AbortSignal): void {
-  // Drive the idle deadline independently of event-loop latency.
-  jest.advanceTimersByTime(24)
-  expect(signal.aborted).toBe(false)
-  jest.advanceTimersByTime(1)
-  expect(signal.aborted).toBe(true)
+function delay(ms: number): Promise<'timeout'> {
+  return new Promise(resolve => {
+    setTimeout(() => resolve('timeout'), ms)
+  })
 }
 
 async function settleForCleanup(promise: Promise<unknown>): Promise<void> {
-  await promise.catch(() => undefined)
+  await Promise.race([promise.catch(() => undefined), delay(50)])
 }
 
 function setTestMacro(): void {
@@ -334,7 +328,6 @@ beforeEach(async () => {
   process.env.OPENCLAUDE_STREAM_IDLE_TIMEOUT_MS = '25'
   process.env.OPENCLAUDE_MAX_RETRIES = '0'
   process.env.VCR_RECORD = '1'
-  jest.useFakeTimers()
 })
 
 afterEach(async () => {
@@ -370,38 +363,11 @@ afterEach(async () => {
       fixturesRoot = undefined
     }
   } finally {
-    jest.useRealTimers()
     releaseSharedMutationLock()
   }
 })
 
 describe('Claude stream watchdog', () => {
-  test('streamed assistant usage retains cumulative thinking token details', async () => {
-    const events = makeCompleteStreamEvents()
-    for (const event of events) {
-      if (event.type === 'message_start') {
-        event.message.usage.output_tokens_details = { thinking_tokens: 2 }
-      } else if (event.type === 'message_delta') {
-        event.usage.output_tokens = 7
-        event.usage.output_tokens_details = { thinking_tokens: 5 }
-      }
-    }
-    createHandler = () => makeWithResponse(makeCompleteStream(events))
-    const messages = await collectStreamingMessages(
-      new AbortController().signal,
-      makeOptions(),
-    )
-    expect(messages).toContainEqual(expect.objectContaining({
-      type: 'assistant',
-      message: expect.objectContaining({
-        usage: expect.objectContaining({
-          output_tokens: 7,
-          output_tokens_details: { thinking_tokens: 5 },
-        }),
-      }),
-    }))
-  })
-
   test('falls back when the top-level stream iterator never settles', async () => {
     const traceFile = join(fixturesRoot!, 'interruption-trace.jsonl')
     process.env.OPENCLAUDE_INTERRUPT_TRACE = '1'
@@ -427,8 +393,8 @@ describe('Claude stream watchdog', () => {
     await wedged.nextStarted
 
     try {
-      fireStreamWatchdog(wedged.abortSignal)
-      const result = await request
+      const result = await Promise.race([request, delay(250)])
+      expect(result).not.toBe('timeout')
       expect(streamModes).toEqual([true, undefined])
       expect(wedged.abortSignal.aborted).toBe(true)
       expect(wedged.returnCalled()).toBe(true)
@@ -529,15 +495,13 @@ describe('Claude stream watchdog', () => {
         error instanceof Error ? error.name : String(error),
       )
     await wedged.nextStarted
-    try {
-      jest.advanceTimersByTime(249)
-      expect(wedged.abortSignal.aborted).toBe(false)
-      requestAbort(controller, undefined, {
-        source: 'cancel_keybinding',
-        controllerRole: 'query-root',
-      })
+    requestAbort(controller, undefined, {
+      source: 'cancel_keybinding',
+      controllerRole: 'query-root',
+    })
 
-      const result = await request
+    try {
+      const result = await Promise.race([request, delay(150)])
       expect(result).toBe('resolved')
       expect(streamModes).toEqual([true])
       expect(wedged.abortSignal.aborted).toBe(true)
@@ -585,8 +549,7 @@ describe('Claude stream watchdog', () => {
     )
     await wedged.nextStarted
     try {
-      fireStreamWatchdog(wedged.abortSignal)
-      await request
+      await Promise.race([request, delay(250)])
       const trace = __getInterruptionTraceSnapshotForTests()
       const started = trace.find(
         entry => entry.event === 'claude_stream.fallback_started',
@@ -621,11 +584,14 @@ describe('Claude stream watchdog', () => {
     )
     await wedged.nextStarted
     try {
-      fireStreamWatchdog(wedged.abortSignal)
-      await request.then(
-        () => 'resolved',
-        error => error,
-      )
+      const result = await Promise.race([
+        request.then(
+          () => 'resolved',
+          error => error,
+        ),
+        delay(250),
+      ])
+      expect(result).not.toBe('timeout')
       const settlements = __getInterruptionTraceSnapshotForTests().filter(
         entry => entry.event === 'claude_stream.fallback_settled',
       )
@@ -733,9 +699,8 @@ describe('Claude stream watchdog', () => {
     await wedged.nextStarted
 
     try {
-      fireStreamWatchdog(wedged.abortSignal)
-      await request
-      jest.useRealTimers()
+      const result = await Promise.race([request, delay(250)])
+      expect(result).not.toBe('timeout')
       wedged.rejectPendingNext(new Error('late iterator failure'))
       await new Promise(resolve => setTimeout(resolve, 0))
       expect(unhandledRejections).toEqual([])

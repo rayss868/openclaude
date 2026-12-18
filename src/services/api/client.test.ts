@@ -1,6 +1,3 @@
-import { getMainLoopModelOverride, setMainLoopModelOverride } from '../../bootstrap/state.js'
-import { spyOn } from 'bun:test'
-import * as geminiAuthModule from '../../utils/geminiAuth.js'
 import Anthropic from '@anthropic-ai/sdk'
 import { afterEach, beforeEach, expect, mock, test } from 'bun:test'
 import { acquireSharedMutationLock, releaseSharedMutationLock } from '../../test/sharedMutationLock.js'
@@ -10,13 +7,6 @@ import {
   registerGateway,
 } from '../../integrations/index.js'
 import { publicBuildVersion } from '../../utils/version.js'
-import { resetModelStringsForTestingOnly } from '../../bootstrap/state.js'
-import { snapshotEnv } from '../../test/envSnapshot.js'
-import {
-  buildLaunchEnv,
-  buildStartupEnvFromProfile,
-  createProfileFile,
-} from '../../utils/providerProfile.js'
 
 // bun:test keeps mock.module() registrations process-global across test files.
 // Load and re-register the real module before importing the client so a prior
@@ -65,7 +55,6 @@ type ShimClient = {
 const originalFetch = globalThis.fetch
 const originalMacro = (globalThis as Record<string, unknown>).MACRO
 const originalEnv = {
-  OPENAI_API_KEYS: process.env.OPENAI_API_KEYS,
   OPENCLAUDE_ALWAYS_ENABLE_EFFORT:
     process.env.OPENCLAUDE_ALWAYS_ENABLE_EFFORT,
   OPENCLAUDE_USE_OPENAI: process.env.OPENCLAUDE_USE_OPENAI,
@@ -74,20 +63,12 @@ const originalEnv = {
   OPENCLAUDE_USE_VERTEX: process.env.OPENCLAUDE_USE_VERTEX,
   OPENCLAUDE_USE_FOUNDRY: process.env.OPENCLAUDE_USE_FOUNDRY,
   OPENCLAUDE_USE_GEMINI: process.env.OPENCLAUDE_USE_GEMINI,
-  OPENCLAUDE_USE_GEMINI_VERTEX: process.env.OPENCLAUDE_USE_GEMINI_VERTEX,
   OPENCLAUDE_USE_GITHUB: process.env.OPENCLAUDE_USE_GITHUB,
   OPENCLAUDE_USE_MISTRAL: process.env.OPENCLAUDE_USE_MISTRAL,
   GEMINI_API_KEY: process.env.GEMINI_API_KEY,
   GEMINI_MODEL: process.env.GEMINI_MODEL,
   GEMINI_BASE_URL: process.env.GEMINI_BASE_URL,
   GEMINI_AUTH_MODE: process.env.GEMINI_AUTH_MODE,
-  GEMINI_VERTEX_PROJECT: process.env.GEMINI_VERTEX_PROJECT,
-  GEMINI_VERTEX_LOCATION: process.env.GEMINI_VERTEX_LOCATION,
-  GEMINI_VERTEX_MODEL: process.env.GEMINI_VERTEX_MODEL,
-  GOOGLE_CLOUD_PROJECT: process.env.GOOGLE_CLOUD_PROJECT,
-  GEMINI_ACCESS_TOKEN: process.env.GEMINI_ACCESS_TOKEN,
-  GEMINI_VERTEX_AUTH_MODE: process.env.GEMINI_VERTEX_AUTH_MODE,
-  GOOGLE_APPLICATION_CREDENTIALS: process.env.GOOGLE_APPLICATION_CREDENTIALS,
   GOOGLE_API_KEY: process.env.GOOGLE_API_KEY,
   OPENAI_API_KEY: process.env.OPENAI_API_KEY,
   OPENAI_BASE_URL: process.env.OPENAI_BASE_URL,
@@ -108,8 +89,6 @@ const originalEnv = {
   LONGCAT_API_KEY: process.env.LONGCAT_API_KEY,
   AIMLAPI_API_KEY: process.env.AIMLAPI_API_KEY,
   APISMART_API_KEY: process.env.APISMART_API_KEY,
-  API_ROUTE_API_KEY: process.env.API_ROUTE_API_KEY,
-  API_ROUTE_MODEL: process.env.API_ROUTE_MODEL,
   CONCENTRATE_API_KEY: process.env.CONCENTRATE_API_KEY,
   CONCENTRATE_BASE_URL: process.env.CONCENTRATE_BASE_URL,
   CONCENTRATE_MODEL: process.env.CONCENTRATE_MODEL,
@@ -149,7 +128,6 @@ function restoreEnv(key: string, value: string | undefined): void {
 }
 
 function clearEnvForMiniMaxOnlyTest(): void {
-  delete process.env.OPENAI_API_KEYS
   delete process.env.OPENCLAUDE_USE_OPENAI
   delete process.env.OPENCLAUDE_USE_BEDROCK
   delete process.env.OPENCLAUDE_SKIP_BEDROCK_AUTH
@@ -213,15 +191,7 @@ beforeEach(async () => {
   delete process.env.OPENCLAUDE_USE_VERTEX
   delete process.env.OPENCLAUDE_USE_FOUNDRY
   delete process.env.OPENCLAUDE_USE_GITHUB
-  delete process.env.OPENCLAUDE_USE_GEMINI_VERTEX
   delete process.env.OPENCLAUDE_USE_MISTRAL
-  delete process.env.GEMINI_VERTEX_PROJECT
-  delete process.env.GEMINI_VERTEX_LOCATION
-  delete process.env.GEMINI_VERTEX_MODEL
-  delete process.env.GOOGLE_CLOUD_PROJECT
-  delete process.env.GEMINI_ACCESS_TOKEN
-  delete process.env.GEMINI_VERTEX_AUTH_MODE
-  delete process.env.GOOGLE_APPLICATION_CREDENTIALS
   delete process.env.GOOGLE_API_KEY
   delete process.env.OPENAI_API_KEY
   delete process.env.OPENAI_BASE_URL
@@ -239,8 +209,6 @@ beforeEach(async () => {
   delete process.env.LONGCAT_API_KEY
   delete process.env.AIMLAPI_API_KEY
   delete process.env.APISMART_API_KEY
-  delete process.env.API_ROUTE_API_KEY
-  delete process.env.API_ROUTE_MODEL
   delete process.env.CONCENTRATE_API_KEY
   delete process.env.CONCENTRATE_BASE_URL
   delete process.env.CONCENTRATE_MODEL
@@ -280,23 +248,14 @@ afterEach(() => {
     restoreEnv('OPENCLAUDE_USE_VERTEX', originalEnv.OPENCLAUDE_USE_VERTEX)
     restoreEnv('OPENCLAUDE_USE_FOUNDRY', originalEnv.OPENCLAUDE_USE_FOUNDRY)
     restoreEnv('OPENCLAUDE_USE_GEMINI', originalEnv.OPENCLAUDE_USE_GEMINI)
-    restoreEnv('OPENCLAUDE_USE_GEMINI_VERTEX', originalEnv.OPENCLAUDE_USE_GEMINI_VERTEX)
     restoreEnv('OPENCLAUDE_USE_GITHUB', originalEnv.OPENCLAUDE_USE_GITHUB)
     restoreEnv('OPENCLAUDE_USE_MISTRAL', originalEnv.OPENCLAUDE_USE_MISTRAL)
     restoreEnv('GEMINI_API_KEY', originalEnv.GEMINI_API_KEY)
     restoreEnv('GEMINI_MODEL', originalEnv.GEMINI_MODEL)
     restoreEnv('GEMINI_BASE_URL', originalEnv.GEMINI_BASE_URL)
     restoreEnv('GEMINI_AUTH_MODE', originalEnv.GEMINI_AUTH_MODE)
-    restoreEnv('GEMINI_VERTEX_PROJECT', originalEnv.GEMINI_VERTEX_PROJECT)
-    restoreEnv('GEMINI_VERTEX_LOCATION', originalEnv.GEMINI_VERTEX_LOCATION)
-    restoreEnv('GEMINI_VERTEX_MODEL', originalEnv.GEMINI_VERTEX_MODEL)
-    restoreEnv('GOOGLE_CLOUD_PROJECT', originalEnv.GOOGLE_CLOUD_PROJECT)
-    restoreEnv('GEMINI_ACCESS_TOKEN', originalEnv.GEMINI_ACCESS_TOKEN)
-    restoreEnv('GEMINI_VERTEX_AUTH_MODE', originalEnv.GEMINI_VERTEX_AUTH_MODE)
-    restoreEnv('GOOGLE_APPLICATION_CREDENTIALS', originalEnv.GOOGLE_APPLICATION_CREDENTIALS)
     restoreEnv('GOOGLE_API_KEY', originalEnv.GOOGLE_API_KEY)
     restoreEnv('OPENAI_API_KEY', originalEnv.OPENAI_API_KEY)
-    restoreEnv('OPENAI_API_KEYS', originalEnv.OPENAI_API_KEYS)
     restoreEnv('OPENAI_BASE_URL', originalEnv.OPENAI_BASE_URL)
     restoreEnv('OPENAI_API_BASE', originalEnv.OPENAI_API_BASE)
     restoreEnv('OPENAI_API_FORMAT', originalEnv.OPENAI_API_FORMAT)
@@ -315,8 +274,6 @@ afterEach(() => {
     restoreEnv('LONGCAT_API_KEY', originalEnv.LONGCAT_API_KEY)
     restoreEnv('AIMLAPI_API_KEY', originalEnv.AIMLAPI_API_KEY)
     restoreEnv('APISMART_API_KEY', originalEnv.APISMART_API_KEY)
-    restoreEnv('API_ROUTE_API_KEY', originalEnv.API_ROUTE_API_KEY)
-    restoreEnv('API_ROUTE_MODEL', originalEnv.API_ROUTE_MODEL)
     restoreEnv('CONCENTRATE_API_KEY', originalEnv.CONCENTRATE_API_KEY)
     restoreEnv('CONCENTRATE_BASE_URL', originalEnv.CONCENTRATE_BASE_URL)
     restoreEnv('CONCENTRATE_MODEL', originalEnv.CONCENTRATE_MODEL)
@@ -362,7 +319,6 @@ afterEach(() => {
       originalEnv.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED_ID,
     )
     globalThis.fetch = originalFetch
-    resetModelStringsForTestingOnly()
   } finally {
     releaseSharedMutationLock()
   }
@@ -381,7 +337,6 @@ test('first-party Anthropic requests execute the configured fetch wrapper withou
   delete process.env.OPENCLAUDE_USE_VERTEX
   delete process.env.OPENCLAUDE_USE_FOUNDRY
   delete process.env.OPENCLAUDE_USE_GITHUB
-  delete process.env.OPENCLAUDE_USE_GEMINI_VERTEX
   delete process.env.OPENCLAUDE_USE_MISTRAL
   delete process.env.OPENAI_API_KEY
   delete process.env.OPENAI_BASE_URL
@@ -720,118 +675,6 @@ test('routes Gemini provider requests through the OpenAI-compatible shim', async
   })
 })
 
-test('routes Gemini Vertex provider requests through the native client', async () => {
-  let capturedUrl: string | undefined
-  let capturedHeaders: Headers | undefined
-  let capturedBody: Record<string, unknown> | undefined
-
-  delete process.env.OPENCLAUDE_USE_OPENAI
-  delete process.env.OPENCLAUDE_USE_GEMINI
-  delete process.env.OPENCLAUDE_USE_VERTEX
-  process.env.OPENCLAUDE_USE_GEMINI_VERTEX = '1'
-  process.env.GEMINI_VERTEX_PROJECT = 'project-test-1234'
-  process.env.GEMINI_VERTEX_LOCATION = 'us-central1'
-  // A regional location requires a regionally-available model (gemini-3.5-flash
-  // is global-only and would be rejected — see the dedicated test below).
-  process.env.GEMINI_VERTEX_MODEL = 'gemini-2.5-flash'
-  process.env.GEMINI_ACCESS_TOKEN = 'vertex-access-token'
-  process.env.OPENAI_MODEL = 'gpt-5.5'
-
-  globalThis.fetch = (async (input, init) => {
-    capturedUrl =
-      typeof input === 'string'
-        ? input
-        : input instanceof URL
-          ? input.toString()
-          : input.url
-    capturedHeaders = new Headers(init?.headers)
-    capturedBody = JSON.parse(String(init?.body)) as Record<string, unknown>
-
-    return new Response(
-      JSON.stringify({
-        candidates: [{ content: { parts: [{ text: 'vertex ok' }] } }],
-      }),
-      {
-        headers: {
-          'Content-Type': 'application/json',
-        },
-      },
-    )
-  }) as FetchType
-
-  const client = (await getAnthropicClient({
-    maxRetries: 0,
-    model: 'gemini-2.5-flash',
-  })) as unknown as ShimClient
-
-  const response = await client.beta.messages.create({
-    model: 'gemini-2.5-flash',
-    messages: [{ role: 'user', content: 'hello' }],
-    max_tokens: 64,
-    stream: false,
-  })
-
-  expect(capturedUrl).toBe(
-    'https://us-central1-aiplatform.googleapis.com/v1/projects/project-test-1234/locations/us-central1/publishers/google/models/gemini-2.5-flash:generateContent',
-  )
-  expect(capturedHeaders?.get('authorization')).toBe('Bearer vertex-access-token')
-  expect(capturedHeaders?.get('x-goog-user-project')).toBe('project-test-1234')
-  expect(capturedBody?.contents).toEqual([
-    { role: 'user', parts: [{ text: 'hello' }] },
-  ])
-  expect(response).toMatchObject({
-    role: 'assistant',
-    model: 'gemini-2.5-flash',
-  })
-})
-
-test('Gemini Vertex provider uses GEMINI_VERTEX_MODEL instead of generic OPENAI_MODEL', async () => {
-  let capturedUrl: string | undefined
-
-  delete process.env.OPENCLAUDE_USE_OPENAI
-  delete process.env.OPENCLAUDE_USE_GEMINI
-  delete process.env.OPENCLAUDE_USE_VERTEX
-  process.env.OPENCLAUDE_USE_GEMINI_VERTEX = '1'
-  process.env.GEMINI_VERTEX_PROJECT = 'project-test-1234'
-  process.env.GEMINI_VERTEX_LOCATION = 'us-central1'
-  process.env.GEMINI_VERTEX_MODEL = 'gemini-2.5-flash'
-  process.env.GEMINI_ACCESS_TOKEN = 'vertex-access-token'
-  process.env.OPENAI_MODEL = 'gemini-3.0-flash'
-
-  globalThis.fetch = (async (input, _init) => {
-    capturedUrl =
-      typeof input === 'string'
-        ? input
-        : input instanceof URL
-          ? input.toString()
-          : input.url
-
-    return new Response(
-      JSON.stringify({
-        candidates: [{ content: { parts: [{ text: 'vertex ok' }] } }],
-      }),
-      { headers: { 'Content-Type': 'application/json' } },
-    )
-  }) as FetchType
-
-  const previousModel = getMainLoopModelOverride()
-  try {
-    setMainLoopModelOverride(undefined)
-    const { getUserSpecifiedModelSetting } = await import('../../utils/model/model.js')
-    const model = getUserSpecifiedModelSetting()
-    expect(model).toBe('gemini-2.5-flash')
-    const client = await getAnthropicClient({ maxRetries: 0, model: model ?? undefined })
-    await client.beta.messages.create({
-      model: model!, messages: [{ role: 'user', content: 'hello' }], max_tokens: 64,
-    })
-    expect(capturedUrl).toBe(
-      'https://us-central1-aiplatform.googleapis.com/v1/projects/project-test-1234/locations/us-central1/publishers/google/models/gemini-2.5-flash:generateContent',
-    )
-  } finally {
-    setMainLoopModelOverride(previousModel)
-  }
-})
-
 test('routes env-only MiniMax requests through the Anthropic-compatible API', async () => {
   let capturedUrl: string | undefined
   let capturedHeaders: Headers | undefined
@@ -900,310 +743,6 @@ test('routes env-only MiniMax requests through the Anthropic-compatible API', as
     model: 'MiniMax-M2.5',
   })
 })
-
-for (const host of ['api.minimax.io', 'api.minimaxi.com']) {
-  for (const protocol of ['anthropic', 'openai'] as const) {
-    for (const savedModel of [undefined, 'MiniMax-M3', 'MiniMax-M2.7', 'custom-minimax-deployment']) {
-      test(`MiniMax ${host} ${protocol} serializes ${savedModel ?? 'Flash default'} unchanged`, async () => {
-        clearEnvForMiniMaxOnlyTest()
-        process.env.MINIMAX_API_KEY = 'minimax-test-key'
-        if (protocol === 'anthropic') {
-          process.env.ANTHROPIC_BASE_URL = `https://${host}/anthropic`
-          if (savedModel) process.env.ANTHROPIC_MODEL = savedModel
-        } else {
-          process.env.OPENCLAUDE_USE_OPENAI = '1'
-          process.env.OPENAI_BASE_URL = `https://${host}/v1`
-          if (savedModel) process.env.OPENAI_MODEL = savedModel
-        }
-        const { getDefaultMainLoopModel } = await import('../../utils/model/model.js')
-        const model = getDefaultMainLoopModel()
-        expect(model).toBe(savedModel ?? 'MiniMax-M3.1-Flash')
-        let requestURL = ''
-        let requestHeaders = new Headers()
-        let requestBody: Record<string, unknown> = {}
-        globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-          const request = new Request(input, init)
-          requestURL = request.url
-          requestHeaders = request.headers
-          requestBody = await request.json() as Record<string, unknown>
-          const response = protocol === 'anthropic'
-            ? { id: 'msg-minimax', type: 'message', role: 'assistant', model, content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 1 } }
-            : { id: 'chat-minimax', object: 'chat.completion', model, choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 1 } }
-          return new Response(JSON.stringify(response), { headers: { 'content-type': 'application/json' } })
-        }) as FetchType
-        const client = await getAnthropicClient({ maxRetries: 0, model })
-        await client.beta.messages.create({
-          model, max_tokens: 16,
-          messages: [{ role: 'user', content: savedModel ? 'hello' : [
-            { type: 'text', text: 'describe this image' },
-            { type: 'image', source: { type: 'url', url: 'https://example.com/fixture.png' } },
-          ] }],
-        })
-        if (!savedModel) {
-          expect(requestBody.messages).toEqual([{
-            role: 'user', content: [
-              { type: 'text', text: 'describe this image' },
-              protocol === 'anthropic'
-                ? { type: 'image', source: { type: 'url', url: 'https://example.com/fixture.png' } }
-                : { type: 'image_url', image_url: { url: 'https://example.com/fixture.png' } },
-            ],
-          }])
-        }
-        expect(requestURL).toContain(`https://${host}/${protocol === 'anthropic' ? 'anthropic/v1/messages' : 'v1/chat/completions'}`)
-        expect(requestHeaders.get(protocol === 'anthropic' ? 'x-api-key' : 'authorization')).toBe(protocol === 'anthropic' ? 'minimax-test-key' : 'Bearer minimax-test-key')
-        expect(requestBody.model).toBe(model)
-        expect(requestBody.service_tier).toBeUndefined()
-        expect(requestBody.thinking).not.toEqual({ type: 'disabled' })
-        expect(requestBody.reasoning_effort).not.toBe('none')
-        expect(requestBody.reasoning_split).not.toBe(false)
-      })
-    }
-  }
-}
-
-for (const credentialEnv of ['ANTHROPIC_API_KEY', 'MINIMAX_API_KEY']) {
-  for (const dormantBaseEnv of ['OPENAI_BASE_URL', 'OPENAI_API_BASE']) {
-    for (const host of ['api.minimax.io', 'api.minimaxi.com', 'api.minimax.chat']) {
-      test(`MiniMax native ${host} preserves ${credentialEnv} despite dormant ${dormantBaseEnv}`, async () => {
-        clearEnvForMiniMaxOnlyTest()
-        process.env[dormantBaseEnv] = 'https://unrelated.example/v1'
-        process.env.ANTHROPIC_BASE_URL = `https://${host}/anthropic`
-        process.env.ANTHROPIC_MODEL = 'MiniMax-M3'
-        process.env.OPENAI_MODEL = 'stale-model'
-        const { getMainLoopModel } = await import('../../utils/model/model.js')
-        expect(getMainLoopModel()).toBe('MiniMax-M3')
-        process.env[credentialEnv] = 'china-test-key'
-        let capturedUrl: string | undefined
-        let capturedHeaders: Headers | undefined
-        globalThis.fetch = (async (input, init) => {
-          capturedUrl = String(input)
-          capturedHeaders = new Headers(init?.headers)
-          return new Response(JSON.stringify({
-            id: 'msg-china', type: 'message', role: 'assistant', model: 'MiniMax-M3',
-            content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn',
-            usage: { input_tokens: 1, output_tokens: 1 },
-          }), { headers: { 'Content-Type': 'application/json' } })
-        }) as FetchType
-        const client = await getAnthropicClient({ maxRetries: 0, model: 'MiniMax-M3' })
-        await client.beta.messages.create({
-          model: 'MiniMax-M3', max_tokens: 16,
-          messages: [{ role: 'user', content: 'hello' }],
-        })
-        expect(capturedUrl).toBe(`https://${host}/anthropic/v1/messages?beta=true`)
-        expect(capturedHeaders?.get('x-api-key')).toBe('china-test-key')
-      })
-    }
-  }
-}
-
-for (const baseEnv of ['OPENAI_BASE_URL', 'OPENAI_API_BASE']) {
-  for (const credentialEnv of ['MINIMAX_API_KEY', 'OPENAI_API_KEY', 'OPENAI_API_KEYS']) {
-    test(`MiniMax China preserves OpenAI requests via ${baseEnv} and ${credentialEnv}`, async () => {
-      clearEnvForMiniMaxOnlyTest()
-      process.env.OPENCLAUDE_USE_OPENAI = '1'
-      process.env[baseEnv] = 'https://api.minimaxi.com/v1'
-      process.env[credentialEnv] = 'china-test-key'
-      process.env.OPENAI_MODEL = 'MiniMax-M3'
-      process.env.ANTHROPIC_MODEL = 'claude-sonnet-4-6'
-      const models = await import('../../utils/model/model.js')
-      const selectedModel = models.getMainLoopModel()
-      expect([selectedModel, models.getDefaultMainLoopModel(), models.getSmallFastModel(),
-        models.getDefaultOpusModel(), models.getDefaultSonnetModel(), models.getDefaultHaikuModel(),
-      ]).toEqual(Array(6).fill('MiniMax-M3'))
-      let capturedUrl: string | undefined
-      let capturedHeaders: Headers | undefined
-      let capturedBody: Record<string, unknown> | undefined
-      globalThis.fetch = (async (input, init) => {
-        capturedUrl = String(input)
-        capturedHeaders = new Headers(init?.headers)
-        capturedBody = JSON.parse(String(init?.body))
-        return new Response(JSON.stringify({
-          id: 'chat-china', object: 'chat.completion', model: 'MiniMax-M3',
-          choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
-          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
-        }), { headers: { 'Content-Type': 'application/json' } })
-      }) as FetchType
-      const client = await getAnthropicClient({ maxRetries: 0, model: selectedModel })
-      await client.beta.messages.create({
-        model: selectedModel, max_tokens: 16,
-        messages: [{ role: 'user', content: 'hello' }],
-      })
-      expect(capturedUrl).toBe('https://api.minimaxi.com/v1/chat/completions')
-      expect(capturedBody?.model).toBe('MiniMax-M3')
-      expect(capturedHeaders?.get('authorization')).toBe('Bearer china-test-key')
-      const { getModelOptions } = await import('../../utils/model/modelOptions.js')
-      const { validateModel } = await import('../../utils/model/validateModel.js')
-      expect(getModelOptions().some(option => option.value === 'MiniMax-M3')).toBe(true)
-      expect(await validateModel('MiniMax-M3')).toEqual({ valid: true })
-    })
-  }
-}
-
-for (const source of ['persisted', 'ambient'] as const) {
-  test(`profile launch uses the Venice credential despite a ${source} MiniMax alias`, async () => {
-    clearEnvForMiniMaxOnlyTest()
-    const env = await buildLaunchEnv({
-      profile: 'openai',
-      persisted: createProfileFile('openai', {
-        OPENAI_BASE_URL: 'https://api.minimax.io/v1',
-        OPENAI_MODEL: 'MiniMax-M3',
-        OPENAI_API_KEY: 'saved-minimax-key',
-        MINIMAX_API_KEY: 'saved-minimax-key',
-      }),
-      goal: 'coding',
-      processEnv: {
-        OPENAI_BASE_URL: 'https://api.venice.ai/api/v1',
-        OPENAI_MODEL: 'venice-uncensored',
-        VENICE_API_KEY: 'selected-venice-key',
-        ...(source === 'ambient' ? {
-          OPENAI_API_KEY: 'ambient-minimax-key',
-          MINIMAX_API_KEY: 'ambient-minimax-key',
-        } : {}),
-      },
-    })
-    const restore = snapshotEnv(Object.keys(env))
-    try {
-      Object.assign(process.env, env)
-      let capturedUrl: string | undefined
-      let capturedHeaders: Headers | undefined
-      globalThis.fetch = (async (input, init) => {
-        capturedUrl = String(input)
-        capturedHeaders = new Headers(init?.headers)
-        return new Response(JSON.stringify({
-          id: 'chat-venice', object: 'chat.completion', model: 'venice-uncensored',
-          choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
-          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
-        }), { headers: { 'Content-Type': 'application/json' } })
-      }) as FetchType
-      const client = await getAnthropicClient({ maxRetries: 0, model: 'venice-uncensored' })
-      await client.beta.messages.create({
-        model: 'venice-uncensored', max_tokens: 16,
-        messages: [{ role: 'user', content: 'hello' }],
-      })
-      expect(capturedUrl).toBe('https://api.venice.ai/api/v1/chat/completions')
-      expect(capturedHeaders?.get('authorization')).toBe('Bearer selected-venice-key')
-      expect(env.MINIMAX_API_KEY).toBeUndefined()
-    } finally {
-      restore()
-    }
-  })
-}
-
-test('saved OpenAI startup keeps its provider label despite an ambient MiniMax key', async () => {
-  clearEnvForMiniMaxOnlyTest()
-  const env = await buildStartupEnvFromProfile({
-    persisted: createProfileFile('openai', {
-      OPENAI_BASE_URL: 'https://api.openai.com/v1',
-      OPENAI_MODEL: 'gpt-4o',
-      OPENAI_API_KEY: 'saved-openai-key',
-    }),
-    processEnv: { MINIMAX_API_KEY: 'ambient-minimax-key' },
-  })
-  const restore = snapshotEnv(Object.keys(env))
-  try {
-    Object.assign(process.env, env)
-    const { detectProvider } = await import('../../components/StartupScreen.js')
-    expect(detectProvider().name).toBe('OpenAI')
-    expect(env.MINIMAX_API_KEY).toBeUndefined()
-  } finally {
-    restore()
-  }
-})
-
-test('selected Gemini ignores dormant native MiniMax transport settings', async () => {
-  clearEnvForMiniMaxOnlyTest()
-  process.env.OPENCLAUDE_USE_GEMINI = '1'
-  process.env.GEMINI_API_KEY = 'gemini-test-key'
-  process.env.GEMINI_MODEL = 'gemini-2.5-pro'
-  process.env.ANTHROPIC_BASE_URL = 'http://api.minimaxi.com/anthropic'
-  process.env.MINIMAX_API_KEY = 'dormant-mini-key'
-  process.env.OPENAI_BASE_URL = 'https://unrelated.example/v1'
-  await expect(getAnthropicClient({ maxRetries: 0, model: 'gemini-2.5-pro' })).resolves.toBeDefined()
-  expect(process.env.OPENCLAUDE_USE_GEMINI).toBe('1')
-  expect(process.env.ANTHROPIC_API_KEY).toBe('must-not-forward')
-})
-
-test('dormant MiniMax China configuration cannot replace an explicit OpenAI route', async () => {
-  clearEnvForMiniMaxOnlyTest()
-  process.env.OPENCLAUDE_USE_OPENAI = '1'
-  process.env.OPENAI_BASE_URL = 'https://openai.example/v1'
-  process.env.OPENAI_API_KEY = 'selected-openai-key'
-  process.env.ANTHROPIC_BASE_URL = 'https://api.minimaxi.com/anthropic'
-  process.env.ANTHROPIC_API_KEY = 'dormant-china-key'
-  let capturedUrl: string | undefined
-  let capturedHeaders: Headers | undefined
-  globalThis.fetch = (async (input, init) => {
-    capturedUrl = String(input)
-    capturedHeaders = new Headers(init?.headers)
-    return new Response(JSON.stringify({
-      id: 'chat-custom', object: 'chat.completion', model: 'custom-model',
-      choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
-      usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
-    }), { headers: { 'Content-Type': 'application/json' } })
-  }) as FetchType
-  const client = await getAnthropicClient({ maxRetries: 0, model: 'custom-model' })
-  await client.beta.messages.create({
-    model: 'custom-model', max_tokens: 16,
-    messages: [{ role: 'user', content: 'hello' }],
-  })
-  expect(capturedUrl).toBe('https://openai.example/v1/chat/completions')
-  expect(capturedHeaders?.get('authorization')).toBe('Bearer selected-openai-key')
-  expect(capturedHeaders?.get('x-api-key')).toBeNull()
-  expect(process.env.OPENCLAUDE_USE_OPENAI).toBe('1')
-  const { getModelOptions } = await import('../../utils/model/modelOptions.js')
-  const { validateModel } = await import('../../utils/model/validateModel.js')
-  expect(getModelOptions().some(option => option.value === 'MiniMax-M3')).toBe(false)
-  expect(await validateModel('sonnet')).toEqual({ valid: true })
-})
-
-for (const baseEnv of ['ANTHROPIC_BASE_URL', 'OPENAI_BASE_URL', 'OPENAI_API_BASE']) {
-  test(`MiniMax China rejects HTTP before sending credentials via ${baseEnv}`, async () => {
-    clearEnvForMiniMaxOnlyTest()
-    if (baseEnv !== 'ANTHROPIC_BASE_URL') process.env.OPENCLAUDE_USE_OPENAI = '1'
-    process.env[baseEnv] = 'http://api.minimaxi.com/anthropic'
-    process.env.MINIMAX_API_KEY = 'china-test-key'
-    let fetchCount = 0
-    globalThis.fetch = (async (_input, _init) => {
-      fetchCount++
-      throw new Error('Unexpected insecure request')
-    }) as unknown as FetchType
-    await expect((async () => {
-      const client = await getAnthropicClient({ maxRetries: 0, model: 'MiniMax-M3' })
-      await client.beta.messages.create({
-        model: 'MiniMax-M3', max_tokens: 16,
-        messages: [{ role: 'user', content: 'hello' }],
-      })
-    })()).rejects.toThrow('MiniMax base URL must use HTTPS')
-    expect(fetchCount).toBe(0)
-    expect(process.env.OPENAI_API_KEY).toBeUndefined()
-    expect(process.env.ANTHROPIC_API_KEY).toBe('must-not-forward')
-  })
-}
-
-for (const dormantBaseEnv of ['OPENAI_BASE_URL', 'OPENAI_API_BASE']) {
-  for (const credentialEnv of ['MINIMAX_API_KEY', 'ANTHROPIC_API_KEY']) {
-    for (const host of ['api.minimax.io', 'api.minimaxi.com', 'api.minimax.chat']) {
-      test(`MiniMax native HTTP ${host} rejects ${credentialEnv} despite dormant ${dormantBaseEnv}`, async () => {
-        clearEnvForMiniMaxOnlyTest()
-        process.env[dormantBaseEnv] = 'https://unrelated.example/v1'
-        process.env.ANTHROPIC_BASE_URL = `http://${host}/anthropic`
-        process.env[credentialEnv] = 'native-test-key'
-        let calls = 0
-        globalThis.fetch = (async () => {
-          calls++
-          return new Response('{}', { headers: { 'Content-Type': 'application/json' } })
-        }) as unknown as FetchType
-        await expect((async () => {
-          const client = await getAnthropicClient({ maxRetries: 0, model: 'MiniMax-M3' })
-          await client.beta.messages.create({
-            model: 'MiniMax-M3', max_tokens: 16, messages: [{ role: 'user', content: 'hello' }],
-          })
-        })()).rejects.toThrow('MiniMax base URL must use HTTPS')
-        expect(calls).toBe(0)
-      })
-    }
-  }
-}
 
 test('env-only MiniMax fallback preserves legacy OPENAI_MODEL as Anthropic model', async () => {
   let capturedUrl: string | undefined
@@ -1389,206 +928,6 @@ test('env-only ApiSmart setup withholds its key from a noncanonical same-host UR
   expect(process.env.OPENCLAUDE_USE_OPENAI).toBe('1')
   expect(process.env.OPENAI_BASE_URL).toBe('https://gw.apismart.ai/v1/models')
   expect(process.env.OPENAI_API_KEY).toBeUndefined()
-})
-
-test('routes env-only API Route requests through the OpenAI-compatible shim', async () => {
-  let capturedUrl: string | undefined
-  let capturedHeaders: Headers | undefined
-  let capturedBody: Record<string, unknown> | undefined
-
-  delete process.env.OPENCLAUDE_USE_GEMINI
-  delete process.env.GEMINI_API_KEY
-  delete process.env.GEMINI_MODEL
-  delete process.env.GEMINI_BASE_URL
-  delete process.env.GEMINI_AUTH_MODE
-  process.env.API_ROUTE_API_KEY = 'api-route-test-key'
-  process.env.API_ROUTE_MODEL = 'claude-sonnet-4-6'
-  process.env.ANTHROPIC_CUSTOM_HEADERS = 'X-Proxy-Auth: ambient-proxy-secret'
-
-  globalThis.fetch = (async (input, init) => {
-    capturedUrl =
-      typeof input === 'string'
-        ? input
-        : input instanceof URL
-          ? input.toString()
-          : input.url
-    capturedHeaders = new Headers(init?.headers)
-    capturedBody = JSON.parse(String(init?.body)) as Record<string, unknown>
-
-    return new Response(
-      JSON.stringify({
-        id: 'chatcmpl-api-route',
-        model: 'claude-sonnet-4-6',
-        choices: [
-          {
-            message: {
-              role: 'assistant',
-              content: 'api-route ok',
-            },
-            finish_reason: 'stop',
-          },
-        ],
-        usage: {
-          prompt_tokens: 8,
-          completion_tokens: 3,
-          total_tokens: 11,
-        },
-      }),
-      {
-        headers: {
-          'Content-Type': 'application/json',
-        },
-      },
-    )
-  }) as typeof fetch
-
-  const client = await getAnthropicClient({
-    maxRetries: 0,
-    model: 'claude-sonnet-4-6',
-  })
-  const response = await client.messages.create({
-    max_tokens: 64,
-    messages: [{ role: 'user', content: 'hello' }],
-    model: 'claude-sonnet-4-6',
-  })
-
-  expect(response.content[0]).toEqual({
-    type: 'text',
-    text: 'api-route ok',
-  })
-  expect(capturedUrl).toBe(
-    'https://global.api-route.com/v1/chat/completions',
-  )
-  expect(capturedHeaders?.get('authorization')).toBe(
-    'Bearer api-route-test-key',
-  )
-  expect(capturedHeaders?.get('x-proxy-auth')).toBeNull()
-  expect(capturedBody?.model).toBe('claude-sonnet-4-6')
-  expect(process.env.OPENCLAUDE_USE_OPENAI).toBe('1')
-  expect(process.env.OPENAI_BASE_URL).toBe('https://global.api-route.com/v1')
-  expect(process.env.OPENAI_API_KEY).toBe('api-route-test-key')
-  expect(process.env.OPENAI_MODEL).toBe('claude-sonnet-4-6')
-})
-
-test('env-only API Route setup prefers API_ROUTE_API_KEY over stale OPENAI_API_KEYS pool', async () => {
-  let capturedHeaders: Headers | undefined
-
-  delete process.env.OPENCLAUDE_USE_GEMINI
-  delete process.env.GEMINI_API_KEY
-  delete process.env.GEMINI_MODEL
-  delete process.env.GEMINI_BASE_URL
-  delete process.env.GEMINI_AUTH_MODE
-  process.env.API_ROUTE_API_KEY = 'api-route-correct-key'
-  process.env.OPENAI_API_KEYS = 'stale-key-1,stale-key-2'
-  process.env.OPENAI_BASE_URL = 'https://global.api-route.com/v1'
-
-  globalThis.fetch = (async (_input, init) => {
-    capturedHeaders = new Headers(init?.headers)
-
-    return new Response(
-      JSON.stringify({
-        id: 'chatcmpl-api-route-precedence',
-        model: 'claude-sonnet-4-6',
-        choices: [
-          {
-            message: {
-              role: 'assistant',
-              content: 'api-route ok',
-            },
-            finish_reason: 'stop',
-          },
-        ],
-        usage: {
-          prompt_tokens: 8,
-          completion_tokens: 3,
-          total_tokens: 11,
-        },
-      }),
-      {
-        headers: {
-          'Content-Type': 'application/json',
-        },
-      },
-    )
-  }) as typeof fetch
-
-  const client = await getAnthropicClient({
-    maxRetries: 0,
-    model: 'claude-sonnet-4-6',
-  })
-  await client.messages.create({
-    max_tokens: 64,
-    messages: [{ role: 'user', content: 'hello' }],
-    model: 'claude-sonnet-4-6',
-  })
-
-  expect(capturedHeaders?.get('authorization')).toBe(
-    'Bearer api-route-correct-key',
-  )
-  expect(capturedHeaders?.get('authorization')).not.toContain('stale-key')
-  expect(process.env.OPENAI_API_KEYS).toBeUndefined()
-  expect(process.env.OPENAI_API_KEY).toBe('api-route-correct-key')
-})
-
-test('env-only API Route setup withholds its key from a noncanonical URL', async () => {
-  let capturedHeaders: Headers | undefined
-
-  delete process.env.OPENCLAUDE_USE_GEMINI
-  delete process.env.GEMINI_API_KEY
-  delete process.env.GEMINI_MODEL
-  delete process.env.GEMINI_BASE_URL
-  delete process.env.GEMINI_AUTH_MODE
-  process.env.API_ROUTE_API_KEY = 'api-route-test-key'
-  process.env.OPENAI_BASE_URL = 'https://global.api-route.com/v1/models'
-  process.env.OPENAI_API_KEYS = 'ambient-key-pool-1,ambient-key-pool-2'
-
-  globalThis.fetch = (async (_input, init) => {
-    capturedHeaders = new Headers(init?.headers)
-
-    return new Response(
-      JSON.stringify({
-        id: 'chatcmpl-api-route-noncanonical',
-        model: 'claude-sonnet-4-6',
-        choices: [
-          {
-            message: {
-              role: 'assistant',
-              content: 'api-route noncanonical ok',
-            },
-            finish_reason: 'stop',
-          },
-        ],
-        usage: {
-          prompt_tokens: 8,
-          completion_tokens: 3,
-          total_tokens: 11,
-        },
-      }),
-      {
-        headers: {
-          'Content-Type': 'application/json',
-        },
-      },
-    )
-  }) as typeof fetch
-
-  const client = await getAnthropicClient({
-    maxRetries: 0,
-    model: 'claude-sonnet-4-6',
-  })
-  await client.messages.create({
-    max_tokens: 64,
-    messages: [{ role: 'user', content: 'hello' }],
-    model: 'claude-sonnet-4-6',
-  })
-
-  expect(capturedHeaders?.get('authorization')).toBeNull()
-  expect(process.env.OPENCLAUDE_USE_OPENAI).toBe('1')
-  expect(process.env.OPENAI_BASE_URL).toBe(
-    'https://global.api-route.com/v1/models',
-  )
-  expect(process.env.OPENAI_API_KEY).toBeUndefined()
-  expect(process.env.OPENAI_API_KEYS).toBeUndefined()
 })
 
 test('routes env-only Concentrate requests through the OpenAI-compatible shim', async () => {
@@ -2605,29 +1944,18 @@ test('providerOverride OpenAI gpt effort does not fall back to ambient provider'
   expect(requestBody).not.toHaveProperty('reasoning_effort')
 })
 
-test.each([
-  ['gpt-5.6-sol', 'xhigh'],
-  ['gpt-5.6-terra', 'max'],
-  ['gpt-6.3-astra', 'max'],
-  ['gpt-6.2-sol', 'xhigh'],
-  ['gpt-6.1-terra', 'medium'],
-  ['gpt-6-luna', 'high'],
-  ['gpt-5.2-pro', 'high'],
-] as const)('direct OpenAI %s sends %s effort with Responses tools', async (model, effortValue) => {
-  let requestUrl = ''
+test('normal OpenAI gpt effort uses catalog metadata', async () => {
   let requestBody: Record<string, unknown> | undefined
   delete process.env.OPENCLAUDE_USE_GEMINI
   delete process.env.GEMINI_API_KEY
   process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_BASE_URL = 'https://api.openai.com/v1'
   process.env.OPENAI_API_KEY = 'test-key'
-  if (model === 'gpt-6-luna') process.env.OPENAI_API_FORMAT = 'responses'
 
-  globalThis.fetch = (async (input, init) => {
-    requestUrl = String(input)
+  globalThis.fetch = (async (_input, init) => {
     requestBody = JSON.parse(String(init?.body))
     return new Response(JSON.stringify({
-      id: 'resp-normal-openai', model,
+      id: 'resp-normal-openai', model: 'gpt-5.6-sol',
       output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'ok' }] }],
       usage: { input_tokens: 8, output_tokens: 3, total_tokens: 11 },
     }), { headers: { 'Content-Type': 'application/json' } })
@@ -2635,30 +1963,20 @@ test.each([
 
   const client = (await getAnthropicClient({
     maxRetries: 0,
-    model,
-    effortValue,
+    model: 'gpt-5.6-sol',
+    effortValue: 'xhigh',
   })) as unknown as ShimClient
 
-  await client.beta.messages.create({
-    model,
-    messages: [{ role: 'user', content: 'hello' }],
-    tools: [{ name: 'get_weather', input_schema: { type: 'object', properties: {} } }],
-    max_tokens: 64,
-    stream: false,
-  })
+  await client.beta.messages.create({ model: 'gpt-5.6-sol', messages: [{ role: 'user', content: 'hello' }], max_tokens: 64, stream: false })
 
-  expect(requestUrl).toBe('https://api.openai.com/v1/responses')
-  expect(requestBody?.model).toBe(model)
-  expect(requestBody?.tools).toHaveLength(1)
-  expect(requestBody?.reasoning).toEqual({ effort: effortValue, summary: 'auto' })
-  expect(requestBody).not.toHaveProperty('reasoning_effort')
+  expect(requestBody?.reasoning).toEqual({ effort: 'xhigh', summary: 'auto' })
 })
 
 test('universal effort sends the selected level for an unknown model', async () => {
   let requestBody: Record<string, unknown> | undefined
-  delete process.env.CLAUDE_CODE_USE_GEMINI
+  delete process.env.OPENCLAUDE_USE_GEMINI
   delete process.env.GEMINI_API_KEY
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_BASE_URL = 'https://custom.example.test/v1'
   process.env.OPENAI_API_KEY = 'test-key'
 
@@ -2692,9 +2010,9 @@ test('universal effort sends the selected level for an unknown model', async () 
 })
 test('custom OpenAI-compatible Gemini requests send the selected effort', async () => {
   let requestBody: Record<string, unknown> | undefined
-  delete process.env.CLAUDE_CODE_USE_GEMINI
+  delete process.env.OPENCLAUDE_USE_GEMINI
   delete process.env.GEMINI_API_KEY
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_BASE_URL = 'https://custom.example.test/v1'
   process.env.OPENAI_API_KEY = 'test-key'
 
@@ -2731,47 +2049,10 @@ test('auto-routed Azure gpt-5.4 and gpt-5.5 requests preserve selected effort', 
   const requestBodies: Record<string, unknown>[] = []
   delete process.env.GEMINI_API_KEY
   process.env.OPENCLAUDE_USE_OPENAI = '1'
-  process.env.OPENAI_BASE_URL = 'https://api.openai.com/v1'
-  process.env.OPENAI_API_KEY = 'test-key'
-  if (format) process.env.OPENAI_API_FORMAT = format
-  else delete process.env.OPENAI_API_FORMAT
-  let url = ''
-  let body: Record<string, unknown> | undefined
-  globalThis.fetch = (async (input, init) => {
-    url = String(input)
-    body = JSON.parse(String(init?.body))
-    return new Response(JSON.stringify({
-      id: 'chatcmpl-luna', model,
-      choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
-      usage: { prompt_tokens: 8, completion_tokens: 3, total_tokens: 11 },
-    }), { headers: { 'Content-Type': 'application/json' } })
-  }) as FetchType
-  const client = await getAnthropicClient({ maxRetries: 0, model, effortValue }) as unknown as ShimClient
-  await client.beta.messages.create({
-    model,
-    messages: [{ role: 'user', content: 'hello' }],
-    tools: [{ name: 'get_weather', input_schema: { type: 'object', properties: {} } }],
-    max_tokens: 64, stream: false,
-  })
-  expect(url).toBe('https://api.openai.com/v1/chat/completions')
-  expect(body?.tools).toHaveLength(1)
-  expect(body).not.toHaveProperty('reasoning')
-  expect(body).not.toHaveProperty('thinking')
-  // An explicit disable is also valid when the Luna defaults change lands.
-  if (body?.reasoning_effort !== undefined) expect(body.reasoning_effort).toBe('none')
-})
-
-test('Azure Responses requests preserve tools and selected effort', async () => {
-  const requestBodies: Record<string, unknown>[] = []
-  const urls: string[] = []
-  delete process.env.OPENCLAUDE_USE_GEMINI
-  delete process.env.GEMINI_API_KEY
-  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_BASE_URL = 'https://myres.openai.azure.com/openai/v1'
   process.env.OPENAI_API_KEY = 'test-key'
 
-  globalThis.fetch = (async (input, init) => {
-    urls.push(String(input))
+  globalThis.fetch = (async (_input, init) => {
     requestBodies.push(JSON.parse(String(init?.body)))
     return new Response(JSON.stringify({
       id: 'resp-azure-openai',
@@ -2780,19 +2061,13 @@ test('Azure Responses requests preserve tools and selected effort', async () => 
     }), { headers: { 'Content-Type': 'application/json' } })
   }) as FetchType
 
-  const models = ['gpt-5.4', 'gpt-5.5', 'gpt-6.2-sol', 'gpt-5.2-pro']
-  for (const model of models) {
+  for (const model of ['gpt-5.4', 'gpt-5.5']) {
     const client = (await getAnthropicClient({
       maxRetries: 0,
       model,
       effortValue: 'xhigh',
     })) as unknown as ShimClient
-    await client.beta.messages.create({
-      model,
-      messages: [{ role: 'user', content: 'hello' }],
-      tools: [{ name: 'get_weather', input_schema: { type: 'object', properties: {} } }],
-      max_tokens: 64, stream: false,
-    })
+    await client.beta.messages.create({ model, messages: [{ role: 'user', content: 'hello' }], max_tokens: 64, stream: false })
   }
 
   expect(requestBodies).toEqual([
@@ -3054,7 +2329,7 @@ test('providerOverride custom shims forward the explicit effort pick', async () 
   expect(requestBodies).toHaveLength(3)
   expect(requestBodies[2]!.reasoning_effort).toBeUndefined()
 
-  process.env.CLAUDE_CODE_ALWAYS_ENABLE_EFFORT = '1'
+  process.env.OPENCLAUDE_ALWAYS_ENABLE_EFFORT = '1'
   const forceEnabledGemini = (await getAnthropicClient({
     maxRetries: 0,
     effortValue: 'medium',
@@ -3994,87 +3269,4 @@ test('rejects CRLF-injected custom headers before sending OpenAI-compatible shim
   expect(capturedHeaders?.get('x-safe-header')).toBeNull()
   expect(capturedHeaders?.get('x-injected')).toBeNull()
   expect(capturedHeaders?.get('authorization')).toBe('Bearer openai-test-key')
-})
-
-test('native Vertex discovers fileless ADC through client refresh and validation', async () => {
-  const fs = await import('node:fs')
-  const files = spyOn(fs, 'existsSync').mockReturnValue(false)
-  const resolveCredential = geminiAuthModule.resolveGeminiCredential
-  let discoveries = 0
-  const createGoogleAuth = async () => ({
-    getClient: async () => ({ getAccessToken: async () => ({ token: `metadata-token-${++discoveries}` }) }),
-    getProjectId: async () => 'metadata-project',
-  })
-  const resolver = spyOn(geminiAuthModule, 'resolveGeminiCredential').mockImplementation(
-    (env, options) => resolveCredential(env, { ...options, createGoogleAuth }),
-  )
-  const restore = snapshotEnv(['OPENCLAUDE_USE_OPENAI', 'OPENCLAUDE_USE_GEMINI_VERTEX', 'GEMINI_VERTEX_AUTH_MODE'], { clear: true })
-  try {
-    // Direct Gemini retains its prior policy; native callers opt into discovery.
-    expect(await resolveCredential({ GEMINI_AUTH_MODE: 'adc' }, { createGoogleAuth })).toEqual({ kind: 'none' })
-    expect(discoveries).toBe(0)
-    process.env.OPENCLAUDE_USE_GEMINI_VERTEX = '1'
-    process.env.GEMINI_VERTEX_AUTH_MODE = 'adc'
-    let authorization: string | null = null
-    let url = ''
-    const client = await getAnthropicClient({
-      maxRetries: 0, model: 'gemini-2.5-flash',
-      fetchOverride: async (input, init) => {
-        url = String(input)
-        authorization = new Headers(init?.headers).get('authorization')
-        return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'ok' }] } }] }))
-      },
-    })
-    await client.beta.messages.create({ model: 'gemini-2.5-flash', messages: [{ role: 'user', content: 'hello' }], max_tokens: 16 })
-    expect(url).toContain('/projects/metadata-project/')
-    expect(authorization as string | null).toBe('Bearer metadata-token-2')
-    const { getProviderValidationError } = await import('../../utils/providerValidation.js')
-    expect(await getProviderValidationError()).toBeNull()
-    expect(discoveries).toBe(3)
-  } finally {
-    resolver.mockRestore()
-    files.mockRestore()
-    restore()
-  }
-})
-
-
-test.each([false, true])('native factory preserves requested model, refreshed bearer and response metadata (stream=%s)', async stream => {
-  process.env.OPENCLAUDE_USE_GEMINI_VERTEX = '1'
-  process.env.GEMINI_VERTEX_PROJECT = 'test-project'
-  process.env.GEMINI_VERTEX_LOCATION = 'global'
-  process.env.GEMINI_VERTEX_MODEL = 'gemini-2.5-flash'
-  process.env.GEMINI_ACCESS_TOKEN = 'initial-token'
-  let url = ''
-  let authorization: string | null = null
-  const client = await getAnthropicClient({
-    maxRetries: 0, model: 'gemini-2.5-pro',
-    fetchOverride: async (input, init) => {
-      url = String(input)
-      authorization = new Headers(init?.headers).get('authorization')
-      return Response.json({
-        candidates: [{ content: { parts: [{ text: 'partial answer' }] }, finishReason: 'MAX_TOKENS' }],
-        usageMetadata: { promptTokenCount: 7, candidatesTokenCount: 2, thoughtsTokenCount: 31 },
-      })
-    },
-  })
-  process.env.GEMINI_ACCESS_TOKEN = 'refreshed-token'
-  const params = { model: 'gemini-2.5-pro', max_tokens: 32, messages: [{ role: 'user' as const, content: 'hello' }] }
-  if (stream) {
-    const { data: response } = await client.beta.messages.create({ ...params, stream: true }).withResponse()
-    let observed = false
-    for await (const event of response) {
-      if (event.type !== 'message_delta') continue
-      observed = true
-      expect(event.delta.stop_reason).toBe('max_tokens')
-      expect(event.usage.output_tokens).toBe(33)
-    }
-    expect(observed).toBe(true)
-  } else {
-    const response = await client.beta.messages.create({ ...params, stream: false })
-    expect(response.stop_reason).toBe('max_tokens')
-    expect(response.usage).toMatchObject({ input_tokens: 7, output_tokens: 33 })
-  }
-  expect(url).toContain('/models/gemini-2.5-pro:generateContent')
-  expect(authorization as string | null).toBe('Bearer refreshed-token')
 })

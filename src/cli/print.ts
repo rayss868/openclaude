@@ -14,7 +14,7 @@ import {
   formatDescriptionWithSource,
   getCommandName,
 } from 'src/commands.js'
-import { resolveStreamlinedTransformer } from 'src/utils/streamlinedTransform.js'
+import { createStreamlinedTransformer } from 'src/utils/streamlinedTransform.js'
 import { installStreamJsonStdoutGuard } from 'src/utils/streamJsonStdoutGuard.js'
 import { noteBackgroundSessionTerminationSignal } from 'src/utils/backgroundSessionTermination.js'
 import type { ToolPermissionContext } from 'src/Tool.js'
@@ -142,11 +142,7 @@ import { buildBridgeConnectUrl } from 'src/bridge/bridgeStatusUtil.js'
 import { extractInboundMessageFields } from 'src/bridge/inboundMessages.js'
 import { resolveAndPrepend } from 'src/bridge/inboundAttachments.js'
 import type { CanUseToolFn } from 'src/hooks/useCanUseTool.js'
-import {
-  enforceForcedAllowWriteBoundary,
-  hasPermissionsToUseTool,
-  resolvePermissionPromptSuppression,
-} from 'src/utils/permissions/permissions.js'
+import { hasPermissionsToUseTool } from 'src/utils/permissions/permissions.js'
 import { safeParseJSON } from 'src/utils/json.js'
 import {
   outputSchema as permissionToolOutputSchema,
@@ -234,7 +230,6 @@ import {
   connectToServer,
   clearServerCache,
   fetchToolsForClient,
-  getMcpResourceTools,
   areMcpConfigsEqual,
   reconnectMcpServerImpl,
 } from 'src/services/mcp/client.js'
@@ -342,7 +337,7 @@ import {
 import { asSessionId } from 'src/types/ids.js'
 import { jsonStringify } from '../utils/slowOperations.js'
 import { skillChangeDetector } from '../utils/skills/skillChangeDetector.js'
-import { getCommands, clearCommandMemoizationCaches } from '../commands.js'
+import { getCommands, clearCommandsCache } from '../commands.js'
 import {
   isBareMode,
   isEnvTruthy,
@@ -375,12 +370,6 @@ import { removeTeammateFromTeamFile } from '../utils/swarm/teamHelpers.js'
 import { unassignTeammateTasks } from '../utils/tasks.js'
 import { getRunningTasks } from '../utils/task/framework.js'
 import { isBackgroundTask } from '../tasks/types.js'
-import { killTask as killShellTask } from '../tasks/LocalShellTask/killShellTasks.js'
-import {
-  getPrintBackgroundShellWaitMs,
-  onlyShellTasks,
-  ShellOnlyWaitTracker,
-} from './printBackgroundShells.js'
 import { stopTask } from '../tasks/stopTask.js'
 import { drainSdkEvents } from '../utils/sdkEventQueue.js'
 import { initializeGrowthBook } from '../services/analytics/growthbook.js'
@@ -966,9 +955,12 @@ export async function runHeadless(
   let lastMessage: SDKMessage | undefined
   // Streamlined mode transforms messages when OPENCLAUDE_STREAMLINED_OUTPUT=true and using stream-json
   // Build flag gates this out of external builds; env var is the runtime opt-in for ant builds
-  const transformToStreamlined = resolveStreamlinedTransformer(
-    options.outputFormat,
-  )
+  const transformToStreamlined =
+    feature('STREAMLINED_OUTPUT') &&
+    isEnvTruthy(process.env.OPENCLAUDE_STREAMLINED_OUTPUT) &&
+    options.outputFormat === 'stream-json'
+      ? createStreamlinedTransformer()
+      : null
 
   headlessProfilerCheckpoint('before_runHeadlessStreaming')
   streamJsonDrainStarted = true
@@ -1682,12 +1674,7 @@ function runHeadlessStreaming(
   const buildAllTools = (appState: AppState): Tools => {
     const assembledTools = assembleToolPool(
       appState.toolPermissionContext,
-      [
-        ...appState.mcp.tools,
-        // Dynamic servers are mirrored in AppState (including toggles).
-        // SDK clients are kept separately. Neither goes through prefetch.
-        ...getMcpResourceTools([...appState.mcp.clients, ...sdkClients]),
-      ],
+      appState.mcp.tools,
     )
     let allTools = uniqBy(
       mergeAndFilterTools(
@@ -1958,7 +1945,6 @@ function runHeadlessStreaming(
 
   // Idle timeout management
   const idleTimeout = createIdleTimeoutManager(() => !running)
-  const shellOnlyWait = new ShellOnlyWaitTracker(getPrintBackgroundShellWaitMs())
 
   // Mutable commands and agents for hot reloading
   let currentCommands = commands
@@ -2036,8 +2022,7 @@ function runHeadlessStreaming(
 
   // Subscribe to skill changes for hot reloading
   const unsubscribeSkillChanges = skillChangeDetector.subscribe(() => {
-    // Preserve newly activated skills; the detector owns source invalidation.
-    clearCommandMemoizationCaches()
+    clearCommandsCache()
     void getCommands(cwd()).then(newCommands => {
       currentCommands = newCommands
     })
@@ -2149,8 +2134,6 @@ function runHeadlessStreaming(
       // into a single follow-up turn instead of N separate turns.
       const drainCommandQueue = async () => {
         while ((command = dequeue(isMainThread))) {
-          // The queue may be empty again by the next background-task poll.
-          shellOnlyWait.reset()
           if (
             command.mode !== 'prompt' &&
             command.mode !== 'orphaned-permission' &&
@@ -2613,39 +2596,10 @@ function runHeadlessStreaming(
         waitingForAgents = false
         {
           const state = getAppState()
-          const runningBg = getRunningTasks(state).filter(
+          const hasRunningBg = getRunningTasks(state).some(
             t => isBackgroundTask(t) && t.type !== 'in_process_teammate',
           )
-          let hasRunningBg = runningBg.length > 0
           const hasMainThreadQueued = peek(isMainThread) !== undefined
-          // With input closed, only background shells left (a dev server,
-          // a watcher) and nothing queued, nothing can end this wait but
-          // the shells themselves. Bound it, then stop them and exit.
-          if (
-            shellOnlyWait.shouldStopShells(
-              inputClosed &&
-                !hasMainThreadQueued &&
-                onlyShellTasks(runningBg) &&
-                !hasWorkingInProcessTeammates(state),
-            )
-          ) {
-            // killTask resolves once each shell's process tree has been
-            // signalled (bounded by the killProcessTree stall deadline) —
-            // let the kills reach the shells' children (the server itself)
-            // before this process exits and orphans them.
-            const settling = runningBg.map(t => killShellTask(t.id, setAppState))
-            await Promise.race([
-              Promise.all(settling),
-              sleep(3000),
-            ])
-            logForDiagnosticsNoPII('info', 'print_background_shells_stopped', {
-              count: runningBg.length,
-            })
-            process.stderr.write(
-              `Stopped ${runningBg.length} background shell task(s) still running after the final result (set OPENCLAUDE_PRINT_BACKGROUND_SHELL_WAIT_MS to change the wait).\n`,
-            )
-            hasRunningBg = false
-          }
           if (hasRunningBg || hasMainThreadQueued) {
             waitingForAgents = true
             if (!hasMainThreadQueued) {
@@ -4420,23 +4374,16 @@ export function createCanUseToolWithPermissionPrompt(
     const shouldBypassForcedAsk =
       forceDecision?.behavior === 'ask' &&
       toolUseContext.getAppState().toolPermissionContext.mode === 'fullAccess'
-    const decision =
+    const mainPermissionResult =
       forceDecision !== undefined && !shouldBypassForcedAsk
-        ? enforceForcedAllowWriteBoundary(tool, input, toolUseContext, forceDecision)
+        ? forceDecision
         : await hasPermissionsToUseTool(
-            tool,
-            input,
-            toolUseContext,
-            assistantMessage,
-            toolUseId,
-          )
-    const mainPermissionResult = await resolvePermissionPromptSuppression(
-      tool,
-      input,
-      toolUseContext,
-      toolUseId,
-      decision,
-    )
+        tool,
+        input,
+        toolUseContext,
+        assistantMessage,
+        toolUseId,
+      )
 
     // If the tool is allowed or denied, return the result
     if (
@@ -4525,10 +4472,9 @@ export function createCanUseToolWithPermissionPrompt(
       permissionToolOutputSchema().parse(
         safeParseJSON(permissionToolResultBlockParam.content[0].text),
       ),
-      tool,
+      permissionPromptTool,
       input,
       toolUseContext,
-      permissionPromptTool.name,
     )
   }
   return canUseTool
@@ -4557,22 +4503,14 @@ export function getCanUseToolFn(
       const shouldBypassForcedAsk =
         forceDecision?.behavior === 'ask' &&
         toolUseContext.getAppState().toolPermissionContext.mode === 'fullAccess'
-      const decision =
-        forceDecision !== undefined && !shouldBypassForcedAsk
-          ? enforceForcedAllowWriteBoundary(tool, input, toolUseContext, forceDecision)
-          : await hasPermissionsToUseTool(
-              tool,
-              input,
-              toolUseContext,
-              assistantMessage,
-              toolUseId,
-            )
-      return resolvePermissionPromptSuppression(
+      return forceDecision !== undefined && !shouldBypassForcedAsk
+        ? forceDecision
+        : await hasPermissionsToUseTool(
         tool,
         input,
         toolUseContext,
+        assistantMessage,
         toolUseId,
-        decision,
       )
     }
   }
@@ -5450,7 +5388,7 @@ async function loadInitialMessages(
           return { messages: [] }
         }
 
-        result.messages = result.messages.slice(0, index + 1)
+        result.messages = index >= 0 ? result.messages.slice(0, index + 1) : []
       }
 
       // Match coordinator mode to the resumed session's mode

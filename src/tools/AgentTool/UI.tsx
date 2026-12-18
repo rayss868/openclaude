@@ -101,8 +101,10 @@ type Output = z.input<ReturnType<typeof outputSchema>>;
 export function AgentPromptDisplay(t0) {
   const $ = _c(3);
   const {
-    prompt
+    prompt,
+    dim: t1
   } = t0;
+  t1 === undefined ? false : t1;
   let t2;
   if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
     t2 = <Text color="success" bold={true}>Prompt:</Text>;
@@ -278,8 +280,6 @@ export function renderToolResultMessage(data: Output, progressMessagesForMessage
     content: completionMessage,
     usage: {
       ...usage,
-      output_tokens_details: null,
-      fallback_credit: null,
       inference_geo: null,
       iterations: null,
       speed: null

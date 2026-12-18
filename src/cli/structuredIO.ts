@@ -35,34 +35,23 @@ import type {
   PermissionDecisionReason,
 } from 'src/utils/permissions/PermissionResult.js'
 import {
-  checkWriteBoundaryForAskRule,
   checkPlanModePermissions,
   checkRuleBasedPermissions,
-  DENY_INSTEAD_OF_PROMPTING_REASON,
-  getSuppressedPermissionAsk,
   hasPermissionsToUseTool,
-  enforceForcedAllowWriteBoundary,
-  revalidatePermissionRequestAllow,
+  revalidatePlanModePermissionAllowWithRaceGuard,
   samePermissionAskConstraint,
-  suppressPromptIfConfigured,
 } from 'src/utils/permissions/permissions.js'
 import { writeToStdout } from 'src/utils/process.js'
 import { jsonStringify } from 'src/utils/slowOperations.js'
 import { z } from 'zod/v4'
-import { clearCACertsCache } from '../utils/caCerts.js'
 import { notifyCommandLifecycle } from '../utils/commandLifecycle.js'
 import { normalizeControlMessageKeys } from '../utils/controlMessageCompat.js'
 import { executePermissionRequestHooks } from '../utils/hooks.js'
-import { clearMTLSCache } from '../utils/mtls.js'
 import {
   filterPermissionRequestHookUpdates,
+  persistPermissionUpdates,
 } from '../utils/permissions/PermissionUpdate.js'
-import {
-  AGENT_CONFIG_ENV_VARS,
-  clearProxyCache,
-  configureGlobalAgents,
-  getNoProxy,
-} from '../utils/proxy.js'
+import { applyPermissionUpdatesToLiveContext } from '../utils/permissions/permissionSetup.js'
 import {
   notifySessionStateChanged,
   type RequiresActionDetails,
@@ -137,8 +126,7 @@ function buildRequiresActionDetails(
 type PendingRequest<T> = {
   resolve: (result: T) => void
   reject: (error: unknown) => void
-  // Response consumers only parse; avoid comparing Zod's fluent builder types.
-  schema?: Pick<z.Schema, 'parse'>
+  schema?: z.Schema
   request: SDKControlRequest
 }
 
@@ -367,24 +355,13 @@ export class StructuredIO {
       if (message.type === 'update_environment_variables') {
         // Apply environment variable updates directly to process.env.
         // Used by bridge session runner for auth token refresh
-        // (OPENCLAUDE_SESSION_ACCESS_TOKEN) which must be readable
+        // (CLAUDE_CODE_SESSION_ACCESS_TOKEN) which must be readable
         // by the REPL process itself, not just child Bash commands.
-        const previousNoProxy = getNoProxy()
         const keys = Object.keys(message.variables)
-        let agentConfigUpdated = false
         for (const [key, value] of Object.entries(message.variables)) {
           if (typeof value === 'string') {
             process.env[key] = value
-            agentConfigUpdated ||= AGENT_CONFIG_ENV_VARS.has(key)
           }
-        }
-        // Rebuild cached/global agents for TLS/proxy settings and effective
-        // bypass changes, including wildcard normalization pinned by undici.
-        if (agentConfigUpdated || getNoProxy() !== previousNoProxy) {
-          clearCACertsCache()
-          clearMTLSCache()
-          clearProxyCache()
-          configureGlobalAgents()
         }
         logForDebugging(
           `[structuredIO] applied update_environment_variables: ${keys.join(', ')}`,
@@ -500,7 +477,7 @@ export class StructuredIO {
 
   private async sendRequest<Response>(
     request: SDKControlRequest['request'],
-    schema: Pick<z.Schema, 'parse'>,
+    schema: z.Schema,
     signal?: AbortSignal,
     requestId: string = randomUUID(),
   ): Promise<Response> {
@@ -578,12 +555,7 @@ export class StructuredIO {
         toolUseContext.getAppState().toolPermissionContext.mode === 'fullAccess'
       const mainPermissionResult =
         forceDecision !== undefined && !shouldBypassForcedAsk
-          ? enforceForcedAllowWriteBoundary(
-            tool,
-            input,
-            toolUseContext,
-            forceDecision,
-          )
+          ? forceDecision
           : await hasPermissionsToUseTool(
           tool,
           input,
@@ -591,36 +563,13 @@ export class StructuredIO {
           assistantMessage,
           toolUseID,
         )
-      // A forced ask bypasses hasPermissionsToUseTool, so the suppression
-      // check has to run here: prompts disabled means this never reaches
-      // the SDK prompt.
-      const suppressedResult =
-        mainPermissionResult.behavior === 'ask'
-          ? suppressPromptIfConfigured(tool, mainPermissionResult)
-          : mainPermissionResult
-      // A suppression denial exists only because prompts are disabled. A
-      // PermissionRequest hook may still answer it (the headless path
-      // already runs hooks before suppressing), so let it through to the
-      // hook pass instead of returning immediately.
-      const isSuppressionDeny =
-        suppressedResult.behavior === 'deny' &&
-        suppressedResult.decisionReason?.type === 'other' &&
-        suppressedResult.decisionReason.reason ===
-          DENY_INSTEAD_OF_PROMPTING_REASON
       // If the tool is allowed or denied, return the result
       if (
-        suppressedResult.behavior === 'allow' ||
-        (suppressedResult.behavior === 'deny' && !isSuppressionDeny)
+        mainPermissionResult.behavior === 'allow' ||
+        mainPermissionResult.behavior === 'deny'
       ) {
-        return suppressedResult
+        return mainPermissionResult
       }
-      const suppressedAsk = getSuppressedPermissionAsk(suppressedResult)
-      const suggestions = suppressedAsk?.suggestions ??
-        ('suggestions' in suppressedResult ? suppressedResult.suggestions : undefined)
-      const blockedPath =
-        'blockedPath' in suppressedResult
-          ? suppressedResult.blockedPath
-          : undefined
 
       // Run PermissionRequest hooks in parallel with the SDK permission
       // prompt.  In the terminal CLI, hooks race against the interactive
@@ -641,17 +590,10 @@ export class StructuredIO {
         const hookPromise = executePermissionRequestHooksForSDK(
           tool,
           toolUseID,
-          suppressedAsk?.updatedInput ?? input,
+          input,
           toolUseContext,
-          suggestions,
+          mainPermissionResult.suggestions,
         ).then(decision => ({ source: 'hook' as const, decision }))
-
-        if (isSuppressionDeny) {
-          // Prompts are disabled, so hooks are the only responder left.
-          // If no hook decides, the suppression denial stands.
-          const hookResult = await hookPromise
-          return hookResult.decision ?? suppressedResult
-        }
 
         // Start the SDK permission prompt immediately (don't wait for hooks)
         const requestId = randomUUID()
@@ -663,10 +605,10 @@ export class StructuredIO {
             subtype: 'can_use_tool',
             tool_name: tool.name,
             input,
-            permission_suggestions: suggestions,
-            blocked_path: blockedPath,
+            permission_suggestions: mainPermissionResult.suggestions,
+            blocked_path: mainPermissionResult.blockedPath,
             decision_reason: serializeDecisionReason(
-              suppressedResult.decisionReason,
+              mainPermissionResult.decisionReason,
             ),
             tool_use_id: toolUseID,
             agent_id: toolUseContext.agentId,
@@ -837,7 +779,7 @@ export class StructuredIO {
         message,
       },
       z.object({
-        mcp_response: z.any() as z.core.$ZodType<JSONRPCMessage>,
+        mcp_response: z.any() as z.Schema<JSONRPCMessage>,
       }),
     )
     return response.mcp_response
@@ -855,7 +797,7 @@ function exitWithMessage(message: string): never {
  * Execute PermissionRequest hooks and return a decision if one is made.
  * Returns undefined if no hook made a decision.
  */
-export async function executePermissionRequestHooksForSDK(
+async function executePermissionRequestHooksForSDK(
   tool: Tool,
   toolUseID: string,
   input: Record<string, unknown>,
@@ -892,16 +834,6 @@ export async function executePermissionRequestHooksForSDK(
       const decision = hookResult.permissionRequestResult
       if (decision.behavior === 'allow') {
         const finalInput = decision.updatedInput || input
-        // A hook approval may rewrite the input, but cannot grant itself a
-        // working directory for the write it is approving.
-        const writeBoundary = checkWriteBoundaryForAskRule(
-          tool,
-          finalInput,
-          toolUseContext.getAppState().toolPermissionContext,
-        )
-        if (writeBoundary) {
-          return writeBoundary
-        }
         const finalPlanMode =
           enforcePlanMode ||
           toolUseContext.getAppState().toolPermissionContext.mode === 'plan'
@@ -927,7 +859,7 @@ export async function executePermissionRequestHooksForSDK(
             finalRuleDecision,
           )
         ) {
-          return suppressPromptIfConfigured(tool, finalRuleDecision)
+          return finalRuleDecision
         }
 
         // Apply permission updates if provided by hook ("always allow")
@@ -936,16 +868,33 @@ export async function executePermissionRequestHooksForSDK(
           enforcePlanMode ||
             toolUseContext.getAppState().toolPermissionContext.mode === 'plan',
         )
-        const revalidation = await revalidatePermissionRequestAllow(
-          tool,
-          input,
-          finalInput,
-          toolUseContext,
-          enforcePlanMode ||
-            toolUseContext.getAppState().toolPermissionContext.mode === 'plan',
-          permissionUpdates,
-        )
-        if (revalidation) return revalidation
+        if (permissionUpdates.length > 0) {
+          let updatedContext = toolUseContext.getAppState().toolPermissionContext
+          // Update permission context via setAppState
+          toolUseContext.setAppState(prev => {
+            updatedContext = applyPermissionUpdatesToLiveContext(
+              prev.toolPermissionContext,
+              permissionUpdates,
+            )
+            if (prev.toolPermissionContext === updatedContext) return prev
+            return { ...prev, toolPermissionContext: updatedContext }
+          })
+          persistPermissionUpdates(permissionUpdates)
+        }
+
+        const postUpdatePlanModeDecision =
+          await revalidatePlanModePermissionAllowWithRaceGuard(
+            tool,
+            input,
+            finalInput,
+            toolUseContext,
+            enforcePlanMode ||
+              toolUseContext.getAppState().toolPermissionContext.mode ===
+                'plan',
+          )
+        if (postUpdatePlanModeDecision) {
+          return postUpdatePlanModeDecision
+        }
 
         return {
           behavior: 'allow',

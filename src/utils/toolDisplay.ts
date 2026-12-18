@@ -9,7 +9,8 @@ export function findToolForDisplay(tools: Tools, name: string): Tool | undefined
   if (name === REPL_TOOL_NAME) {
     // Load the renderer on demand without consulting the execution-mode gate.
     // eslint-disable-next-line @typescript-eslint/no-require-imports
-    return (require('../tools/REPLTool/REPLTool.js') as typeof import('../tools/REPLTool/REPLTool.js')).REPLTool
+    const replTool = (require('../tools/REPLTool/REPLTool.js') as typeof import('../tools/REPLTool/REPLTool.js')).REPLTool
+    if (replTool) return replTool
   }
   return findToolByName(getReplPrimitiveTools(), name)
 }

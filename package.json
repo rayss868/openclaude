@@ -124,7 +124,6 @@
     "chalk": "5.6.2",
     "chokidar": "4.0.3",
     "cli-boxes": "3.0.0",
-    "cli-highlight": "2.1.11",
     "commander": "12.1.0",
     "cross-spawn": "7.0.6",
     "diff": "8.0.3",
@@ -138,6 +137,7 @@
     "graphology": "0.26.0",
     "get-east-asian-width": "1.5.0",
     "google-auth-library": "10.6.2",
+    "highlight.js": "10.7.3",
     "https-proxy-agent": "7.0.6",
     "ignore": "7.0.5",
     "graphology-metrics": "2.4.0",
@@ -178,7 +178,7 @@
     "zod": "4.6.7"
   },
   "peerDependencies": {
-    "@anthropic-ai/sdk": "^0.137.0",
+    "@anthropic-ai/sdk": "0.94.0",
     "@modelcontextprotocol/sdk": "^1.32.1",
     "react": "^19.0.0",
     "react-reconciler": "^0.33.0"

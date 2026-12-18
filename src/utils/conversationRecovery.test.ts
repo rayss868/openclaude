@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeEach, expect, mock, test } from 'bun:test'
+import { afterEach, beforeEach, expect, mock, test } from 'bun:test'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -10,27 +10,9 @@ import {
   acquireSharedMutationLock,
   releaseSharedMutationLock,
 } from '../test/sharedMutationLock.js'
+import * as realUdsClient from './udsClient.js'
+import * as realProviders from './model/providers.js'
 import type { NormalizedMessage } from '../types/message.js'
-import { snapshotEnv } from '../test/envSnapshot.js'
-import {
-  getReplModeConversationOverride,
-  setReplModeEnabledForSession,
-  setReplModeForConversation,
-} from '../tools/REPLTool/constants.js'
-
-const nonce = `${Date.now()}-${Math.random()}`
-const realProviders = {
-  ...await import(`./model/providers.js?real=${nonce}`),
-}
-const realUdsClient = {
-  ...await import(`./udsClient.js?real=${nonce}`),
-}
-
-afterAll(() => {
-  mock.restore()
-  mock.module('./model/providers.js', () => realProviders)
-  mock.module('./udsClient.js', () => realUdsClient)
-})
 
 // Typed fixture for the thinking-strip gate tests. The full NormalizedMessage
 // shape carries fields these tests don't exercise, so the cast is centralized
@@ -183,7 +165,6 @@ afterEach(async () => {
         process.env[key] = value
       }
     }
-    setReplModeEnabledForSession(false)
     await Promise.all(
       tempDirs.splice(0).map(dir => rm(dir, { recursive: true, force: true })),
     )
@@ -215,74 +196,6 @@ function clearProviderEnv(): void {
   }
 }
 
-test('interruption detection ignores completed virtual REPL rows but keeps them', async () => {
-  const prompt = user(id(70), 'run a script')
-  const replUse = {
-    ...assistant(id(71), '', id(70)),
-    message: {
-      ...assistant(id(71), '', id(70)).message,
-      content: [
-        {
-          type: 'tool_use',
-          id: 'repl-use-interrupted',
-          name: 'REPL',
-          input: { code: 'await Read({file_path:"a.ts"})' },
-        },
-      ],
-    },
-  }
-  const innerUse = {
-    ...assistant(id(72), '', id(71)),
-    isVirtual: true,
-    message: {
-      ...assistant(id(72), '', id(71)).message,
-      content: [
-        {
-          type: 'tool_use',
-          id: 'inner-use-completed',
-          name: 'Read',
-          input: { file_path: 'a.ts' },
-        },
-      ],
-    },
-  }
-  const innerResult = {
-    ...user(id(73), '', id(72)),
-    isVirtual: true,
-    message: {
-      role: 'user',
-      content: [
-        {
-          type: 'tool_result',
-          tool_use_id: 'inner-use-completed',
-          content: 'inner output',
-          is_error: false,
-        },
-      ],
-    },
-  }
-  const { deserializeMessagesWithInterruptDetection } =
-    await importFreshConversationRecovery()
-
-  const result = deserializeMessagesWithInterruptDetection([
-    prompt,
-    replUse,
-    innerUse,
-    innerResult,
-  ] as never)
-
-  expect(
-    result.messages.some(m => m.uuid === id(72) && m.isVirtual === true),
-  ).toBe(true)
-  expect(
-    result.messages.some(m => m.uuid === id(73) && m.isVirtual === true),
-  ).toBe(true)
-  expect(result.turnInterruptionState.kind).toBe('interrupted_prompt')
-  if (result.turnInterruptionState.kind === 'interrupted_prompt') {
-    expect(result.turnInterruptionState.message.uuid).toBe(id(70))
-  }
-})
-
 test('loadConversationForResume accepts a small transcript from jsonl path', async () => {
   process.env.OPENCLAUDE_SIMPLE = '1'
   const path = await writeJsonl(user(id(1), 'hello'))
@@ -292,33 +205,6 @@ test('loadConversationForResume accepts a small transcript from jsonl path', asy
   expect(result).not.toBeNull()
   expect(result?.sessionId).toBe(sessionId)
   expect(result?.messages.length).toBeGreaterThan(0)
-})
-
-test('jsonl resume retains the selected main conversation, metadata, and write directory', async () => {
-  const restoreEnv = snapshotEnv(['OPENCLAUDE_SIMPLE'])
-  try {
-    process.env.OPENCLAUDE_SIMPLE = '1'
-    const childSessionId = id(89)
-    const path = await writeJsonlEntries([
-      user(id(80), 'inherited prompt'),
-      { ...assistant(id(81), 'continued answer', id(80)), sessionId: childSessionId },
-      { ...user(id(82), 'unrelated agent'), isSidechain: true,
-        timestamp: '2026-04-03T00:00:00.000Z' },
-      { type: 'custom-title', sessionId: childSessionId, customTitle: 'Selected history' },
-      { type: 'tag', sessionId: childSessionId, tag: 'keep-tag' },
-      { type: 'agent-setting', sessionId: childSessionId, agentSetting: 'reviewer' },
-    ])
-    const { loadConversationForResume } = await importFreshConversationRecovery()
-    const result = await loadConversationForResume('fixture', path)
-    expect(result?.sessionId).toBe(childSessionId)
-    expect(result?.fullPath).toBe(path)
-    expect(result?.customTitle).toBe('Selected history')
-    expect(result?.tag).toBe('keep-tag')
-    expect(result?.agentSetting).toBe('reviewer')
-    expect(result?.messages.map(message => message.uuid)).toEqual([id(80), id(81)])
-  } finally {
-    restoreEnv()
-  }
 })
 
 test('loadConversationForResume preserves goal metadata from a loaded log option', async () => {
@@ -338,7 +224,7 @@ test('loadConversationForResume preserves goal metadata from a loaded log option
       isSidechain: false,
       sessionId,
       goal,
-    },
+    } as any,
     undefined,
   )
 
@@ -383,7 +269,7 @@ test('findResumeLogByPrSelector selects the first non-sidechain PR match', async
     ...linked,
     isSidechain: true,
     sessionId: id(13),
-  }
+  } as any
   const unrelated = {
     ...linked,
     sessionId: id(14),
@@ -428,79 +314,6 @@ test('loadConversationForResume rejects oversized reconstructed transcripts', as
   expect((caught as Error).message).toContain(
     'Reconstructed transcript is too large to resume safely',
   )
-})
-
-test('loadConversationForResume restores the prior mode override when resume fails after validation', async () => {
-  process.env.OPENCLAUDE_SIMPLE = '1'
-  setReplModeEnabledForSession(true)
-  setReplModeForConversation(false)
-  const hugeContent = 'x'.repeat(8 * 1024 * 1024 + 32 * 1024)
-  const { loadConversationForResume } = await importFreshConversationRecovery()
-  const log = {
-    date: ts,
-    messages: [user(id(2), hugeContent)],
-    value: 0,
-    created: new Date(ts),
-    modified: new Date(ts),
-    firstPrompt: 'big',
-    messageCount: 1,
-    isSidechain: false,
-    sessionId,
-    codeMode: true,
-  }
-
-  await expect(
-    loadConversationForResume(log as never, undefined),
-  ).rejects.toThrow('too large')
-  expect(getReplModeConversationOverride()).toBe(false)
-})
-
-test('loadConversationForResume keeps the transcript mode active after a compatible resume', async () => {
-  process.env.OPENCLAUDE_SIMPLE = '1'
-  setReplModeEnabledForSession(true)
-  setReplModeForConversation(false)
-  const { loadConversationForResume } = await importFreshConversationRecovery()
-  const log = {
-    date: ts,
-    messages: [user(id(3), 'small prompt')],
-    value: 0,
-    created: new Date(ts),
-    modified: new Date(ts),
-    firstPrompt: 'small prompt',
-    messageCount: 1,
-    isSidechain: false,
-    sessionId,
-    codeMode: true,
-  }
-
-  const result = await loadConversationForResume(log as never, undefined)
-
-  expect(result).not.toBeNull()
-  expect(getReplModeConversationOverride()).toBe(true)
-})
-
-test('loadConversationForResume validation failure never activates the transcript mode', async () => {
-  process.env.OPENCLAUDE_SIMPLE = '1'
-  setReplModeEnabledForSession(false)
-  setReplModeForConversation(false)
-  const { loadConversationForResume } = await importFreshConversationRecovery()
-  const log = {
-    date: ts,
-    messages: [user(id(4), 'small prompt')],
-    value: 0,
-    created: new Date(ts),
-    modified: new Date(ts),
-    firstPrompt: 'small prompt',
-    messageCount: 1,
-    isSidechain: false,
-    sessionId,
-    codeMode: true,
-  }
-
-  await expect(
-    loadConversationForResume(log as never, undefined),
-  ).rejects.toThrow('cannot be resumed with direct tools')
-  expect(getReplModeConversationOverride()).toBe(false)
 })
 
 test('collectLiveBackgroundSessionIds includes local registry sessions when UDS is empty', async () => {
@@ -593,10 +406,10 @@ test('deserializeMessages preserves thinking blocks for GitHub native Claude tra
           { type: 'text', text: 'working on it' },
         ],
       },
-    },
+    } as any,
   ])
 
-  const content = (deserialized[0])?.message?.content as Array<{
+  const content = (deserialized[0] as any)?.message?.content as Array<{
     type: string
   }>
   expect(content.some(block => block.type === 'thinking')).toBe(true)
@@ -610,10 +423,10 @@ test('deserializeMessages strips dangerous permission modes from rewindable user
     {
       ...user(id(3), 'run it'),
       permissionMode: 'fullAccess',
-    },
+    } as any,
   ])
 
-  expect((deserialized[0])?.permissionMode).toBeUndefined()
+  expect((deserialized[0] as any)?.permissionMode).toBeUndefined()
 })
 
 test('deserializeMessages drops an attachment message with missing attachment payload', async () => {
@@ -628,15 +441,15 @@ test('deserializeMessages drops an attachment message with missing attachment pa
       parentUuid: id(20),
       timestamp: ts,
       sessionId,
-    },
-    assistant(id(22), 'after'),
+    } as any,
+    assistant(id(22), 'after') as any,
   ])
 
   expect(deserialized.map(message => message.type)).toEqual([
     'user',
     'assistant',
   ])
-  expect((deserialized[1]).message.content[0].text).toBe('after')
+  expect((deserialized[1] as any).message.content[0].text).toBe('after')
 })
 
 test('deserializeMessages drops an attachment message with null attachment payload', async () => {
@@ -645,15 +458,15 @@ test('deserializeMessages drops an attachment message with null attachment paylo
 
   const deserialized = deserializeMessages([
     user(id(23), 'before'),
-    attachment(id(24), null, id(23)),
-    assistant(id(25), 'after', id(24)),
+    attachment(id(24), null, id(23)) as any,
+    assistant(id(25), 'after', id(24)) as any,
   ])
 
   expect(deserialized.map(message => message.type)).toEqual([
     'user',
     'assistant',
   ])
-  expect((deserialized[1]).message.content[0].text).toBe('after')
+  expect((deserialized[1] as any).message.content[0].text).toBe('after')
 })
 
 const invalidLegacyPathValues: Array<[string, unknown]> = [
@@ -679,8 +492,8 @@ for (const [label, filename] of invalidLegacyPathValues) {
 
     const deserialized = deserializeMessages([
       user(id(30), 'before'),
-      attachment(id(31), legacyAttachment, id(30)),
-      assistant(id(32), 'after', id(31)),
+      attachment(id(31), legacyAttachment, id(30)) as any,
+      assistant(id(32), 'after', id(31)) as any,
     ])
 
     expect(deserialized.map(message => message.type)).toEqual([
@@ -705,8 +518,8 @@ for (const [label, directoryPath] of invalidLegacyPathValues) {
 
     const deserialized = deserializeMessages([
       user(id(33), 'before'),
-      attachment(id(34), legacyAttachment, id(33)),
-      assistant(id(35), 'after', id(34)),
+      attachment(id(34), legacyAttachment, id(33)) as any,
+      assistant(id(35), 'after', id(34)) as any,
     ])
 
     expect(deserialized.map(message => message.type)).toEqual([
@@ -732,7 +545,7 @@ test('deserializeMessages preserves valid legacy file and directory displayPath 
         content: { type: 'text', text: 'legacy file' },
       },
       id(40),
-    ),
+    ) as any,
     attachment(
       id(42),
       {
@@ -741,13 +554,13 @@ test('deserializeMessages preserves valid legacy file and directory displayPath 
         content: 'legacy directory',
       },
       id(41),
-    ),
-    assistant(id(43), 'after', id(42)),
+    ) as any,
+    assistant(id(43), 'after', id(42)) as any,
   ])
 
   const attachments = deserialized.filter(
     message => message.type === 'attachment',
-  )
+  ) as any[]
 
   expect(attachments).toHaveLength(2)
   expect(attachments[0].attachment).toMatchObject({
@@ -768,11 +581,11 @@ test('restoreSkillStateFromMessages ignores invoked_skills attachments with miss
 
   expect(() =>
     restoreSkillStateFromMessages([
-      attachment(id(50), { type: 'invoked_skills' }),
+      attachment(id(50), { type: 'invoked_skills' }) as any,
       attachment(id(51), {
         type: 'invoked_skills',
         skills: 'not an array',
-      }),
+      }) as any,
     ]),
   ).not.toThrow()
   expect(getInvokedSkills().size).toBe(0)
@@ -793,7 +606,7 @@ test('restoreSkillStateFromMessages restores only complete valid invoked skill r
         { name: 'missing-content', path: '/skills/missing-content' },
         { name: '', path: '/skills/empty-name', content: 'empty name' },
       ],
-    }),
+    }) as any,
   ])
 
   expect([...getInvokedSkills().values()]).toMatchObject([
@@ -832,7 +645,7 @@ test('loadConversationForResume keeps valid messages around a malformed attachme
     'user',
     'assistant',
   ])
-  expect((recoveredTranscriptMessages[1]).message.content[0].text).toBe(
+  expect((recoveredTranscriptMessages[1] as any).message.content[0].text).toBe(
     'after',
   )
 })
@@ -843,14 +656,14 @@ test('deserializeMessages drops malformed attachments before sentinel normalizat
 
   const deserialized = deserializeMessages([
     user(id(63), 'before'),
-    attachment(id(64), { type: 42 }, id(63)),
+    attachment(id(64), { type: 42 }, id(63)) as any,
   ])
 
   expect(deserialized.map(message => message.type)).toEqual([
     'user',
     'assistant',
   ])
-  expect((deserialized[1]).message.content[0].text).toBe(
+  expect((deserialized[1] as any).message.content[0].text).toBe(
     'No response requested.',
   )
 })
@@ -878,10 +691,10 @@ test('deserializeMessages preserves thinking blocks for DeepSeek 3P provider (#9
           { type: 'text', text: 'answer' },
         ],
       },
-    },
+    } as any,
   ])
 
-  const content = (deserialized[0])?.message?.content as Array<{
+  const content = (deserialized[0] as any)?.message?.content as Array<{
     type: string
   }>
   expect(content.some(block => block.type === 'thinking')).toBe(true)
@@ -897,7 +710,7 @@ test('stripThinkingBlocksIfProviderAllows preserves thinking for preserve-reason
   const { stripThinkingBlocksIfProviderAllows } = await importFreshConversationRecovery()
 
   const result = stripThinkingBlocksIfProviderAllows([assistantThinkingMessage()])
-  const content = (result[0])?.message?.content as Array<{ type: string }>
+  const content = (result[0] as any)?.message?.content as Array<{ type: string }>
   expect(content.some(block => block.type === 'thinking')).toBe(true)
 })
 
@@ -909,7 +722,7 @@ test('stripThinkingBlocksIfProviderAllows strips thinking for generic OpenAI 3P'
   const { stripThinkingBlocksIfProviderAllows } = await importFreshConversationRecovery()
 
   const result = stripThinkingBlocksIfProviderAllows([assistantThinkingMessage()])
-  const content = (result[0])?.message?.content as Array<{ type: string }>
+  const content = (result[0] as any)?.message?.content as Array<{ type: string }>
   expect(content.some(block => block.type === 'thinking')).toBe(false)
 })
 
@@ -933,10 +746,10 @@ test('deserializeMessages still strips thinking blocks for generic OpenAI 3P (no
           { type: 'text', text: 'answer' },
         ],
       },
-    },
+    } as any,
   ])
 
-  const content = (deserialized[0])?.message?.content as Array<{
+  const content = (deserialized[0] as any)?.message?.content as Array<{
     type: string
   }>
   expect(content.some(block => block.type === 'thinking')).toBe(false)

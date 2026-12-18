@@ -423,7 +423,7 @@ export const SettingsSchema = lazySchema(() =>
         .describe(
           'Enable the built-in verification agent that double-checks completed implementation work. Set to false to disable it. Takes effect on the next session.',
         ),
-      // Gated so the SDK generator (which runs without CLAUDE_CODE_ENABLE_XAA)
+      // Gated so the SDK generator (which runs without OPENCLAUDE_ENABLE_XAA)
       // doesn't surface this in GlobalClaudeSettings. Read via getXaaIdpSettings().
       // z.looseObject() on the outer object keeps an existing settings.json key
       // alive across env-var-off sessions — it's just not schema-validated then.

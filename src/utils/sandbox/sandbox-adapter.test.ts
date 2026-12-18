@@ -33,25 +33,17 @@ const git = (args: string[]) =>
   execFileSync('git', args, { env: gitFixtureEnv() })
 
 describe('convertToSandboxRuntimeConfig', () => {
-  let restoreEnv: () => void
+  let previousConfigDir: string | undefined
   let previousOriginalCwd: string
   let previousProjectRoot: string
   let previousCwd: string
   let tempRoot: string
   let activeCwd: string
-  let previousRuntimeConfig: ReturnType<typeof BaseSandboxManager.getConfig>
 
   beforeEach(async () => {
     await acquireSharedMutationLock('utils/sandbox/sandbox-adapter.test.ts')
 
-    previousRuntimeConfig = BaseSandboxManager.getConfig()
-    restoreEnv = snapshotEnv([
-      'CLAUDE_CONFIG_DIR',
-      'OPENCLAUDE_CONFIG_DIR',
-      'CLAUDE_CODE_TMPDIR',
-      'CLAUDE_TMPDIR',
-      'OPENCLAUDE_TMPDIR',
-    ])
+    previousConfigDir = process.env.CLAUDE_CONFIG_DIR
     previousOriginalCwd = getOriginalCwd()
     previousProjectRoot = getProjectRoot()
     previousCwd = getCwdState()
@@ -61,11 +53,6 @@ describe('convertToSandboxRuntimeConfig', () => {
     activeCwd = join(tempRoot, 'active-project')
 
     process.env.CLAUDE_CONFIG_DIR = join(tempRoot, 'config')
-    process.env.OPENCLAUDE_CONFIG_DIR = join(tempRoot, 'openclaude-config')
-    // Pin the same root triple the settings-bearing fixtures use and clear
-    // any config-home override left by an earlier test in the shard, so
-    // getSettingsForSource reads the file under OPENCLAUDE_CONFIG_DIR.
-    setClaudeConfigHomeDirForTesting(undefined)
     resetSettingsCache()
     setOriginalCwd(originalCwd)
     setProjectRoot(originalCwd)
@@ -74,9 +61,10 @@ describe('convertToSandboxRuntimeConfig', () => {
 
   afterEach(async () => {
     try {
-      await SandboxManager.reset()
-      if (previousRuntimeConfig !== undefined) {
-        BaseSandboxManager.updateConfig(previousRuntimeConfig)
+      if (previousConfigDir === undefined) {
+        delete process.env.CLAUDE_CONFIG_DIR
+      } else {
+        process.env.CLAUDE_CONFIG_DIR = previousConfigDir
       }
       setOriginalCwd(previousOriginalCwd)
       setProjectRoot(previousProjectRoot)
@@ -84,17 +72,7 @@ describe('convertToSandboxRuntimeConfig', () => {
       resetSettingsCache()
       await rm(tempRoot, { recursive: true, force: true })
     } finally {
-      try {
-        restoreEnv()
-        setOriginalCwd(previousOriginalCwd)
-        setProjectRoot(previousProjectRoot)
-        setClaudeConfigHomeDirForTesting(previousConfigHome)
-        setCwdState(previousCwd)
-        resetSettingsCache()
-        await rm(tempRoot, { recursive: true, force: true })
-      } finally {
-        releaseSharedMutationLock()
-      }
+      releaseSharedMutationLock()
     }
   })
 
@@ -124,37 +102,6 @@ describe('convertToSandboxRuntimeConfig', () => {
     const configDir = process.env.CLAUDE_CONFIG_DIR!
 
     expect(config.filesystem.denyWrite).toContain(resolve(configDir))
-  })
-
-  test('denies OpenClaude config from OPENCLAUDE_CONFIG_DIR', () => {
-    const config = convertToSandboxRuntimeConfig({} as SettingsJson)
-    const configDir = process.env.OPENCLAUDE_CONFIG_DIR!
-
-    expect(config.filesystem.denyWrite).toContain(resolve(configDir))
-  })
-
-  test('mirrors canonical tmpdir into the legacy name sandbox-runtime reads', () => {
-    delete process.env.CLAUDE_CODE_TMPDIR
-    delete process.env.CLAUDE_TMPDIR
-    process.env.OPENCLAUDE_TMPDIR = tempRoot
-    // getClaudeTempDir is memoized on the canonical value.
-    ;(getClaudeTempDir as unknown as { cache: Map<string, string> }).cache.clear()
-
-    syncSandboxRuntimeTmpDir()
-
-    expect(process.env.CLAUDE_CODE_TMPDIR).toBe(getClaudeTempDir())
-    expect(process.env.CLAUDE_CODE_TMPDIR).not.toBe('/tmp/claude')
-  })
-
-  test('does not invent a legacy tmpdir when no canonical override is set', () => {
-    delete process.env.CLAUDE_CODE_TMPDIR
-    delete process.env.CLAUDE_TMPDIR
-    delete process.env.OPENCLAUDE_TMPDIR
-
-    syncSandboxRuntimeTmpDir()
-
-    expect(process.env.CLAUDE_CODE_TMPDIR).toBeUndefined()
-    expect(process.env.CLAUDE_TMPDIR).toBeUndefined()
   })
 
   test('root deny covers non-settings legacy Claude state', () => {

@@ -1,4 +1,3 @@
-import { feature } from 'bun:bundle'
 // biome-ignore-all assist/source/organizeImports: internal-only import markers must not be reordered
 import type {
   ToolResultBlockParam,
@@ -10,7 +9,6 @@ import { isMainThreadGoalSource } from './services/goal/controller.js'
 import {
   calculateTokenWarningState,
   getAutoCompactThreshold,
-  hasUnknownContextWindow,
   isAutoCompactEnabled,
   MAX_CONSECUTIVE_AUTOCOMPACT_FAILURES,
   type AutoCompactTrackingState,
@@ -88,9 +86,9 @@ import {
 } from './utils/attachments.js'
 import {
   getMaxActiveMessagesHardCap,
-  getMessageCountCompactionTrigger,
   isAboveMaxActiveMessagesLimit,
-  resolveMessageCountCompactionLimit,
+  parseMaxActiveMessagesLimit,
+  resolveMaxActiveMessagesLimit,
 } from './utils/maxActiveMessages.js'
 /* eslint-disable @typescript-eslint/no-require-imports */
 const skillPrefetch = feature('EXPERIMENTAL_SKILL_SEARCH')
@@ -110,7 +108,6 @@ import {
 } from './utils/messageQueueManager.js'
 import { notifyCommandLifecycle } from './utils/commandLifecycle.js'
 import { headlessProfilerCheckpoint } from './utils/headlessProfiler.js'
-import { getAmbientQueryProviderKey, getOwnedQueryModelSelection, getQueryModelSelection, refreshAmbientQueryModelSelection } from './utils/forkedAgent.js'
 import {
   getDefaultMainLoopModelSetting,
   getProviderRequestModel,
@@ -138,12 +135,6 @@ import { resolveNextFallbackProviderFromState } from './utils/providerFallback.j
 import { setActiveProviderProfile, getActiveProviderProfile } from './utils/providerProfiles.js'
 import { getPrimaryModel } from './utils/providerModels.js'
 import { recordContentReplacement } from './utils/sessionStorage.js'
-import { createChildAbortController } from './utils/abortController.js'
-import { takeManualDream } from './commands/dream/dream.js'
-import {
-  recordConsolidation,
-  tryAcquireDreamGuard,
-} from './services/autoDream/consolidationLock.js'
 import { handleStopHooks } from './query/stopHooks.js'
 import {
   createToolFailureLoopGuardState,
@@ -151,9 +142,15 @@ import {
 } from './query/toolFailureLoopGuard.js'
 import { AGENT_STEP_LIMIT_TOOL_RESULT_PREFIX } from './query/agentStepLimit.js'
 import { buildQueryConfig } from './query/config.js'
-import { getGlobalConfig } from './utils/config.js'
+import {
+  MAX_MESSAGES_COMPACTION_THRESHOLDS,
+  getGlobalConfig,
+  isValidMaxMessagesCompactionThreshold,
+  normalizeMaxMessagesCompactionThreshold,
+} from './utils/config.js'
 import { productionDeps, type QueryDeps } from './query/deps.js'
 import type { Terminal, Continue } from './query/transitions.js'
+import { feature } from 'bun:bundle'
 import {
   getCurrentTurnTokenBudget,
   getTurnOutputTokens,
@@ -674,29 +671,7 @@ export async function* query(
   Terminal
 > {
   const consumedCommandUuids: string[] = []
-  // Query clones its context; retained parent references must see the request
-  // selection too (for post-turn cache-sharing forks).
-  // Hooks can shallow-copy a context without using createSubagentContext.
-  // Preserve sharing within this agent, never across an agent boundary.
-  if (
-    !params.toolUseContext.queryModelSelection ||
-    params.toolUseContext.queryModelSelection.agentId !== params.toolUseContext.agentId
-  ) {
-    params.toolUseContext.queryModelSelection = { agentId: params.toolUseContext.agentId }
-  }
-  // SDK sessions can query concurrently without an agentId. A fresh private
-  // key also separates nested/subsequent queries that inherit a tool context.
-  const doomLoopKey = {}
-  const { resetDoomLoop } = await import('./utils/doomLoop.js')
-  let terminal: Terminal
-  try {
-    terminal = yield* queryLoop({
-      ...params,
-      toolUseContext: { ...params.toolUseContext, doomLoopKey },
-    }, consumedCommandUuids)
-  } finally {
-    resetDoomLoop(doomLoopKey)
-  }
+  const terminal = yield* queryLoop(params, consumedCommandUuids)
   // Only reached if queryLoop returned normally. Skipped on throw (error
   // propagates through yield*) and on .return() (Return completion closes
   // both generators). This gives the same asymmetric started-without-completed
@@ -718,7 +693,11 @@ async function* queryLoop(
   | ToolUseSummaryMessage,
   Terminal
 > {
-  const { getDoomLoopState } = await import('./utils/doomLoop.js')
+  // Reset this agent's doom loop detection at the start of each query turn.
+  // Keyed by agentId so a subagent starting mid-turn doesn't wipe the main
+  // thread's counter (or a sibling agent's).
+  const { resetDoomLoop } = await import('./utils/doomLoop.js')
+  resetDoomLoop(params.toolUseContext.agentId)
 
   // Start a new turn for multi-turn context tracking
   if (
@@ -881,35 +860,12 @@ async function* queryLoop(
     })
   }
 
-  // SkillTool can expand /dream mid-query, including in subagents. Reserve
-  // the directory before processing its prompt and through continuations.
-  let dreamAt: number | undefined
-  await using dreamLocks = new AsyncDisposableStack()
-
   // eslint-disable-next-line no-constant-condition
   while (true) {
-    if (dreamAt === undefined) {
-      dreamAt = takeManualDream(state.messages)
-      if (dreamAt !== undefined) {
-        // Cancel this run on lock loss without aborting the SDK session.
-        const abortController = createChildAbortController(state.toolUseContext.abortController)
-        if (!dreamLocks.use(await tryAcquireDreamGuard(abortController))) {
-          yield createAssistantMessage({
-            content: 'Could not lock the memory directory for /dream. Try again after any active consolidation finishes.',
-          })
-          return { reason: 'completed' }
-        }
-        state.toolUseContext = { ...state.toolUseContext, abortController }
-      }
-    }
-
     // Destructure state at the top of each iteration. toolUseContext alone
     // is reassigned within an iteration (queryTracking, messages updates);
     // the rest are read-only between continue sites.
     let { toolUseContext } = state
-    // Existing forks can outlive a provider switch. Refresh before compaction,
-    // capability checks, or request selection consume their concrete model.
-    toolUseContext = refreshAmbientQueryModelSelection(toolUseContext)
     const {
       messages,
       autoCompactTracking,
@@ -992,28 +948,12 @@ async function* queryLoop(
     }
 
     let tracking = autoCompactTracking
-
-    // A completed query turn is the counting unit for the post-compaction
-    // interval. Text-only completions and tool-using completions must both
-    // advance it, otherwise the interval can never expire without tool calls.
-    function recordPostAutocompactTurn(): void {
-      if (!tracking?.compacted) return
-      tracking = {
-        ...tracking,
-        turnCounter: tracking.turnCounter + 1,
-      }
-      updateAutoCompactTracking(tracking)
-      logEvent('tengu_post_autocompact_turn', {
-        turnId:
-          tracking.turnId as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-        turnCounter: tracking.turnCounter,
-        queryChainId: queryChainIdForAnalytics,
-        queryDepth: queryTracking.depth,
-      })
-    }
-
     const configuredMaxMessagesCompactionThreshold =
       getGlobalConfig().maxMessagesCompactionThreshold
+    const maxMessagesCompactionThreshold =
+      normalizeMaxMessagesCompactionThreshold(
+        configuredMaxMessagesCompactionThreshold,
+      )
 
     // Enforce per-message budget on aggregate tool result size. Runs BEFORE
     // microcompact — cached MC operates purely by tool_use_id (never inspects
@@ -1126,37 +1066,43 @@ async function* queryLoop(
     // compaction and forcing would deadlock via recursive autocompaction.
     const canForceCompact =
       querySource !== 'compact' && querySource !== 'session_memory'
-    const messageCountCompactionLimit = resolveMessageCountCompactionLimit(
-      configuredMaxMessagesCompactionThreshold,
-      process.env.OPENCLAUDE_MAX_ACTIVE_MESSAGES,
-    )
-    const { hasActiveMessageLimitOverride } = messageCountCompactionLimit
+    // An unset UI setting keeps the legacy environment override. Without that
+    // override, enforce the new effective 200-message default.
+    const hasValidLegacyActiveMessageLimit =
+      parseMaxActiveMessagesLimit(process.env.OPENCLAUDE_MAX_ACTIVE_MESSAGES) > 0
+    const maxMessagesLimitSetting =
+      configuredMaxMessagesCompactionThreshold === undefined &&
+      hasValidLegacyActiveMessageLimit
+        ? undefined
+        : maxMessagesCompactionThreshold
+    const hasExplicitMessageCountThreshold =
+      configuredMaxMessagesCompactionThreshold !== undefined &&
+      isValidMaxMessagesCompactionThreshold(configuredMaxMessagesCompactionThreshold) &&
+      configuredMaxMessagesCompactionThreshold !== 'off'
+    const hasActiveMessageLimitOverride =
+      hasExplicitMessageCountThreshold ||
+      ((configuredMaxMessagesCompactionThreshold === undefined ||
+        configuredMaxMessagesCompactionThreshold === 'off') &&
+        hasValidLegacyActiveMessageLimit)
     const activeMessageLimit = canForceCompact
-      ? messageCountCompactionLimit.activeMessageLimit
+      ? resolveMaxActiveMessagesLimit(
+          maxMessagesLimitSetting,
+          process.env.OPENCLAUDE_MAX_ACTIVE_MESSAGES,
+        )
       : 0
     if (canForceCompact) {
-      const nonVirtualMessageCount = messagesForQuery.filter(
-        message => message.isVirtual !== true,
-      ).length
-      const messageCountTrigger = getMessageCountCompactionTrigger(
-        messageCountCompactionLimit,
-        isAutoCompactEnabled(),
-      )
       if (
-        isAboveMaxActiveMessagesLimit(nonVirtualMessageCount, messageCountTrigger)
+        isAboveMaxActiveMessagesLimit(messagesForQuery.length, activeMessageLimit) &&
+        (isAutoCompactEnabled() ||
+          hasActiveMessageLimitOverride ||
+          isAboveMaxActiveMessagesLimit(
+            messagesForQuery.length,
+            getMaxActiveMessagesHardCap(),
+          ))
       ) {
-        // The built-in hard cap is a safety net for token-light histories.
-        // Keep it outside the configurable threshold's token-pressure gate.
-        const hardCap = getMaxActiveMessagesHardCap()
         tracking = {
           ...(tracking ?? { compacted: false, turnId: '', turnCounter: 0 }),
-          // A provider-confirmed overflow retry keeps its exemption from the
-          // post-compaction interval and unknown-capacity gates.
-          forceReason:
-            tracking?.forceReason === 'context-overflow'
-              ? 'context-overflow'
-              : 'message-count',
-          hardCapForced: hardCap > 0 && nonVirtualMessageCount > hardCap,
+          forceReason: 'message-count',
         }
       }
       if (consumeCompactionRequest()) {
@@ -1167,10 +1113,6 @@ async function* queryLoop(
       }
     }
 
-    // Provider limits and the routed model can change before we report the stop.
-    const unknownWindowAtHardCap =
-      tracking?.hardCapForced === true &&
-      hasUnknownContextWindow(toolUseContext.options.mainLoopModel)
     queryCheckpoint('query_autocompact_start')
     const {
       compactionResult,
@@ -1179,7 +1121,6 @@ async function* queryLoop(
       lastFailureAtMs,
       circuitBreakerActive,
       circuitBreakerTripped,
-      messageCountCompactionDeferred,
     } = await deps.autocompact(
       messagesForQuery,
       toolUseContext,
@@ -1318,12 +1259,6 @@ async function* queryLoop(
       }
     }
 
-    // Compaction can await while the active provider changes. Refresh before
-    // request selection and the tool executor capture this context.
-    toolUseContext = refreshAmbientQueryModelSelection(toolUseContext)
-    const followsProvider = !toolUseContext.agentId ||
-      getQueryModelSelection(toolUseContext)?.followsProvider === true
-
     //TODO: no need to set toolUseContext.messages during set-up since it is updated here
     toolUseContext = {
       ...toolUseContext,
@@ -1356,26 +1291,19 @@ async function* queryLoop(
       appState.mainLoopModelForSession ??
       appState.mainLoopModel ??
       getDefaultMainLoopModelSetting()
-    const selectedModel = toolUseContext.agentId
-      ? getQueryModelSelection(toolUseContext)?.requestModel ?? toolUseContext.options.mainLoopModel
-      : appStateMainLoopModel
-    // Children already have an assigned model. Root plan aliases must not
-    // promote that assignment again, even when smart routing is disabled.
-    let currentModel = toolUseContext.agentId
-      ? parseUserSpecifiedModel(toolUseContext.options.mainLoopModel)
-      : getRuntimeMainLoopModel({
-          permissionMode,
-          mainLoopModel: parseUserSpecifiedModel(selectedModel),
-          exceeds200kTokens:
-            permissionMode === 'plan' &&
-            doesMostRecentAssistantMessageExceed200k(messagesForQuery),
-        })
+    let currentModel = getRuntimeMainLoopModel({
+      permissionMode,
+      mainLoopModel: parseUserSpecifiedModel(appStateMainLoopModel),
+      exceeds200kTokens:
+        permissionMode === 'plan' &&
+        doesMostRecentAssistantMessageExceed200k(messagesForQuery),
+    })
 
     // Smart routing (opt-in): classify once per user turn (transition===undefined)
     // and pin the decision; reuse the pin on every continuation pass. Applied
     // BEFORE the blocking-limit math below so the token-budget guard and the
     // model call agree on the model. Disabled/misconfigured → pin is `routed:false`
-    // and currentModel keeps the root's resolution or child's assigned model.
+    // and currentModel keeps today's resolution (byte-for-byte unchanged).
     if (state.transition === undefined) {
       pinnedTurnRoute = decideTurnModel({
         settings: appState.settings as unknown as Parameters<typeof decideTurnModel>[0]['settings'],
@@ -1387,7 +1315,6 @@ async function* queryLoop(
           turnNumber: deriveUserTurnNumber(messagesForQuery),
         },
         sessionId: getSessionId(),
-        agentId: toolUseContext.agentId,
       })
       if (pinnedTurnRoute.routed === false && pinnedTurnRoute.justDisabledForSession) {
         yield createSystemMessage(
@@ -1491,22 +1418,7 @@ async function* queryLoop(
         tokenCountWithEstimation(messagesForQuery) - snipTokensFreed,
         toolUseContext.options.mainLoopModel,
       )
-      // With an unknown capacity the local limit is derived from a guessed
-      // window. Do not stop the request on it — let the provider decide whether
-      // the real window can hold it (#2303). An explicit user override is
-      // authoritative even when the capacity is unknown.
-      const blockingLimitOverride =
-        process.env.OPENCLAUDE_BLOCKING_LIMIT_OVERRIDE
-      const parsedBlockingLimitOverride = blockingLimitOverride
-        ? parseInt(blockingLimitOverride, 10)
-        : NaN
-      const hasExplicitBlockingLimitOverride =
-        !isNaN(parsedBlockingLimitOverride) && parsedBlockingLimitOverride > 0
-      if (
-        isAtBlockingLimit &&
-        (hasExplicitBlockingLimitOverride ||
-          !hasUnknownContextWindow(toolUseContext.options.mainLoopModel))
-      ) {
+      if (isAtBlockingLimit) {
         yield createAssistantAPIErrorMessage({
           content: PROMPT_TOO_LONG_ERROR_MESSAGE,
           error: 'invalid_request',
@@ -1533,20 +1445,13 @@ async function* queryLoop(
     // cooling down or otherwise exhausted and context or message count is still
     // over the safety threshold, block immediately with a clear message instead
     // of burning an oversized API call.
-    // Virtual rows are excluded from API/compaction/token accounting, so they
-    // must not count toward active-message limits either. Matches the forcing
-    // check near the top of this loop iteration.
-    const nonVirtualMessageCount = messagesForQuery.filter(
-      message => message.isVirtual !== true,
-    ).length
     const isAboveActiveMessageHardCap = isAboveMaxActiveMessagesLimit(
-      nonVirtualMessageCount,
+      messagesForQuery.length,
       getMaxActiveMessagesHardCap(),
     )
     const shouldEnforceActiveMessageLimit =
-      (((!collapseOwnsIt && isAutoCompactEnabled()) ||
-        hasActiveMessageLimitOverride) &&
-        !messageCountCompactionDeferred) ||
+      (!collapseOwnsIt && isAutoCompactEnabled()) ||
+      hasActiveMessageLimitOverride ||
       isAboveActiveMessageHardCap
     if (
       tracking?.consecutiveFailures !== undefined &&
@@ -1558,20 +1463,18 @@ async function* queryLoop(
     ) {
       const model = toolUseContext.options.mainLoopModel
       const tokenUsage = tokenCountWithEstimation(messagesForQuery) - snipTokensFreed
-      const unknownCapacity = hasUnknownContextWindow(model)
-      const isAboveAutoCompactThreshold = unknownCapacity
-        ? false
-        : calculateTokenWarningState(tokenUsage, model)
-            .isAboveAutoCompactThreshold
+      const { isAboveAutoCompactThreshold } = calculateTokenWarningState(
+        tokenUsage,
+        model,
+      )
       const isAboveActiveMessageSafetyLimit =
         isAboveMaxActiveMessagesLimit(
-          nonVirtualMessageCount,
+          messagesForQuery.length,
           activeMessageLimit,
         ) && shouldEnforceActiveMessageLimit
       const isAboveBreakerThreshold =
         isAboveAutoCompactThreshold ||
-        (!unknownCapacity &&
-          (circuitBreakerActive === true || circuitBreakerTripped === true) &&
+        ((circuitBreakerActive === true || circuitBreakerTripped === true) &&
           tokenUsage >= getAutoCompactThreshold(model)) ||
         isAboveActiveMessageSafetyLimit
       if (isAboveBreakerThreshold) {
@@ -1598,16 +1501,13 @@ async function* queryLoop(
     if (
       shouldEnforceActiveMessageLimit &&
       isAboveMaxActiveMessagesLimit(
-        nonVirtualMessageCount,
+        messagesForQuery.length,
         activeMessageLimit,
       )
     ) {
-      const content =
-        !compactionResult && unknownWindowAtHardCap
-          ? 'The conversation is over the active-message safety limit. Automatic compaction is unavailable because the context window for this model is unknown. OpenClaude stopped before sending the next provider request. Set the actual context window in modelLimits or OPENCLAUDE_OPENAI_CONTEXT_WINDOWS and retry, or run /compact manually.'
-          : 'The conversation is over the active-message safety limit, but automatic compaction could not reduce it before the next provider request. OpenClaude stopped before sending another oversized request. Run /compact, undo recent large tool output, or start a new session with /new.'
       yield createAssistantAPIErrorMessage({
-        content,
+        content:
+          'The conversation is over the active-message safety limit, but automatic compaction could not reduce it before the next provider request. OpenClaude stopped before sending another oversized request. Run /compact, undo recent large tool output, or start a new session with /new.',
         error: 'invalid_request',
       })
       return { reason: 'blocking_limit' }
@@ -1658,23 +1558,6 @@ async function* queryLoop(
             // callModel performs async provider preparation.
             params.onModelRequestStart?.()
             modelRequestLifecycleStarted = true
-            const requestModel = pinnedTurnRoute?.routed
-              ? currentModel
-              : getProviderRequestModel(selectedModel, currentModel)
-            const queryModelSelection = toolUseContext.queryModelSelection ??= {
-              agentId: toolUseContext.agentId,
-            }
-            const requestSelection = {
-              options: toolUseContext.options,
-              model: toolUseContext.options.mainLoopModel,
-              selectedModel,
-              runtimeModel: currentModel,
-              requestModel,
-              providerKey: getAmbientQueryProviderKey(),
-              // Automatic model retries may mutate options; that is not an
-              // explicit user choice and must not change the selection origin.
-              followsProvider,
-            }
             for await (const message of deps.callModel({
             messages: prependUserContext(
               injectRequestOnlyMessages(
@@ -1693,7 +1576,9 @@ async function* queryLoop(
                 return appState.toolPermissionContext
               },
               model: currentModel,
-              requestModel,
+              requestModel: pinnedTurnRoute?.routed
+                ? currentModel
+                : getProviderRequestModel(appStateMainLoopModel, currentModel),
               ...(config.gates.fastModeEnabled && {
                 fastMode: appState.fastMode,
               }),
@@ -1708,7 +1593,6 @@ async function* queryLoop(
               agents: toolUseContext.options.agentDefinitions.activeAgents,
               allowedAgentTypes:
                 toolUseContext.options.agentDefinitions.allowedAgentTypes,
-              replPrimitiveToolNames: toolUseContext.options.replPrimitiveToolNames,
               hasAppendSystemPrompt:
                 !!toolUseContext.options.appendSystemPrompt,
               maxOutputTokensOverride: effectiveMaxOutputTokensOverride,
@@ -1720,10 +1604,6 @@ async function* queryLoop(
               queryTracking,
               queryLifecycle: toolUseContext.queryLifecycle,
               onProviderRequestStart: () => {
-                if (getDoomLoopState(toolUseContext.doomLoopKey ?? toolUseContext.agentId).terminalMessage) {
-                  providerDispatchRejected = true
-                  return false
-                }
                 if (toolUseContext.abortController.signal.aborted) {
                   providerDispatchRejected = true
                   return false
@@ -1750,7 +1630,6 @@ async function* queryLoop(
                   reservedTurnCount = turnCount
                 }
                 providerDispatchAccepted = true
-                queryModelSelection.current = requestSelection
                 params.onProviderDispatchAccepted?.()
                 return true
               },
@@ -1966,7 +1845,6 @@ async function* queryLoop(
             }
             }
             if (providerDispatchRejected) {
-              if (getDoomLoopState(toolUseContext.doomLoopKey ?? toolUseContext.agentId).terminalMessage) break
               if (toolUseContext.abortController.signal.aborted) {
                 return yield* emitAbortedStreaming(
                   toolUseContext.abortController.signal,
@@ -2008,9 +1886,6 @@ async function* queryLoop(
             }
           }
         } catch (innerError) {
-          // Streaming tools can trip the breaker before the model stream ends.
-          // Preserve their results and terminate instead of dispatching a fallback.
-          if (getDoomLoopState(toolUseContext.doomLoopKey ?? toolUseContext.agentId).terminalMessage) break
           if (innerError instanceof FallbackTriggeredError && fallbackModel) {
             // Fallback was triggered - switch model and retry
             currentModel = fallbackModel
@@ -2169,18 +2044,6 @@ async function* queryLoop(
       // To help track down bugs, log loudly for ants
       logAntError('Query error', error)
       return { reason: 'model_error', error }
-    }
-
-    const streamingDoomTerminal = getDoomLoopState(toolUseContext.doomLoopKey ?? toolUseContext.agentId).terminalMessage
-    if (streamingDoomTerminal) {
-      if (streamingToolExecutor) {
-        for await (const update of streamingToolExecutor.getRemainingResults()) {
-          if (update.message) yield update.message
-        }
-      }
-      await cleanupComputerUseAtTerminal(toolUseContext)
-      yield createAssistantAPIErrorMessage({ content: streamingDoomTerminal })
-      return { reason: 'tool_failure_loop' }
     }
 
     // Execute post-sampling hooks after model response is complete
@@ -2583,9 +2446,6 @@ async function* queryLoop(
       if (isWithheldRateLimit) {
         const fallback = resolveNextFallbackProviderFromState()
         if (fallback !== null) {
-          // Recovery needs the origin even if the active provider changed
-          // while the failed request was in flight; it replaces the pair below.
-          const selection = getOwnedQueryModelSelection(toolUseContext)
           const activated = setActiveProviderProfile(fallback.nextProfileId)
           if (activated) {
             const fromLabel = fallback.fromProfileId ?? 'previous provider'
@@ -2607,23 +2467,7 @@ async function* queryLoop(
                 mainLoopModel: activatedModel,
                 mainLoopModelForSession: null,
               }))
-              const runtimeModel = parseUserSpecifiedModel(activatedModel)
-              const options = { ...toolUseContext.options, mainLoopModel: runtimeModel }
-              // Recovery replaces the pair, not its origin. Clone so retained
-              // contexts still own their earlier snapshot, even if setAppState
-              // is a no-op in this child.
-              toolUseContext = {
-                ...toolUseContext, options,
-                queryModelSelection: {
-                  agentId: toolUseContext.agentId,
-                  ...(selection && { current: {
-                    ...selection, options, model: runtimeModel,
-                    selectedModel: activatedModel, runtimeModel,
-                    requestModel: getProviderRequestModel(activatedModel, runtimeModel),
-                    providerKey: getAmbientQueryProviderKey(),
-                  } }),
-                },
-              }
+              toolUseContext.options.mainLoopModel = activatedModel
             }
             // System informational, NOT an assistant API error. The original
             // 429 is still withheld upstream, so SDK hosts that terminate on
@@ -3249,13 +3093,6 @@ async function* queryLoop(
       )
     }
 
-    const doomLoopTerminal = getDoomLoopState(toolUseContext.doomLoopKey ?? toolUseContext.agentId).terminalMessage
-    if (doomLoopTerminal) {
-      await cleanupComputerUseAtTerminal(toolUseContext)
-      yield createAssistantAPIErrorMessage({ content: doomLoopTerminal })
-      return { reason: 'tool_failure_loop' }
-    }
-
     // If a hook indicated to prevent continuation, stop here
     if (shouldPreventContinuation) {
       return { reason: 'hook_stopped' }
@@ -3382,7 +3219,21 @@ async function* queryLoop(
         .catch(() => null)
     }
 
-    recordPostAutocompactTurn()
+    if (tracking?.compacted) {
+      tracking = {
+        ...tracking,
+        turnCounter: tracking.turnCounter + 1,
+      }
+      updateAutoCompactTracking(tracking)
+      logEvent('tengu_post_autocompact_turn', {
+        turnId:
+          tracking.turnId as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
+        turnCounter: tracking.turnCounter,
+
+        queryChainId: queryChainIdForAnalytics,
+        queryDepth: queryTracking.depth,
+      })
+    }
 
     // Be careful to do this after tool calls are done, because the API
     // will error if we interleave tool_result messages with regular user messages.
@@ -3510,31 +3361,16 @@ async function* queryLoop(
 
     // Refresh tools between turns so newly-connected MCP servers become available
     if (updatedToolUseContext.options.refreshTools) {
-      const { tools, mcpClients = updatedToolUseContext.options.mcpClients, replPrimitiveToolNames } =
-        updatedToolUseContext.options.refreshTools()
-      if (
-        tools !== updatedToolUseContext.options.tools ||
-        mcpClients !== updatedToolUseContext.options.mcpClients ||
-        replPrimitiveToolNames !== updatedToolUseContext.options.replPrimitiveToolNames
-      ) {
-        // A provider can also switch during the tool. Preserve that transition
-        // before cloning options, while the old ownership proof is still valid.
-        updatedToolUseContext = refreshAmbientQueryModelSelection(updatedToolUseContext)
-        const selection = getQueryModelSelection(updatedToolUseContext)
+      const refreshed = updatedToolUseContext.options.refreshTools({
+        forceDirectToolInventory: true,
+      })
+      if (refreshed && refreshed.tools !== updatedToolUseContext.options.tools) {
         updatedToolUseContext = {
           ...updatedToolUseContext,
           options: {
             ...updatedToolUseContext.options,
-            tools,
-            mcpClients,
-            replPrimitiveToolNames,
+            tools: refreshed.tools,
           },
-        }
-        // Keep earlier sampled/retained contexts valid too. Moving a shared
-        // holder's options pointer would invalidate their accepted selections.
-        updatedToolUseContext.queryModelSelection = {
-          agentId: updatedToolUseContext.agentId,
-          ...(selection && { current: { ...selection, options: updatedToolUseContext.options } }),
         }
       }
     }

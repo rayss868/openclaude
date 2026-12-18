@@ -1158,7 +1158,7 @@ export function resolveAppliedEffort(
     )
     const processEnv = context?.processEnv ?? process.env
     const forceEnabled = isEnvTruthy(
-      processEnv.CLAUDE_CODE_ALWAYS_ENABLE_EFFORT,
+      processEnv.OPENCLAUDE_ALWAYS_ENABLE_EFFORT,
     )
     if (
       compat &&

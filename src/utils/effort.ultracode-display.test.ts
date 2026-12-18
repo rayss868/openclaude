@@ -97,8 +97,8 @@ describe('ultracode display surfaces', () => {
     )
   })
 
-  test('CLAUDE_CODE_EFFORT_LEVEL=ultracode surfaces ultracode globally (no clamp)', () => {
-    process.env.CLAUDE_CODE_EFFORT_LEVEL = 'ultracode'
+  test('OPENCLAUDE_EFFORT_LEVEL=ultracode surfaces ultracode globally (no clamp)', () => {
+    process.env.OPENCLAUDE_EFFORT_LEVEL = 'ultracode'
     expect(
       getDisplayedEffortLevel(
         'claude-sonnet-4-6',
@@ -111,8 +111,8 @@ describe('ultracode display surfaces', () => {
     )
   })
 
-  test('CLAUDE_CODE_EFFORT_LEVEL=ultracode surfaces ultracode on OpenAI routes too', () => {
-    process.env.CLAUDE_CODE_EFFORT_LEVEL = 'ultracode'
+  test('OPENCLAUDE_EFFORT_LEVEL=ultracode surfaces ultracode on OpenAI routes too', () => {
+    process.env.OPENCLAUDE_EFFORT_LEVEL = 'ultracode'
     expect(getDisplayedEffortLevel('gpt-5.4', 'high', OPENAI_CONTEXT)).toBe(
       'ultracode',
     )

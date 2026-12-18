@@ -366,7 +366,7 @@ async function addToPromptHistory(
 
   const storedPastedContents: Record<number, StoredPastedContent> = {}
   const pasteCacheDisabled = isEnvTruthy(
-    process.env.CLAUDE_CODE_DISABLE_PASTE_CACHE,
+    process.env.OPENCLAUDE_DISABLE_PASTE_CACHE,
   )
   if (entry.pastedContents && !isIncognitoEnabled()) {
     for (const [id, content] of Object.entries(entry.pastedContents)) {

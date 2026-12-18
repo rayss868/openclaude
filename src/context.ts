@@ -180,7 +180,7 @@ export const getRepoMapContext = memoize(
     if (!feature('REPO_MAP') && !runtimeEnabled) return null
     if (isBareMode()) return null
     if (isIncognitoEnabled()) return null
-    if (isEnvTruthy(process.env.CLAUDE_CODE_REMOTE)) return null
+    if (isEnvTruthy(process.env.OPENCLAUDE_REMOTE)) return null
 
     try {
       const startTime = Date.now()
@@ -303,18 +303,18 @@ async function loadUserContext(): Promise<{
   const startTime = Date.now()
   logForDiagnosticsNoPII('info', 'user_context_started')
 
-  // CLAUDE_CODE_DISABLE_CLAUDE_MDS: hard off, always.
+  // OPENCLAUDE_DISABLE_CLAUDE_MDS: hard off, always.
   // --bare: skip auto-discovery (cwd walk), BUT honor explicit --add-dir.
   // --bare means "skip what I didn't ask for", not "ignore what I asked for".
   const shouldDisableClaudeMd =
-    isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_CLAUDE_MDS) ||
+    isEnvTruthy(process.env.OPENCLAUDE_DISABLE_CLAUDE_MDS) ||
     isIncognitoEnabled() ||
     (isBareMode() && getAdditionalDirectoriesForClaudeMd().length === 0)
   // Await the async I/O (readFile/readdir directory walk) so the event
   // loop yields naturally at the first fs.readFile.
   const claudeMd = shouldDisableClaudeMd
     ? null
-    : getClaudeMds(filterInjectedMemoryFiles(await getMemoryFiles()))
+    : await getClaudeMds(filterInjectedMemoryFiles(await getMemoryFiles()))
   // Cache for the auto-mode classifier (yoloClassifier.ts reads this
   // instead of importing claudemd.ts directly, which would create a
   // cycle through permissions/filesystem → permissions → yoloClassifier).

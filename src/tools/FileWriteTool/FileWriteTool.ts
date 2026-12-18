@@ -317,7 +317,7 @@ async function runFinalizedWriteEffects({
 
   let gitDiff: ToolUseDiff | undefined
   if (
-    isEnvTruthy(process.env.CLAUDE_CODE_REMOTE) &&
+    isEnvTruthy(process.env.OPENCLAUDE_REMOTE) &&
     getFeatureValue_CACHED_MAY_BE_STALE('tengu_quartz_lantern', false)
   ) {
     const startTime = Date.now()
@@ -698,13 +698,13 @@ export const FileWriteTool = buildTool({
         return {
           tool_use_id: toolUseID,
           type: 'tool_result',
-          content: `File created successfully at: ${filePath}${feedbackSuffix}`,
+          content: `File created successfully at: ${filePath}`,
         }
       case 'update':
         return {
           tool_use_id: toolUseID,
           type: 'tool_result',
-          content: `The file ${filePath} has been updated successfully.${feedbackSuffix}`,
+          content: `The file ${filePath} has been updated successfully.`,
         }
     }
   },

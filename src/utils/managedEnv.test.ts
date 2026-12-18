@@ -56,7 +56,7 @@ const ENV_KEYS = [
   'OPENCLAUDE_USE_GEMINI',
   'OPENCLAUDE_USE_MISTRAL',
   'OPENCLAUDE_USE_OPENAI',
-  'CLAUDE_CODE_USE_OPENAI',
+  'OPENCLAUDE_USE_OPENAI',
   'CMD_API_KEY',
   'COMMANDCODE_API_KEY',
   'COMMAND_CODE_API_KEY',
@@ -199,13 +199,13 @@ describe('Code Mode settings env boundary', () => {
       },
       project: {
         env: {
-          ANTHROPIC_CUSTOM_MODEL_OPTION: 'project',
+          TWIGPINE_CUSTOM_MODEL_OPTION: 'project',
           [name]: 'Project',
-          ANTHROPIC_CUSTOM_MODEL_OPTION_NAME: 'Legacy label',
-          ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION: 'Project details',
+          TWIGPINE_CUSTOM_MODEL_OPTION_NAME: 'Legacy label',
+          TWIGPINE_CUSTOM_MODEL_OPTION_DESCRIPTION: 'Project details',
         },
       },
-      local: { env: { ANTHROPIC_CUSTOM_MODEL_OPTION_NAME: 'Local' } },
+      local: { env: { TWIGPINE_CUSTOM_MODEL_OPTION_NAME: 'Local' } },
     })
     try {
       for (const apply of [
@@ -228,7 +228,7 @@ describe('Code Mode settings env boundary', () => {
   it('canonicalizes legacy provider flags from settings env', () => {
     const key = 'OPENCLAUDE_USE_OPENAI'
     const { restore } = writeSettingsFiles({
-      user: { env: { CLAUDE_CODE_USE_OPENAI: '1' } },
+      user: { env: { OPENCLAUDE_USE_OPENAI: '1' } },
     })
     try {
       delete process.env[key]

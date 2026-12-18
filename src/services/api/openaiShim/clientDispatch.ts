@@ -200,7 +200,6 @@ function selectStreamConverter(
   const isGeminiStream = response.url?.includes('/models/gemini-')
 
   if (
-    request.transport === 'chatgpt_plan' ||
     request.transport === 'codex_responses' ||
     request.transport === 'responses' ||
     isResponsesStream
@@ -209,7 +208,6 @@ function selectStreamConverter(
       response,
       request.resolvedModel,
       signal,
-      request.transport === 'chatgpt_plan',
     )
   }
   if (isMessagesStream) {
@@ -266,7 +264,6 @@ export function createShimRequest(
         baseUrl: providerOverride?.baseURL,
         reasoningEffortOverride: reasoningEffort,
         processEnv,
-        preferBaseUrlRoute: Boolean(providerOverride),
       })
       const response = await doRequest(request, params, options, processEnv)
       httpResponse = response
@@ -287,10 +284,8 @@ export function createShimRequest(
         )
       }
 
-      if (request.transport === 'codex_responses' || request.transport === 'chatgpt_plan') {
-        const data = await collectCodexCompletedResponse(
-          response, options?.signal, request.transport === 'chatgpt_plan',
-        )
+      if (request.transport === 'codex_responses') {
+        const data = await collectCodexCompletedResponse(response, options?.signal)
         return convertCodexResponseToAnthropicMessage(
           data,
           request.resolvedModel,

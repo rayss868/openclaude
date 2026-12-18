@@ -322,7 +322,7 @@ export type GlobalConfig = {
   compactTailTurns?: number // Recent messages preserved verbatim by auto-compact's relevance pruning (default: 3)
   /**
    * Per-prompt local interactive REPL turn cap (default: 50).
-   * Overridden by CLI `--max-turns` and OPENCLAUDE_MAX_TURNS / CLAUDE_CODE_MAX_TURNS.
+   * Overridden by CLI `--max-turns` and OPENCLAUDE_MAX_TURNS / OPENCLAUDE_MAX_TURNS.
    */
   replMaxTurns?: number
   /** Foreground QueryGuard inactivity timeout in milliseconds (default: 5 minutes). */
@@ -596,7 +596,7 @@ export type GlobalConfig = {
   focusView?: boolean
 
   // Mouse wheel scroll speed multiplier (rows per wheel event, baseline 1).
-  // Set via /scroll-speed. CLAUDE_CODE_SCROLL_SPEED env var takes precedence.
+  // Set via /scroll-speed. OPENCLAUDE_SCROLL_SPEED env var takes precedence.
   scrollSpeed?: number
 
   // Whether the right-docked diff pane is open. /diff toggles it; the pane

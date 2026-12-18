@@ -29,8 +29,8 @@ import { readFileSync } from 'fs';
 import mapValues from 'lodash-es/mapValues.js';
 import pickBy from 'lodash-es/pickBy.js';
 import uniqBy from 'lodash-es/uniqBy.js';
+import React from 'react';
 import { getOauthConfig } from './constants/oauth.js';
-import { handleUriArgIfEnabled } from './utils/deepLink/handleUriArg.js';
 import { parseSshFlags, sshArgvImpliesHeadless } from './utils/sshPreParse.js';
 import { hasPrintFlag } from './utils/printFlag.js';
 import { getRemoteSessionUrl } from './constants/product.js';
@@ -38,7 +38,6 @@ import { getSystemContext, getUserContext } from './context.js';
 import { init, initializeTelemetryAfterTrust } from './entrypoints/init.js';
 import { addToHistory } from './history.js';
 import type { Root } from './ink.js';
-import { FRAME_INTERVAL_MS } from './ink/constants.js';
 import { launchRepl } from './replLauncher.js';
 import { refreshGrowthBookAfterAuthChange } from './services/analytics/growthbook.js';
 import { fetchBootstrapData } from './services/api/bootstrap.js';
@@ -55,27 +54,12 @@ import { createSyntheticOutputTool, isSyntheticOutputToolEnabled } from './tools
 import { registerTaskReportCommand } from './cli/commands/taskReport.js';
 import { registerAimlapiCommand } from './cli/aimlapiCommand.js';
 import { BACKGROUND_PROCESS_MARKER_FLAG, isValidBackgroundProcessMarker } from './cli/bgRouting.js';
-import {
-  agentsDispatchOptions,
-  buildAgentsDispatchArgs,
-  mergeAgentsDispatchOptions,
-  wantsAgentsDispatch,
-  type AgentsDispatchOptionValues,
-} from './cli/agentsDispatch.js';
 import { getTools } from './tools.js';
-import {
-  getCodeModeOriginalProcessEnv,
-  isReplModeEnabled,
-  resolveCodeModeActivationAfterConsent,
-  resolveCodeModeEnablement,
-  setReplModeEnabledForSession,
-  shouldShowCodeModeConsent,
-} from './tools/REPLTool/constants.js';
 import { canUserConfigureAdvisor, getInitialAdvisorSetting, isAdvisorEnabled, isValidAdvisorModel, modelSupportsAdvisor } from './utils/advisor.js';
 import { isAgentSwarmsEnabled } from './utils/agentSwarmsEnabled.js';
 import { count, uniq } from './utils/array.js';
 import { getSubscriptionType, isClaudeAISubscriber, prefetchAwsCredentialsAndBedRockInfoIfSafe, prefetchGcpCredentialsIfSafe, validateForceLoginOrg } from './utils/auth.js';
-import { checkHasTrustDialogAccepted, getGlobalConfig, getRemoteControlAtStartup, hasAcknowledgedCodeMode, isAutoUpdaterDisabled, markCodeModeAcknowledged, saveGlobalConfig } from './utils/config.js';
+import { checkHasTrustDialogAccepted, getGlobalConfig, getRemoteControlAtStartup, isAutoUpdaterDisabled, saveGlobalConfig } from './utils/config.js';
 import { seedEarlyInput, stopCapturingEarlyInput } from './utils/earlyInput.js';
 import { clampUltracodeEffort, getInitialEffortSetting, parseEffortValue } from './utils/effort.js';
 import {
@@ -110,7 +94,7 @@ const coordinatorModeModule = feature('COORDINATOR_MODE') ? require('./coordinat
 /* eslint-disable @typescript-eslint/no-require-imports */
 const assistantModule = feature('KAIROS') ? require('./assistant/index.js') as typeof import('./assistant/index.js') : null;
 const kairosGate = feature('KAIROS') ? require('./assistant/gate.js') as typeof import('./assistant/gate.js') : null;
-import { resolve } from 'path';
+import { relative, resolve } from 'path';
 import { isAnalyticsDisabled } from 'src/services/analytics/config.js';
 import { getFeatureValue_CACHED_MAY_BE_STALE } from 'src/services/analytics/growthbook.js';
 import { type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS, logEvent } from 'src/services/analytics/index.js';
@@ -120,7 +104,7 @@ import { filterCommandsForRemoteMode, getCommands } from './commands.js';
 import type { StatsStore } from './context/stats.js';
 import { launchAssistantInstallWizard, launchAssistantSessionChooser, launchInvalidSettingsDialog, launchResumeChooser, launchSnapshotUpdateDialog, launchTeleportRepoMismatchDialog, launchTeleportResumeWrapper } from './dialogLaunchers.js';
 import { SHOW_CURSOR } from './ink/termio/dec.js';
-import { exitWithError, exitWithMessage, getRenderContext, renderAndRun, showSetupDialog, showSetupScreens } from './interactiveHelpers.js';
+import { exitWithError, exitWithMessage, getRenderContext, renderAndRun, showSetupScreens } from './interactiveHelpers.js';
 import { initBuiltinPlugins } from './plugins/bundled/index.js';
 /* eslint-enable @typescript-eslint/no-require-imports */
 import { checkQuotaStatus } from './services/claudeAiLimits.js';
@@ -142,7 +126,7 @@ import { hasNodeOption, isBareMode, isEnvTruthy, isInProtectedNamespace } from '
 import { refreshExampleCommands } from './utils/exampleCommands.js';
 import type { FpsMetrics } from './utils/fpsTracker.js';
 import { getWorktreePaths } from './utils/getWorktreePaths.js';
-import { getBranch, getIsGit, getWorktreeCount } from './utils/git.js';
+import { findGitRoot, getBranch, getIsGit, getWorktreeCount } from './utils/git.js';
 import { getGhAuthStatus } from './utils/github/ghAuthStatus.js';
 import { safeParseJSON } from './utils/json.js';
 import { logError } from './utils/log.js';
@@ -158,10 +142,9 @@ import { getGlobExclusionsForPluginCache } from './utils/plugins/orphanedPluginF
 import { getPluginSeedDirs } from './utils/plugins/pluginDirectories.js';
 import { countFilesRoundedRg } from './utils/ripgrep.js';
 import { processSessionStartHooks, processSetupHooks } from './utils/sessionStart.js';
-import { cacheSessionTitle, getSessionIdFromLog, saveAgentSetting, saveCodeModeState, saveMode, searchSessionsByCustomTitle, sessionIdExists } from './utils/sessionStorage.js';
+import { cacheSessionTitle, getSessionIdFromLog, loadTranscriptFromFile, saveAgentSetting, saveMode, searchSessionsByCustomTitle, sessionIdExists } from './utils/sessionStorage.js';
 import { ensureMdmSettingsLoaded } from './utils/settings/mdm/settings.js';
 import { eagerLoadSettingsFromArgs } from './utils/settings/flagSettings.js';
-import { isSettingSourceEnabled } from './utils/settings/constants.js';
 import { getInitialSettings, getManagedSettingsKeysForLogging, getSettingsForSource, getSettingsWithErrors } from './utils/settings/settings.js';
 import type { ValidationError } from './utils/settings/validation.js';
 import { logPluginLoadErrors, logPluginsEnabledForSession } from './utils/telemetry/pluginTelemetry.js';
@@ -187,7 +170,7 @@ import { createEmptyAttributionState } from 'src/utils/commitAttribution.js';
 import { countConcurrentSessions, registerSession, updateSessionName } from 'src/utils/concurrentSessions.js';
 import { getCwd } from 'src/utils/cwd.js';
 import { logForDebugging, setHasFormattedOutput } from 'src/utils/debug.js';
-import { errorMessage, getErrnoCode, TeleportOperationError, toError } from 'src/utils/errors.js';
+import { errorMessage, getErrnoCode, isENOENT, TeleportOperationError, toError } from 'src/utils/errors.js';
 import { isInteractiveSession } from 'src/utils/interactivity.js';
 import { gracefulShutdown, gracefulShutdownSync } from 'src/utils/gracefulShutdown.js';
 import { setAllHookEventsEnabled } from 'src/utils/hooks/hookEvents.js';
@@ -298,7 +281,7 @@ if (isBeingDebugged()) {
   // Use process.exit directly here since we're in the top-level code before imports
   // and gracefulShutdown is not yet available
   // eslint-disable-next-line custom-rules/no-top-level-side-effects
-  process.stderr.write('[openclaude] Debugger detected. Attaching a debugger is not supported in external builds. Exiting.\n');
+  process.stderr.write('[openclaude] Debugger detected. Attaching a debugger is not supported in external builds. Exiting.\n')
   process.exit(1);
 }
 
@@ -464,7 +447,7 @@ export function startDeferredPrefetches(): void {
   if (isEnvTruthy(process.env.OPENCLAUDE_USE_BEDROCK) && !isEnvTruthy(process.env.OPENCLAUDE_SKIP_BEDROCK_AUTH)) {
     void prefetchAwsCredentialsAndBedRockInfoIfSafe();
   }
-  if ((isEnvTruthy(process.env.OPENCLAUDE_USE_VERTEX) || isEnvTruthy(process.env.OPENCLAUDE_USE_GEMINI_VERTEX)) && !isEnvTruthy(process.env.OPENCLAUDE_SKIP_VERTEX_AUTH)) {
+  if (isEnvTruthy(process.env.OPENCLAUDE_USE_VERTEX) && !isEnvTruthy(process.env.OPENCLAUDE_SKIP_VERTEX_AUTH)) {
     void prefetchGcpCredentialsIfSafe();
   }
   const { signal: countFilesSignal, cleanup: cleanupCountFilesSignal } =
@@ -512,12 +495,6 @@ function eagerLoadSettings(): void {
   }
   profileCheckpoint('eagerLoadSettings_end');
 }
-// Captured around initializeEntrypoint, before settings can mutate process.env.
-// Code Mode must distinguish the interactive terminal CLI from embedders even
-// when they allocate a TTY.
-let entrypointBeforeNormalization: string | undefined;
-let entrypointAfterInitialization: string | undefined;
-
 function initializeEntrypoint(isNonInteractive: boolean): void {
   // Skip if already set (e.g., by SDK or other entrypoints)
   if (process.env.OPENCLAUDE_ENTRYPOINT) {
@@ -541,59 +518,6 @@ function initializeEntrypoint(isNonInteractive: boolean): void {
 
   // Set based on interactive status
   process.env.OPENCLAUDE_ENTRYPOINT = isNonInteractive ? 'sdk-cli' : 'cli';
-}
-
-/**
- * Resolve and consent-gate Code Mode before the interactive REPL assembles its
- * tool inventory. This runs only for interactive sessions. Print, SDK, MCP, and
- * other programmatic entrypoints never call it and therefore keep direct tools
- * without a consent prompt or failure.
- */
-async function configureCodeModeForInteractiveSession(root: Root): Promise<void> {
-  const enabled = resolveCodeModeEnablement({
-    originalProcessEnv: getCodeModeOriginalProcessEnv(),
-    userSettingsEnv: isSettingSourceEnabled('userSettings')
-      ? getSettingsForSource('userSettings')?.env
-      : undefined,
-    isInteractive: getIsInteractive(),
-    entrypoint: entrypointBeforeNormalization ??
-      (getClientType() === 'cli' ? entrypointAfterInitialization : getClientType()),
-  });
-  if (!enabled) {
-    setReplModeEnabledForSession(false);
-    saveCodeModeState(false);
-    return;
-  }
-
-  const hasAcknowledged = hasAcknowledgedCodeMode();
-  if (!shouldShowCodeModeConsent(enabled, hasAcknowledged)) {
-    setReplModeEnabledForSession(resolveCodeModeActivationAfterConsent({
-      enablement: enabled,
-      hasAcknowledged,
-    }));
-    saveCodeModeState(isReplModeEnabled());
-    return;
-  }
-
-  try {
-    const { CodeModeConsentDialog } = await import('./components/CodeModeConsentDialog.js');
-    const accepted = await showSetupDialog<boolean>(root, done => (
-      <CodeModeConsentDialog onDone={done} />
-    ));
-    setReplModeEnabledForSession(resolveCodeModeActivationAfterConsent({
-      enablement: enabled,
-      hasAcknowledged: false,
-      consentAccepted: accepted,
-    }));
-    saveCodeModeState(isReplModeEnabled());
-    if (!accepted) return;
-    markCodeModeAcknowledged();
-  } catch (error) {
-    setReplModeEnabledForSession(false);
-    saveCodeModeState(false);
-    logForDebugging(`[main] Code Mode consent dialog failed: ${errorMessage(error)}`, { level: 'warn' });
-    writeToStderr('Code Mode is inactive because the first-use confirmation could not be shown.\n');
-  }
 }
 
 // Set by early argv processing when `claude open <url>` is detected (interactive mode only)
@@ -696,14 +620,21 @@ export async function main() {
   // Handle deep link URIs early — this is invoked by the OS protocol handler
   // and should bail out before full init since it only needs to parse the URI
   // and open a terminal.
-  {
-    const deepLinkExit = await handleUriArgIfEnabled(process.argv);
-    if (deepLinkExit !== undefined) {
-      process.exit(deepLinkExit);
-    }
-  }
-
   if (feature('LODESTONE')) {
+    const handleUriIdx = process.argv.indexOf('--handle-uri');
+    if (handleUriIdx !== -1 && process.argv[handleUriIdx + 1]) {
+      const {
+        enableConfigs
+      } = await import('./utils/config.js');
+      enableConfigs();
+      const uri = process.argv[handleUriIdx + 1]!;
+      const {
+        handleDeepLinkUri
+      } = await import('./utils/deepLink/protocolHandler.js');
+      const exitCode = await handleDeepLinkUri(uri);
+      process.exit(exitCode);
+    }
+
     // macOS URL handler: when LaunchServices launches our .app bundle, the
     // URL arrives via Apple Event (not argv). LaunchServices overwrites
     // __CFBundleIdentifier to the launching bundle's ID, which is a precise
@@ -816,9 +747,7 @@ export async function main() {
   setIsInteractive(isInteractive);
 
   // Initialize entrypoint based on mode - needs to be set before any event is logged
-  entrypointBeforeNormalization = process.env.OPENCLAUDE_ENTRYPOINT;
   initializeEntrypoint(isNonInteractive);
-  entrypointAfterInitialization = process.env.OPENCLAUDE_ENTRYPOINT;
 
   // Determine client type
   const clientType = (() => {
@@ -972,7 +901,7 @@ async function run(): Promise<CommanderCommand> {
     // If not provided but flag is present, value will be true
     // The actual filtering is handled in debug.ts by parsing process.argv
     return true;
-  }).addOption(new Option('--debug-to-stderr', 'Enable debug mode (to stderr)').argParser(Boolean).hideHelp()).option('--debug-file <path>', 'Write debug logs to a specific file path (implicitly enables debug mode)', () => true).option('--verbose', 'Override verbose mode setting from config', () => true).option('-p, --print', 'Print response and exit (useful for pipes). Note: The workspace trust dialog is skipped when Claude is run with the -p mode. Only use this flag in directories you trust.', () => true).addOption(new Option('--heartbeat <duration>', 'Emit a headless liveness heartbeat while output is quiet (only works with --print, e.g. 30s, 2m; pre-stream startup heartbeats use stderr)').argParser(value => {
+  }).addOption(new Option('-d2e, --debug-to-stderr', 'Enable debug mode (to stderr)').argParser(Boolean).hideHelp()).option('--debug-file <path>', 'Write debug logs to a specific file path (implicitly enables debug mode)', () => true).option('--verbose', 'Override verbose mode setting from config', () => true).option('-p, --print', 'Print response and exit (useful for pipes). Note: The workspace trust dialog is skipped when Claude is run with the -p mode. Only use this flag in directories you trust.', () => true).addOption(new Option('--heartbeat <duration>', 'Emit a headless liveness heartbeat while output is quiet (only works with --print, e.g. 30s, 2m; pre-stream startup heartbeats use stderr)').argParser(value => {
     try {
       return parseHeadlessHeartbeatDuration(value);
     } catch (error) {
@@ -1191,7 +1120,7 @@ async function run(): Promise<CommanderCommand> {
     let storedTeammateOpts: TeammateOptions | undefined;
     if (isAgentSwarmsEnabled()) {
       // Extract agent identity options (for tmux-spawned agents)
-      // These replace the OPENCLAUDE_* environment variables
+      // These replace the CLAUDE_CODE_* environment variables
       const teammateOpts = extractTeammateOptions(options);
       storedTeammateOpts = teammateOpts;
 
@@ -1802,12 +1731,6 @@ async function run(): Promise<CommanderCommand> {
       return allowed;
     }) : Promise.resolve({});
 
-    // Register before the first plugin discovery. Piped input can hold startup
-    // below while MCP loading memoizes its plugin list.
-    if (process.env.OPENCLAUDE_ENTRYPOINT !== 'local-agent') {
-      initBuiltinPlugins();
-    }
-
     // Kick off MCP config loading early (safe - just reads files, no execution).
     // Both interactive and -p use getClaudeCodeMcpConfigs (local file reads only).
     // The local promise is awaited later (before prefetchAllMcpResources) to
@@ -1936,11 +1859,12 @@ async function run(): Promise<CommanderCommand> {
     // since --worktree makes setup() process.chdir() (setup.ts:203), and
     // commands/agents need the post-chdir cwd.
     const preSetupCwd = getCwd();
-    // Register bundled skills before kicking getCommands() — they're
+    // Register bundled skills/plugins before kicking getCommands() — they're
     // pure in-memory array pushes (<1ms, zero I/O) that getBundledSkills()
     // reads synchronously. Previously ran inside setup() after ~20ms of
     // await points, so the parallel getCommands() memoized an empty list.
     if (process.env.OPENCLAUDE_ENTRYPOINT !== 'local-agent') {
+      initBuiltinPlugins();
       initBundledSkills();
     }
     const setupPromise = setup(preSetupCwd, permissionMode, allowDangerouslySkipPermissions, worktreeEnabled, worktreeName, tmuxEnabled, sessionId ? validateUuid(sessionId) : undefined, worktreePRNumber, messagingSocketPath);
@@ -2234,25 +2158,8 @@ async function run(): Promise<CommanderCommand> {
         event: 'startup' as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
         durationMs: Math.round(process.uptime() * 1000)
       });
+      const setupScreensStart = Date.now();
       const onboardingShown = await showSetupScreens(root, permissionMode, allowDangerouslySkipPermissions, commands, enableClaudeInChrome, devChannels);
-      if (onboardingShown && process.exitCode === undefined) {
-        // The CLI printed only the logo before onboarding. Clear the last
-        // setup dialog and fill in the provider details before the REPL opens.
-        // Ink renders through a throttled scheduler, so a frame from the last
-        // dialog may still be pending after render(null) commits. Let that
-        // scheduled frame drain first (the throttled trailing edge fires well
-        // inside two frame intervals) so it cannot paint after the banner and
-        // split the provider details across the onboarding dialog.
-        root.render(null);
-        await new Promise(resolve =>
-          setTimeout(resolve, FRAME_INTERVAL_MS * 2),
-        );
-        const { printStartupScreen } = await import('./components/StartupScreen.js');
-        printStartupScreen(options.model, { detailsOnly: true });
-      }
-      if (process.exitCode === undefined) {
-        await configureCodeModeForInteractiveSession(root);
-      }
 
       // Now that trust is established and GrowthBook has auth headers,
       // resolve the --remote-control / --rc entitlement gate.
@@ -3789,7 +3696,7 @@ async function run(): Promise<CommanderCommand> {
   }
 
   // Teammate identity options (set by leader when spawning tmux teammates)
-  // These replace the OPENCLAUDE_* environment variables
+  // These replace the CLAUDE_CODE_* environment variables
   program.addOption(new Option('--agent-id <id>', 'Teammate agent ID').hideHelp());
   program.addOption(new Option('--agent-name <name>', 'Teammate display name').hideHelp());
   program.addOption(new Option('--team-name <name>', 'Team name for swarm coordination').hideHelp());
@@ -4080,19 +3987,6 @@ async function run(): Promise<CommanderCommand> {
     await authLogout();
   });
 
-  const planAuth = auth.command('chatgpt-plan').description('Use your ChatGPT plan with the public Responses API (separate from Codex OAuth)').configureHelp(createSortedHelpConfig());
-  for (const [action, description] of [
-    ['login', 'Continue with ChatGPT and authorize plan usage'],
-    ['models', 'List models available to this ChatGPT plan'],
-    ['logout', 'Disconnect this ChatGPT plan without signing out of Codex'],
-  ] as const) {
-    planAuth.command(action).description(description).action(async () => {
-      const { chatGPTPlanAuth } = await import('./cli/handlers/chatgptPlanAuth.js');
-      await chatGPTPlanAuth(action);
-      process.exit(process.exitCode ?? 0);
-    });
-  }
-
   const xaiAuth = auth.command('xai').description('Sign in to xAI (Grok) with browser OAuth or device code').configureHelp(createSortedHelpConfig());
   xaiAuth.command('login').description('Browser OAuth sign-in for an xAI account').action(async () => {
     const { xaiLogin } = await import('./cli/handlers/xaiAuth.js');
@@ -4254,32 +4148,8 @@ async function run(): Promise<CommanderCommand> {
     await setupTokenHandler(root);
   });
 
-  // Agents command - list configured agents, or dispatch a background agent
-  // session when a prompt is given. Dispatch flags mirror the root options and
-  // are forwarded to the spawned session (local equivalent of upstream's
-  // `claude agents` dispatch flags; BG_SESSIONS provides the dispatch target).
-  const agentsCmd = program.command('agents').description('List configured agents, or dispatch a background agent session').argument('[prompt]', 'Dispatch a background agent session with this prompt');
-  for (const option of agentsDispatchOptions()) {
-    agentsCmd.addOption(option);
-  }
-  agentsCmd.action(async (prompt: string | undefined, options: AgentsDispatchOptionValues) => {
-    if (prompt === undefined && wantsAgentsDispatch(options)) {
-      console.error('Error: a prompt is required to dispatch a background agent session. Usage: openclaude agents "<prompt>" [dispatch flags]');
-      process.exit(1);
-    }
-    if (prompt !== undefined) {
-      if (!feature('BG_SESSIONS')) {
-        console.error('Error: background sessions are not enabled in this build.');
-        process.exit(1);
-      }
-      const {
-        handleBgFlag
-      } = await import('./cli/bg.js');
-      // '--' keeps a flag-looking prompt positional for the child parse
-      const mergedOptions = mergeAgentsDispatchOptions(program.opts() as AgentsDispatchOptionValues, options);
-      await handleBgFlag([...buildAgentsDispatchArgs(mergedOptions), '--', prompt]);
-      process.exit(0);
-    }
+  // Agents command - list configured agents
+  program.command('agents').description('List configured agents').option('--setting-sources <sources>', 'Comma-separated list of setting sources to load (user, project, local).').action(async () => {
     const {
       agentsHandler
     } = await import('./cli/handlers/agents.js');

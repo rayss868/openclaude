@@ -71,7 +71,7 @@ beforeEach(async () => {
   getProjectDir.cache?.clear?.()
   setOriginalCwd(projectDir)
   setProjectRoot(projectDir)
-  process.env.CLAUDE_CODE_TMPDIR = join(testRoot, 'tmp')
+  process.env.OPENCLAUDE_TMPDIR = join(testRoot, 'tmp')
   getClaudeTempDir.cache?.clear?.()
   _resetTaskOutputDirForTest()
   resetProjectForTesting()

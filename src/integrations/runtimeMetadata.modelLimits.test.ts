@@ -129,7 +129,7 @@ test('resolveModelRuntimeLimits lets settings maxContextWindow override hardcode
 
   const minimaxLimits = resolveModelRuntimeLimits({
     model: 'minimax-m2.7',
-    processEnv: { CLAUDE_CODE_USE_OPENAI: '1' },
+    processEnv: { OPENCLAUDE_USE_OPENAI: '1' },
   })
   expect(minimaxLimits.contextWindow).toBe(500_000)
 })
