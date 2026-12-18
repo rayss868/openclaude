@@ -2,26 +2,42 @@
  * Package consumer validation test.
  *
  * Ensures the packed SDK types compile correctly for a real TypeScript consumer.
- * Reproduces: npm pack → install into temp project → tsc with skipLibCheck:false.
+ * Reproduces: npm pack file list → install into temp project → tsc with skipLibCheck:false.
  *
  * This catches issues like:
  * - Constructor parameter properties in .d.ts (not allowed)
  * - Missing local imports for re-exported types
  * - Self-referential type wrappers
+ * - Declaration files or exports targets missing from the published `files`
  */
 import { afterAll, describe, expect, test } from 'bun:test'
-import { execFileSync, execSync } from 'child_process'
+import { execFile, execFileSync, execSync } from 'child_process'
+import { promisify } from 'node:util'
 import { existsSync, mkdirSync, rmSync, writeFileSync, cpSync, readFileSync } from 'fs'
-import { join } from 'path'
+import { dirname, join } from 'path'
 import { randomUUID } from 'crypto'
 
 const ROOT = join(import.meta.dir, '..', '..')
-const SDK_DTS = join(ROOT, 'src', 'entrypoints', 'sdk.d.ts')
-const CORE_TYPES_TS = join(ROOT, 'src', 'entrypoints', 'sdk', 'coreTypes.generated.ts')
 const TSC_BIN = join(ROOT, 'node_modules', 'typescript', 'bin', 'tsc')
 
 /** All temp dirs created during tests — cleaned up in afterAll */
 const tempDirs: string[] = []
+
+let packedFiles: string[] | undefined
+
+/** Files npm would publish, resolved from the real package.json `files` rules. */
+function getPackedFiles(): string[] {
+  packedFiles ??= (
+    JSON.parse(
+      execSync('npm pack --dry-run --json --ignore-scripts', {
+        cwd: ROOT,
+        encoding: 'utf-8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      }),
+    ) as Array<{ files: Array<{ path: string }> }>
+  )[0]!.files.map(file => file.path)
+  return packedFiles
+}
 
 /**
  * Set up a minimal TypeScript consumer project that imports from the SDK.
@@ -81,36 +97,55 @@ function setupConsumerProject(name: string): string {
     ),
   )
 
-  // Copy type files
-  cpSync(SDK_DTS, join(pkgDir, 'src', 'entrypoints', 'sdk.d.ts'))
-  cpSync(CORE_TYPES_TS, join(pkgDir, 'src', 'entrypoints', 'sdk', 'coreTypes.generated.ts'))
+  // Install the packed package contents, including its real package.json, so
+  // `files` and `exports` mistakes fail here as they would for npm consumers.
+  const pkgDir = join(tmpDir, 'node_modules', '@twigpine', 'openclaude')
+  for (const file of getPackedFiles()) {
+    // Build output is not needed for type resolution and may be absent before a build
+    if (file.startsWith('dist/')) continue
+    mkdirSync(dirname(join(pkgDir, file)), { recursive: true })
+    cpSync(join(ROOT, file), join(pkgDir, file))
+  }
 
   // Dummy dist file so module resolution doesn't fail
+  mkdirSync(join(pkgDir, 'dist'), { recursive: true })
   writeFileSync(join(pkgDir, 'dist', 'sdk.mjs'), 'export {}')
 
   return tmpDir
 }
 
-/** Compile consumer.ts in the given tmpDir. Returns stdout (empty = success). */
-function tsc(tmpDir: string): string {
-  return execFileSync(process.execPath, [TSC_BIN, '-p', 'tsconfig.json', '--pretty', 'false'], {
-    cwd: tmpDir,
-    encoding: 'utf-8',
-    timeout: 60000,
-    stdio: ['pipe', 'pipe', 'pipe'],
-  }).trim()
+/** Compile a consumer, rejecting failed builds with their diagnostics and exit metadata. */
+async function tsc(tmpDir: string, compiler = TSC_BIN, timeout = 20_000): Promise<string> {
+  // Finish subprocess cleanup before the 30s test deadline. A synchronous wait
+  // can trap Bun's isolated runner in dangling-process cleanup on timeout.
+  try {
+    const { stdout } = await promisify(execFile)(process.execPath, [compiler, '-p', 'tsconfig.json', '--pretty', 'false'], {
+      cwd: tmpDir,
+      encoding: 'utf-8',
+      timeout,
+      killSignal: 'SIGKILL',
+    })
+    return stdout.trim()
+  } catch (error) {
+    if (error instanceof Error && 'stdout' in error && typeof error.stdout === 'string' && error.stdout.trim()) {
+      error.message += `\n${error.stdout.trim()}`
+    }
+    throw error
+  }
 }
 
+let artifactsBuilt = false
+
+/** Build current sources once before validating package exports and runtime behavior. */
 function ensureBuildArtifacts(): void {
-  const distCli = join(ROOT, 'dist', 'cli.mjs')
-  const distSdk = join(ROOT, 'dist', 'sdk.mjs')
-  if (existsSync(distCli) && existsSync(distSdk)) return
+  if (artifactsBuilt) return
 
   execSync('bun run build', {
     cwd: ROOT,
     stdio: ['ignore', 'pipe', 'pipe'],
     timeout: 180000,
   })
+  artifactsBuilt = true
 }
 
 afterAll(() => {
@@ -125,7 +160,33 @@ afterAll(() => {
 
 // tsc compilation can be slow under CPU contention — 30s timeout per test
 describe('package consumer types', () => {
-  test('SDK types compile for external consumer with skipLibCheck:false', () => {
+  test('compiler failures retain their diagnostics and nonzero exit code', async () => {
+    const tmpDir = setupConsumerProject('compiler-diagnostics')
+    writeFileSync(join(tmpDir, 'consumer.ts'), 'const value: string = 123\n')
+    await expect(tsc(tmpDir)).rejects.toMatchObject({
+      code: 2,
+      message: expect.stringContaining('TS2322'),
+    })
+  }, 30_000)
+
+  test('compiler deadline kills a child that ignores graceful termination', async () => {
+    const tmpDir = setupConsumerProject('compiler-timeout')
+    const compiler = join(tmpDir, 'stalled-compiler.cjs')
+    const pidPath = join(tmpDir, 'compiler.pid')
+    writeFileSync(compiler, `
+      process.on('SIGTERM', () => {})
+      require('node:fs').writeFileSync(${JSON.stringify(pidPath)}, String(process.pid))
+      setInterval(() => {}, 1000)
+    `)
+    await expect(tsc(tmpDir, compiler, 3000)).rejects.toMatchObject({
+      killed: true,
+      signal: 'SIGKILL',
+    })
+    const pid = Number(readFileSync(pidPath, 'utf8'))
+    expect(() => process.kill(pid, 0)).toThrow()
+  }, 10_000)
+
+  test('SDK types compile for external consumer with skipLibCheck:false', async () => {
     const tmpDir = setupConsumerProject('basic')
 
     writeFileSync(
@@ -177,10 +238,10 @@ describe('package consumer types', () => {
       ].join('\n'),
     )
 
-    expect(tsc(tmpDir)).toBe('')
+    expect(await tsc(tmpDir)).toBe('')
   }, 30_000)
 
-  test('SDKMessage/SDKUserMessage/SDKResultMessage are re-exported correctly', () => {
+  test('SDKMessage/SDKUserMessage/SDKResultMessage are re-exported correctly', async () => {
     const tmpDir = setupConsumerProject('reexports')
 
     writeFileSync(
@@ -202,10 +263,10 @@ describe('package consumer types', () => {
       ].join('\n'),
     )
 
-    expect(tsc(tmpDir)).toBe('')
+    expect(await tsc(tmpDir)).toBe('')
   }, 30_000)
 
-  test('result usage standard counters are required numbers', () => {
+  test('result usage standard counters are required numbers', async () => {
     const tmpDir = setupConsumerProject('usage-counters')
 
     writeFileSync(
@@ -236,10 +297,10 @@ describe('package consumer types', () => {
       ].join('\n'),
     )
 
-    expect(tsc(tmpDir)).toBe('')
+    expect(await tsc(tmpDir)).toBe('')
   }, 30_000)
 
-  test('SDKRateLimitError has resetsAt and rateLimitType as class properties', () => {
+  test('SDKRateLimitError has resetsAt and rateLimitType as class properties', async () => {
     const tmpDir = setupConsumerProject('ratelimit')
 
     writeFileSync(
@@ -258,10 +319,10 @@ describe('package consumer types', () => {
       ].join('\n'),
     )
 
-    expect(tsc(tmpDir)).toBe('')
+    expect(await tsc(tmpDir)).toBe('')
   }, 30_000)
 
-  test('control initialize response accepts generated model and account values', () => {
+  test('control initialize response accepts generated model and account values', async () => {
     const tmpDir = setupConsumerProject('control-init')
 
     writeFileSync(
@@ -291,7 +352,7 @@ describe('package consumer types', () => {
       ].join('\n'),
     )
 
-    expect(tsc(tmpDir)).toBe('')
+    expect(await tsc(tmpDir)).toBe('')
   }, 30_000)
 })
 
@@ -323,5 +384,26 @@ describe('package exports resolution', () => {
     expect(existsSync(join(ROOT, 'dist', 'cli.mjs'))).toBe(true)
     expect(existsSync(join(ROOT, 'dist', 'sdk.mjs'))).toBe(true)
     expect(existsSync(join(ROOT, 'src', 'entrypoints', 'sdk.d.ts'))).toBe(true)
-  })
+  }, 180_000)
 })
+
+test('built Node SDK preserves absence of inherited environment names', () => {
+  ensureBuildArtifacts()
+  const sdkUrl = new URL('../../dist/sdk.mjs', import.meta.url).href
+  const result = execFileSync('node', ['--input-type=module', '-e', `
+    import { unstable_v2_createSession } from ${JSON.stringify(sdkUrl)};
+    const keys = ['__proto__', 'constructor', 'toString'];
+    for (const key of keys) delete process.env[key];
+    const session = unstable_v2_createSession({
+      cwd: process.cwd(), env: Object.fromEntries(keys.map(key => [key, 'during'])),
+    });
+    const snapshot = await session.applySessionEnv();
+    session.restoreSessionEnv(snapshot);
+    session.close();
+    if (keys.some(key => Object.hasOwn(process.env, key))) {
+      throw new Error('restoration created an originally absent environment entry');
+    }
+    console.log('restored absence');
+  `], { cwd: ROOT, encoding: 'utf8', timeout: 20_000 })
+  expect(result.trim()).toBe('restored absence')
+}, 180_000)

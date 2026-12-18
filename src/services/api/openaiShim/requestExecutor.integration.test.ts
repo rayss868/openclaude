@@ -1,6 +1,7 @@
 import { APIError } from '@anthropic-ai/sdk'
 import { afterEach, beforeEach, expect, mock, test } from 'bun:test'
 import { acquireSharedMutationLock, releaseSharedMutationLock } from '../../../test/sharedMutationLock.js'
+import { snapshotEnv } from '../../../test/envSnapshot.js'
 import { asMockFetch } from '../../../test/typedMocks.js'
 import { _clearRegistryForTesting, ensureIntegrationsLoaded, registerGateway } from '../../../integrations/index.ts'
 import { applyProviderFlag } from '../../../utils/providerFlag.ts'
@@ -15,59 +16,52 @@ import { createOpenAIShimClient } from '../openaiShim.ts'
 
 type FetchType = typeof globalThis.fetch
 
-const originalEnv = {
-  OPENAI_BASE_URL: process.env.OPENAI_BASE_URL,
-  OPENAI_API_BASE: process.env.OPENAI_API_BASE,
-  OPENAI_API_KEY: process.env.OPENAI_API_KEY,
-  OPENAI_API_KEYS: process.env.OPENAI_API_KEYS,
-  OPENAI_MODEL: process.env.OPENAI_MODEL,
-  OPENAI_API_FORMAT: process.env.OPENAI_API_FORMAT,
-  OPENAI_AZURE_STYLE: process.env.OPENAI_AZURE_STYLE,
-  OPENAI_AUTH_HEADER: process.env.OPENAI_AUTH_HEADER,
-  OPENAI_AUTH_SCHEME: process.env.OPENAI_AUTH_SCHEME,
-  OPENAI_AUTH_HEADER_VALUE: process.env.OPENAI_AUTH_HEADER_VALUE,
-  CLAUDE_CODE_USE_GITHUB: process.env.CLAUDE_CODE_USE_GITHUB,
-  GITHUB_COPILOT_KEY: process.env.GITHUB_COPILOT_KEY,
-  GITHUB_ENTERPRISE_URL: process.env.GITHUB_ENTERPRISE_URL,
-  GITHUB_TOKEN: process.env.GITHUB_TOKEN,
-  GH_TOKEN: process.env.GH_TOKEN,
-  CLAUDE_CODE_USE_OPENAI: process.env.CLAUDE_CODE_USE_OPENAI,
-  CLAUDE_CODE_USE_GEMINI: process.env.CLAUDE_CODE_USE_GEMINI,
-  GEMINI_API_KEY: process.env.GEMINI_API_KEY,
-  GOOGLE_API_KEY: process.env.GOOGLE_API_KEY,
-  GEMINI_ACCESS_TOKEN: process.env.GEMINI_ACCESS_TOKEN,
-  GEMINI_AUTH_MODE: process.env.GEMINI_AUTH_MODE,
-  GEMINI_BASE_URL: process.env.GEMINI_BASE_URL,
-  GEMINI_MODEL: process.env.GEMINI_MODEL,
-  GOOGLE_CLOUD_PROJECT: process.env.GOOGLE_CLOUD_PROJECT,
-  ANTHROPIC_CUSTOM_HEADERS: process.env.ANTHROPIC_CUSTOM_HEADERS,
-  NVIDIA_API_KEY: process.env.NVIDIA_API_KEY,
-  NVIDIA_NIM: process.env.NVIDIA_NIM,
-  MINIMAX_API_KEY: process.env.MINIMAX_API_KEY,
-  BNKR_API_KEY: process.env.BNKR_API_KEY,
-  BANKR_BASE_URL: process.env.BANKR_BASE_URL,
-  BANKR_MODEL: process.env.BANKR_MODEL,
-  OPENROUTER_API_KEY: process.env.OPENROUTER_API_KEY,
-  DEEPSEEK_API_KEY: process.env.DEEPSEEK_API_KEY,
-  MIMO_API_KEY: process.env.MIMO_API_KEY,
-  OPENGATEWAY_API_KEY: process.env.OPENGATEWAY_API_KEY,
-  OPENGATEWAY_BASE_URL: process.env.OPENGATEWAY_BASE_URL,
-  OPENCODE_API_KEY: process.env.OPENCODE_API_KEY,
-  CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED: process.env.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED,
-  CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED_ID: process.env.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED_ID,
-  CLAUDE_STREAM_IDLE_TIMEOUT_MS: process.env.CLAUDE_STREAM_IDLE_TIMEOUT_MS,
-  HICAP_API_KEY: process.env.HICAP_API_KEY,
-}
+const ENV_KEYS = [
+  'OPENAI_BASE_URL',
+  'OPENAI_API_BASE',
+  'OPENAI_API_KEY',
+  'OPENAI_API_KEYS',
+  'OPENAI_MODEL',
+  'OPENAI_API_FORMAT',
+  'OPENAI_AZURE_STYLE',
+  'OPENAI_AUTH_HEADER',
+  'OPENAI_AUTH_SCHEME',
+  'OPENAI_AUTH_HEADER_VALUE',
+  'OPENCLAUDE_USE_GITHUB',
+  'GITHUB_COPILOT_KEY',
+  'GITHUB_ENTERPRISE_URL',
+  'GITHUB_TOKEN',
+  'GH_TOKEN',
+  'OPENCLAUDE_USE_OPENAI',
+  'OPENCLAUDE_USE_GEMINI',
+  'GEMINI_API_KEY',
+  'GOOGLE_API_KEY',
+  'GEMINI_ACCESS_TOKEN',
+  'GEMINI_AUTH_MODE',
+  'GEMINI_BASE_URL',
+  'GEMINI_MODEL',
+  'GOOGLE_CLOUD_PROJECT',
+  'ANTHROPIC_CUSTOM_HEADERS',
+  'NVIDIA_API_KEY',
+  'NVIDIA_NIM',
+  'MINIMAX_API_KEY',
+  'BNKR_API_KEY',
+  'BANKR_BASE_URL',
+  'BANKR_MODEL',
+  'OPENROUTER_API_KEY',
+  'DEEPSEEK_API_KEY',
+  'MIMO_API_KEY',
+  'OPENGATEWAY_API_KEY',
+  'OPENGATEWAY_BASE_URL',
+  'OPENCODE_API_KEY',
+  'OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED',
+  'OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED_ID',
+  'OPENCLAUDE_STREAM_IDLE_TIMEOUT_MS',
+  'HICAP_API_KEY',
+] as const
 
-const originalFetch = globalThis.fetch
-
-function restoreEnv(key: string, value: string | undefined): void {
-  if (value === undefined) {
-    delete process.env[key]
-  } else {
-    process.env[key] = value
-  }
-}
+let restoreEnv: () => void
+let originalFetch: FetchType
 
 type OpenAIShimClient = {
   beta: {
@@ -155,185 +149,6 @@ function makeStallingResponse(
         // The test may already have cancelled the stream.
       }
     },
-  }
-}
-
-type ShimStream = AsyncIterable<Record<string, unknown>> & {
-  controller: AbortController
-}
-
-type StreamDrainOutcome =
-  | { status: 'completed'; events: Array<Record<string, unknown>> }
-  | {
-    status: 'rejected'
-    events: Array<Record<string, unknown>>
-    error: unknown
-  }
-
-async function waitForPromise<T>(
-  promise: Promise<T>,
-  timeoutMs: number,
-  message: string,
-): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<T>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(message)), timeoutMs)
-      }),
-    ])
-  } finally {
-    if (timer !== undefined) {
-      clearTimeout(timer)
-    }
-  }
-}
-
-async function expectAbortStopsStream({
-  abort,
-  cancelReasons,
-  expectedEventsBeforeAbort,
-  label,
-  stream,
-}: {
-  abort: () => void
-  cancelReasons: unknown[]
-  expectedEventsBeforeAbort: number
-  label: string
-  stream: ShimStream
-}): Promise<StreamDrainOutcome> {
-  const events: Array<Record<string, unknown>> = []
-  let resolveReady!: () => void
-  const ready = new Promise<void>(resolve => {
-    resolveReady = resolve
-  })
-
-  const drain = (async (): Promise<StreamDrainOutcome> => {
-    try {
-      for await (const event of stream) {
-        events.push(event)
-        if (events.length >= expectedEventsBeforeAbort) {
-          resolveReady()
-        }
-      }
-      return { status: 'completed', events }
-    } catch (error) {
-      return { status: 'rejected', events, error }
-    }
-  })()
-
-  await waitForPromise(
-    ready,
-    500,
-    `${label} did not produce initial stream events`,
-  )
-  // Let the for-await loop ask the stream reader for the next chunk, so the
-  // abort has to wake a real pending read rather than only flipping a flag.
-  await Promise.resolve()
-  await Promise.resolve()
-
-  abort()
-
-  const outcome = await waitForPromise(
-    drain,
-    500,
-    `${label} did not stop promptly after abort`,
-  )
-  expect(cancelReasons).toHaveLength(1)
-  expect(outcome.status).toBe('rejected')
-  if (outcome.status === 'rejected') {
-    expect((outcome.error as { name?: unknown }).name).toBe('AbortError')
-  }
-  return outcome
-}
-
-async function expectPausedAbortCancelsStream({
-  cancelReasons,
-  label,
-  stream,
-}: {
-  cancelReasons: unknown[]
-  label: string
-  stream: ShimStream
-}): Promise<IteratorResult<Record<string, unknown>>> {
-  const iterator = stream[Symbol.asyncIterator]()
-  const first = await waitForPromise(
-    iterator.next(),
-    500,
-    `${label} did not produce first stream event`,
-  )
-  expect(first.done).toBe(false)
-
-  stream.controller.abort()
-  await waitForPromise(
-    (async () => {
-      for (let i = 0; i < 10; i++) {
-        if (cancelReasons.length > 0) return
-        await Promise.resolve()
-      }
-      throw new Error(`${label} did not cancel source on controller abort`)
-    })(),
-    500,
-    `${label} did not cancel source on controller abort`,
-  )
-
-  const returned = await waitForPromise(
-    Promise.resolve(iterator.return?.()),
-    500,
-    `${label} did not return promptly after abort while paused`,
-  )
-  expect(cancelReasons).toHaveLength(1)
-  return returned as IteratorResult<Record<string, unknown>>
-}
-
-async function expectBufferedAbortRejectsNext({
-  expectedText,
-  label,
-  stream,
-}: {
-  expectedText?: string
-  label: string
-  stream: ShimStream
-}): Promise<void> {
-  const iterator = stream[Symbol.asyncIterator]()
-
-  try {
-    let firstDelta: Record<string, unknown> | undefined
-    for (let i = 0; i < 5; i++) {
-      const next = await waitForPromise(
-        iterator.next(),
-        500,
-        `${label} did not produce expected pre-abort events`,
-      )
-      expect(next.done).toBe(false)
-      if (next.value?.type === 'content_block_delta') {
-        firstDelta = next.value
-        break
-      }
-    }
-
-    expect(firstDelta).toBeDefined()
-    if (expectedText !== undefined) {
-      expect((firstDelta as { delta?: { text?: string } }).delta?.text).toBe(expectedText)
-    }
-
-    stream.controller.abort()
-    const afterAbort = await waitForPromise(
-      iterator.next().then(
-        value => ({ status: 'resolved' as const, value }),
-        error => ({ status: 'rejected' as const, error }),
-      ),
-      500,
-      `${label} did not stop after abort`,
-    )
-
-    if (afterAbort.status !== 'rejected') {
-      throw new Error(`${label} yielded after abort: ${JSON.stringify(afterAbort.value)}`)
-    }
-    expect((afterAbort.error as { name?: unknown }).name).toBe('AbortError')
-  } finally {
-    await Promise.resolve(iterator.return?.()).catch(() => {})
   }
 }
 
@@ -439,6 +254,8 @@ async function captureChatCompletionRequest(
 
 beforeEach(async () => {
   await acquireSharedMutationLock('openaiShim.test.ts')
+  restoreEnv = snapshotEnv(ENV_KEYS)
+  originalFetch = globalThis.fetch
   process.env.OPENAI_BASE_URL = 'http://example.test/v1'
   delete process.env.OPENAI_API_BASE
   process.env.OPENAI_API_KEY = 'test-key'
@@ -449,13 +266,13 @@ beforeEach(async () => {
   delete process.env.OPENAI_AUTH_HEADER
   delete process.env.OPENAI_AUTH_SCHEME
   delete process.env.OPENAI_AUTH_HEADER_VALUE
-  delete process.env.CLAUDE_CODE_USE_GITHUB
+  delete process.env.OPENCLAUDE_USE_GITHUB
   delete process.env.GITHUB_COPILOT_KEY
   delete process.env.GITHUB_ENTERPRISE_URL
   delete process.env.GITHUB_TOKEN
   delete process.env.GH_TOKEN
-  delete process.env.CLAUDE_CODE_USE_OPENAI
-  delete process.env.CLAUDE_CODE_USE_GEMINI
+  delete process.env.OPENCLAUDE_USE_OPENAI
+  delete process.env.OPENCLAUDE_USE_GEMINI
   delete process.env.GEMINI_API_KEY
   delete process.env.GOOGLE_API_KEY
   delete process.env.GEMINI_ACCESS_TOKEN
@@ -476,54 +293,14 @@ beforeEach(async () => {
   delete process.env.OPENGATEWAY_API_KEY
   delete process.env.OPENGATEWAY_BASE_URL
   delete process.env.OPENCODE_API_KEY
-  delete process.env.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED
-  delete process.env.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED_ID
-  delete process.env.CLAUDE_STREAM_IDLE_TIMEOUT_MS
+  delete process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED
+  delete process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED_ID
+  delete process.env.OPENCLAUDE_STREAM_IDLE_TIMEOUT_MS
   delete process.env.HICAP_API_KEY
 })
 afterEach(() => {
   try {
-    restoreEnv('OPENAI_BASE_URL', originalEnv.OPENAI_BASE_URL)
-    restoreEnv('OPENAI_API_BASE', originalEnv.OPENAI_API_BASE)
-    restoreEnv('OPENAI_API_KEY', originalEnv.OPENAI_API_KEY)
-    restoreEnv('OPENAI_API_KEYS', originalEnv.OPENAI_API_KEYS)
-    restoreEnv('OPENAI_MODEL', originalEnv.OPENAI_MODEL)
-    restoreEnv('OPENAI_API_FORMAT', originalEnv.OPENAI_API_FORMAT)
-    restoreEnv('OPENAI_AZURE_STYLE', originalEnv.OPENAI_AZURE_STYLE)
-    restoreEnv('OPENAI_AUTH_HEADER', originalEnv.OPENAI_AUTH_HEADER)
-    restoreEnv('OPENAI_AUTH_SCHEME', originalEnv.OPENAI_AUTH_SCHEME)
-    restoreEnv('OPENAI_AUTH_HEADER_VALUE', originalEnv.OPENAI_AUTH_HEADER_VALUE)
-    restoreEnv('CLAUDE_CODE_USE_GITHUB', originalEnv.CLAUDE_CODE_USE_GITHUB)
-    restoreEnv('GITHUB_COPILOT_KEY', originalEnv.GITHUB_COPILOT_KEY)
-    restoreEnv('GITHUB_ENTERPRISE_URL', originalEnv.GITHUB_ENTERPRISE_URL)
-    restoreEnv('GITHUB_TOKEN', originalEnv.GITHUB_TOKEN)
-    restoreEnv('GH_TOKEN', originalEnv.GH_TOKEN)
-    restoreEnv('CLAUDE_CODE_USE_OPENAI', originalEnv.CLAUDE_CODE_USE_OPENAI)
-    restoreEnv('CLAUDE_CODE_USE_GEMINI', originalEnv.CLAUDE_CODE_USE_GEMINI)
-    restoreEnv('GEMINI_API_KEY', originalEnv.GEMINI_API_KEY)
-    restoreEnv('GOOGLE_API_KEY', originalEnv.GOOGLE_API_KEY)
-    restoreEnv('GEMINI_ACCESS_TOKEN', originalEnv.GEMINI_ACCESS_TOKEN)
-    restoreEnv('GEMINI_AUTH_MODE', originalEnv.GEMINI_AUTH_MODE)
-    restoreEnv('GEMINI_BASE_URL', originalEnv.GEMINI_BASE_URL)
-    restoreEnv('GEMINI_MODEL', originalEnv.GEMINI_MODEL)
-    restoreEnv('GOOGLE_CLOUD_PROJECT', originalEnv.GOOGLE_CLOUD_PROJECT)
-    restoreEnv('ANTHROPIC_CUSTOM_HEADERS', originalEnv.ANTHROPIC_CUSTOM_HEADERS)
-    restoreEnv('NVIDIA_API_KEY', originalEnv.NVIDIA_API_KEY)
-    restoreEnv('NVIDIA_NIM', originalEnv.NVIDIA_NIM)
-    restoreEnv('MINIMAX_API_KEY', originalEnv.MINIMAX_API_KEY)
-    restoreEnv('BNKR_API_KEY', originalEnv.BNKR_API_KEY)
-    restoreEnv('BANKR_BASE_URL', originalEnv.BANKR_BASE_URL)
-    restoreEnv('BANKR_MODEL', originalEnv.BANKR_MODEL)
-    restoreEnv('OPENROUTER_API_KEY', originalEnv.OPENROUTER_API_KEY)
-    restoreEnv('DEEPSEEK_API_KEY', originalEnv.DEEPSEEK_API_KEY)
-    restoreEnv('MIMO_API_KEY', originalEnv.MIMO_API_KEY)
-    restoreEnv('OPENGATEWAY_API_KEY', originalEnv.OPENGATEWAY_API_KEY)
-    restoreEnv('OPENGATEWAY_BASE_URL', originalEnv.OPENGATEWAY_BASE_URL)
-    restoreEnv('OPENCODE_API_KEY', originalEnv.OPENCODE_API_KEY)
-    restoreEnv('CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED', originalEnv.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED)
-    restoreEnv('CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED_ID', originalEnv.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED_ID)
-    restoreEnv('CLAUDE_STREAM_IDLE_TIMEOUT_MS', originalEnv.CLAUDE_STREAM_IDLE_TIMEOUT_MS)
-    restoreEnv('HICAP_API_KEY', originalEnv.HICAP_API_KEY)
+    restoreEnv()
     globalThis.fetch = originalFetch
     _clearRegistryForTesting()
     ensureIntegrationsLoaded()
@@ -1019,7 +796,7 @@ test('applies descriptor static headers before client and request headers', asyn
     },
   })
 
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_BASE_URL = 'https://shim-header-test.example/v1'
   process.env.OPENAI_MODEL = 'shim-test-model'
 
@@ -1083,7 +860,7 @@ test('opengateway sends Accept-Encoding: identity header on chat requests', asyn
 
   registerGateway({
     id: 'gitlawb-opengateway-test',
-    label: 'Gitlawb Opengateway',
+    label: 'Twigpine OpenGateway',
     category: 'aggregating',
     defaultBaseUrl: 'https://opengateway.gitlawb.com/v1/xiaomi-mimo',
     defaultModel: 'mimo-v2.5-pro',
@@ -1111,7 +888,7 @@ test('opengateway sends Accept-Encoding: identity header on chat requests', asyn
     },
   })
 
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_BASE_URL = 'https://opengateway.gitlawb.com/v1/xiaomi-mimo'
   process.env.OPENAI_MODEL = 'mimo-v2.5-pro'
 
@@ -1162,7 +939,7 @@ test('opengateway sends Accept-Encoding: identity header on chat requests', asyn
 })
 
 test('uses direct GitHub Copilot Enterprise key for shim authentication', async () => {
-  process.env.CLAUDE_CODE_USE_GITHUB = '1'
+  process.env.OPENCLAUDE_USE_GITHUB = '1'
   process.env.GITHUB_COPILOT_KEY = 'enterprise-direct-key'
   process.env.GITHUB_ENTERPRISE_URL = 'https://github.mycompany.com'
   delete process.env.OPENAI_API_KEY
@@ -1177,7 +954,7 @@ test('uses direct GitHub Copilot Enterprise key for shim authentication', async 
 })
 
 test('direct GitHub Copilot key wins over stale OpenAI key', async () => {
-  process.env.CLAUDE_CODE_USE_GITHUB = '1'
+  process.env.OPENCLAUDE_USE_GITHUB = '1'
   process.env.GITHUB_COPILOT_KEY = 'enterprise-direct-key'
   process.env.GITHUB_ENTERPRISE_URL = 'https://github.mycompany.com'
   process.env.OPENAI_API_KEY = 'stale-openai-key'
@@ -1197,7 +974,7 @@ test('direct GitHub Copilot key wins over stale OpenAI key', async () => {
 
 test('OpenAI-compatible stream rejects with idle timeout when it stalls after a chunk', async () => {
   await getStreamIdleTestApi('stream-idle-openai-stall')
-  process.env.CLAUDE_STREAM_IDLE_TIMEOUT_MS = '25'
+  process.env.OPENCLAUDE_STREAM_IDLE_TIMEOUT_MS = '25'
   const stalled = makeStallingResponse(
     makeOpenAIStreamFrame({ role: 'assistant', content: 'partial' }),
   )
@@ -1242,7 +1019,7 @@ test('OpenAI-compatible stream rejects with idle timeout when it stalls after a 
 
 test('OpenAI-compatible stream keeps slow active chunks alive under the idle timeout', async () => {
   await getStreamIdleTestApi('stream-idle-openai-active')
-  process.env.CLAUDE_STREAM_IDLE_TIMEOUT_MS = '500'
+  process.env.OPENCLAUDE_STREAM_IDLE_TIMEOUT_MS = '500'
   const startedAt = Date.now()
   const encoder = new TextEncoder()
   const chunks = makeStreamChunks([
@@ -1394,7 +1171,7 @@ test('keeps max_completion_tokens for non-local non-github providers', async () 
 test('uses route-specific credential env vars for descriptor-backed openai-compatible routes', async () => {
   let capturedHeaders: Headers | undefined
 
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_BASE_URL = 'https://openrouter.ai/api/v1'
   process.env.OPENROUTER_API_KEY = 'or-route-key'
   delete process.env.OPENAI_API_KEY
@@ -1739,7 +1516,7 @@ test('uses GEMINI_ACCESS_TOKEN for Gemini OpenAI-compatible requests', async () 
   let capturedProject: string | null = null
   let requestUrl: string | undefined
 
-  process.env.CLAUDE_CODE_USE_GEMINI = '1'
+  process.env.OPENCLAUDE_USE_GEMINI = '1'
   process.env.GEMINI_AUTH_MODE = 'access-token'
   process.env.GEMINI_ACCESS_TOKEN = 'gemini-access-token'
   process.env.GOOGLE_CLOUD_PROJECT = 'gemini-project'
@@ -1809,7 +1586,7 @@ test('uses GEMINI_ACCESS_TOKEN for Gemini OpenAI-compatible requests', async () 
 test('uses NVIDIA_API_KEY for NVIDIA NIM requests without OPENAI_API_KEY', async () => {
   let capturedAuthorization: string | null = null
 
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.NVIDIA_NIM = '1'
   process.env.OPENAI_BASE_URL = 'https://integrate.api.nvidia.com/v1'
   process.env.OPENAI_MODEL = 'nvidia/llama-3.1-nemotron-70b-instruct'
@@ -1863,7 +1640,7 @@ test('uses NVIDIA_API_KEY for NVIDIA NIM requests without OPENAI_API_KEY', async
 test('does not use stale NVIDIA_API_KEY for non-NVIDIA OpenAI-compatible routes', async () => {
   let capturedAuthorization: string | null = null
 
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.NVIDIA_NIM = '1'
   process.env.OPENAI_BASE_URL = 'https://openrouter.ai/api/v1'
   process.env.OPENAI_MODEL = 'openai/gpt-5-mini'
@@ -1913,7 +1690,7 @@ test('does not use stale NVIDIA_API_KEY for non-NVIDIA OpenAI-compatible routes'
 test('does not use MINIMAX_API_KEY for non-MiniMax OpenAI-compatible routes', async () => {
   let capturedAuthorization: string | null = null
 
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_BASE_URL = 'https://openrouter.ai/api/v1'
   process.env.OPENAI_MODEL = 'openai/gpt-5-mini'
   process.env.MINIMAX_API_KEY = 'minimax-live-key'
@@ -1963,7 +1740,7 @@ test('xiaomi mimo route uses api-key auth header and max_completion_tokens', asy
   let capturedHeaders: Record<string, string> | undefined
   let capturedBody: Record<string, unknown> | undefined
 
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_BASE_URL = 'https://api.xiaomimimo.com/v1'
   process.env.OPENAI_MODEL = 'mimo-v2.5-pro'
   process.env.MIMO_API_KEY = 'mimo-live-key'
@@ -2013,7 +1790,7 @@ test('xiaomi mimo token plan uses raw api-key and OpenAI-compatible reasoning_ef
   let capturedHeaders: Record<string, string> | undefined
   let capturedBody: Record<string, unknown> | undefined
 
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_BASE_URL = 'https://token-plan-sgp.xiaomimimo.com/v1'
   process.env.OPENAI_MODEL = 'mimo-v2.5-pro'
   process.env.MIMO_API_KEY = 'mimo-token-key'
@@ -2049,11 +1826,36 @@ test('xiaomi mimo token plan uses raw api-key and OpenAI-compatible reasoning_ef
 })
 
 test.each([
+  ['https://opencode.ai/zen/v1', 'minimax-m3.1-flash-free'],
+  ['https://opencode.ai/zen/v1', 'minimax-m3'],
+  ['https://openrouter.ai/api/v1', 'minimax/minimax-m3.1-flash:free'],
+])('MiniMax gateway %s preserves the explicit model ID %s at HTTP boundary', async (baseURL, model) => {
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
+  process.env.OPENAI_BASE_URL = baseURL
+  process.env.OPENAI_MODEL = model
+  process.env.OPENAI_API_KEY = 'gateway-fixture-key'
+  let capturedURL = ''
+  let body: Record<string, unknown> = {}
+  globalThis.fetch = (async (input, init) => {
+    capturedURL = String(input)
+    body = JSON.parse(String(init?.body))
+    return makeChatCompletionResponse(model)
+  }) as unknown as FetchType
+  const client = createOpenAIShimClient({}) as OpenAIShimClient
+  await client.beta.messages.create({ model, messages: [{ role: 'user', content: 'hello' }], max_tokens: 32, stream: false })
+  expect(capturedURL).toBe(`${baseURL}/chat/completions`)
+  expect(body.model).toBe(model)
+  expect(body.thinking).not.toEqual({ type: 'disabled' })
+  expect(body.reasoning_effort).not.toBe('none')
+})
+
+test.each([
   'minimax-m3',
-  'minimax-m2.7',
-  'qwen3.7-max',
+  'claude-haiku-5-5',
   'qwen3.7-plus',
-  'qwen3.6-plus',
+  'qwen3.8-max',
+  'qwen3.8-flash',
+  'qwen4-max',
 ])('opencode go %s direct env routing ignores stale custom auth and uses the Anthropic Messages request contract', async model => {
   let capturedUrl = ''
   let capturedHeaders: Headers | undefined
@@ -2062,7 +1864,7 @@ test.each([
   process.env.OPENAI_BASE_URL = 'https://opencode.ai/zen/go/v1'
   delete process.env.OPENAI_API_KEY
   process.env.OPENAI_MODEL = model
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENCODE_API_KEY = 'fake-opencode-key'
   process.env.OPENAI_AUTH_HEADER = 'Authorization'
   process.env.OPENAI_AUTH_SCHEME = 'bearer'
@@ -2134,7 +1936,7 @@ test.each([
 test('opencode go sends required session and product identity headers', async () => {
   process.env.OPENAI_BASE_URL = 'https://opencode.ai/zen/go/v1'
   process.env.OPENAI_MODEL = 'mimo-v2.5-pro'
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENCODE_API_KEY = 'fake-opencode-key'
   delete process.env.OPENAI_API_KEY
 
@@ -2164,7 +1966,7 @@ test('opencode go messages endpoint keeps its session while rotating raw x-api-k
   delete process.env.OPENAI_API_KEY
   delete process.env.OPENAI_API_KEYS
   process.env.OPENAI_MODEL = 'minimax-m3'
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENCODE_API_KEY = 'fake-opencode-a,fake-opencode-b'
 
   globalThis.fetch = (async (input, init) => {
@@ -2229,7 +2031,7 @@ test('opencode go messages endpoint keeps its session while rotating raw x-api-k
   }
 })
 
-test('gitlawb opengateway provider flag sends OPENGATEWAY_API_KEY as bearer auth despite stale generic base URL', async () => {
+test('twigpine opengateway provider flag sends OPENGATEWAY_API_KEY as bearer auth despite stale generic base URL', async () => {
   process.env.OPENAI_BASE_URL = 'https://api.openai.com/v1'
   process.env.OPENAI_MODEL = 'gpt-5.5'
   process.env.OPENGATEWAY_API_KEY = 'fake-ogw-key'
@@ -2240,11 +2042,11 @@ test('gitlawb opengateway provider flag sends OPENGATEWAY_API_KEY as bearer auth
 
   const captured = await captureChatCompletionRequest()
 
-  expect(captured.url).toBe('https://opengateway.gitlawb.com/v1/chat/completions')
+  expect(captured.url).toBe('https://api.twigpine.com/v1/chat/completions')
   expect(captured.authorization).toBe('Bearer fake-ogw-key')
 })
 
-test('gitlawb opengateway provider flag accepts OPENAI_API_KEY compatibility fallback', async () => {
+test('twigpine opengateway provider flag accepts OPENAI_API_KEY compatibility fallback', async () => {
   delete process.env.OPENAI_BASE_URL
   delete process.env.OPENGATEWAY_API_KEY
   process.env.OPENAI_API_KEY = 'fake-openai-fallback'
@@ -2257,7 +2059,7 @@ test('gitlawb opengateway provider flag accepts OPENAI_API_KEY compatibility fal
   expect(captured.authorization).toBe('Bearer fake-openai-fallback')
 })
 
-test('gitlawb opengateway provider flag sends OPENAI_API_KEY fallback despite stale generic base URL', async () => {
+test('twigpine opengateway provider flag sends OPENAI_API_KEY fallback despite stale generic base URL', async () => {
   process.env.OPENAI_BASE_URL = 'https://api.openai.com/v1'
   process.env.OPENAI_API_KEY = 'fake-openai-fallback'
   delete process.env.OPENGATEWAY_API_KEY
@@ -2267,11 +2069,11 @@ test('gitlawb opengateway provider flag sends OPENAI_API_KEY fallback despite st
 
   const captured = await captureChatCompletionRequest()
 
-  expect(captured.url).toBe('https://opengateway.gitlawb.com/v1/chat/completions')
+  expect(captured.url).toBe('https://api.twigpine.com/v1/chat/completions')
   expect(captured.authorization).toBe('Bearer fake-openai-fallback')
 })
 
-test('gitlawb opengateway provider flag trims OPENGATEWAY_API_KEY before bearer auth', async () => {
+test('twigpine opengateway provider flag trims OPENGATEWAY_API_KEY before bearer auth', async () => {
   process.env.OPENGATEWAY_API_KEY = ' fake-ogw-key '
   delete process.env.OPENAI_API_KEY
 
@@ -2283,7 +2085,7 @@ test('gitlawb opengateway provider flag trims OPENGATEWAY_API_KEY before bearer 
   expect(captured.authorization).toBe('Bearer fake-ogw-key')
 })
 
-test('gitlawb opengateway provider flag ignores blank OPENGATEWAY_API_KEY and uses OPENAI_API_KEY fallback', async () => {
+test('twigpine opengateway provider flag ignores blank OPENGATEWAY_API_KEY and uses OPENAI_API_KEY fallback', async () => {
   process.env.OPENGATEWAY_API_KEY = '   '
   process.env.OPENAI_API_KEY = 'fake-openai-fallback'
 
@@ -2295,7 +2097,7 @@ test('gitlawb opengateway provider flag ignores blank OPENGATEWAY_API_KEY and us
   expect(captured.authorization).toBe('Bearer fake-openai-fallback')
 })
 
-test('gitlawb opengateway provider flag sends OPENGATEWAY_API_KEY to OPENGATEWAY_BASE_URL override', async () => {
+test('twigpine opengateway provider flag sends OPENGATEWAY_API_KEY to OPENGATEWAY_BASE_URL override', async () => {
   process.env.OPENGATEWAY_BASE_URL = 'http://localhost:8181/v1'
   process.env.OPENGATEWAY_API_KEY = 'fake-ogw-key'
   delete process.env.OPENAI_API_KEY
@@ -2309,7 +2111,7 @@ test('gitlawb opengateway provider flag sends OPENGATEWAY_API_KEY to OPENGATEWAY
   expect(captured.authorization).toBe('Bearer fake-ogw-key')
 })
 
-test('gitlawb opengateway provider flag sends OPENGATEWAY_API_KEY to custom OPENAI_BASE_URL fallback', async () => {
+test('twigpine opengateway provider flag sends OPENGATEWAY_API_KEY to custom OPENAI_BASE_URL fallback', async () => {
   process.env.OPENAI_BASE_URL = 'http://localhost:8181/v1'
   process.env.OPENGATEWAY_API_KEY = 'fake-ogw-key'
   delete process.env.OPENGATEWAY_BASE_URL
@@ -2324,7 +2126,7 @@ test('gitlawb opengateway provider flag sends OPENGATEWAY_API_KEY to custom OPEN
   expect(captured.authorization).toBe('Bearer fake-ogw-key')
 })
 
-test('gitlawb opengateway provider flag prefers OPENGATEWAY_API_KEY over generic OPENAI_API_KEY for custom base URL', async () => {
+test('twigpine opengateway provider flag prefers OPENGATEWAY_API_KEY over generic OPENAI_API_KEY for custom base URL', async () => {
   process.env.OPENGATEWAY_BASE_URL = 'http://localhost:8181/v1'
   process.env.OPENGATEWAY_API_KEY = 'fake-ogw-key'
   process.env.OPENAI_API_KEY = 'fake-generic-openai-key'
@@ -2338,14 +2140,14 @@ test('gitlawb opengateway provider flag prefers OPENGATEWAY_API_KEY over generic
   expect(captured.authorization).toBe('Bearer fake-ogw-key')
 })
 
-test('gitlawb opengateway stored provider profile key becomes bearer auth', async () => {
+test('twigpine opengateway stored provider profile key becomes bearer auth', async () => {
   delete process.env.OPENAI_API_KEY
   delete process.env.OPENGATEWAY_API_KEY
 
   applyProviderProfileToProcessEnv({
     id: 'stored-opengateway',
     provider: 'gitlawb-opengateway',
-    name: 'Gitlawb Opengateway',
+    name: 'Twigpine OpenGateway',
     baseUrl: 'https://opengateway.gitlawb.com/v1',
     model: 'mimo-v2.5-pro',
     apiKey: 'fake-profile-key',
@@ -2357,7 +2159,7 @@ test('gitlawb opengateway stored provider profile key becomes bearer auth', asyn
 })
 
 test('openai route still sends OPENAI_API_KEY as bearer auth', async () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_BASE_URL = 'https://api.openai.com/v1'
   process.env.OPENAI_MODEL = 'gpt-5.5'
   process.env.OPENAI_API_KEY = 'fake-openai-key'
@@ -2370,7 +2172,7 @@ test('openai route still sends OPENAI_API_KEY as bearer auth', async () => {
 test('does not use BNKR_API_KEY for non-Bankr OpenAI-compatible routes', async () => {
   let capturedAuthorization: string | null = null
 
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_BASE_URL = 'https://openrouter.ai/api/v1'
   process.env.OPENAI_MODEL = 'openai/gpt-5-mini'
   process.env.BNKR_API_KEY = 'bankr-live-key'
@@ -2547,7 +2349,7 @@ test.each([
   ['null', null],
   ['[]', []],
 ])(
-  'preserves malformed Bash JSON literals as parsed values in non-streaming responses: %s',
+  'preserves non-object Bash JSON literals as parsed values in non-streaming responses: %s',
   async (argumentsValue, expectedInput) => {
     globalThis.fetch = (async (_input, _init) => {
       return new Response(
@@ -2673,7 +2475,7 @@ test('keeps terminal empty Bash tool arguments invalid in non-streaming response
 
 // Extraction seam: streamed tool normalization | schema and tool conversion.
 
-test('preserves raw input for unknown plain string tool arguments', async () => {
+test('normalizes unknown plain string tool arguments to empty object input', async () => {
   globalThis.fetch = (async (_input, _init) => {
     return new Response(
       JSON.stringify({
@@ -3634,7 +3436,7 @@ test('generic OpenAI-compatible providers do not echo reasoning_content on assis
 })
 
 test('gateway-routed DeepSeek models inherit descriptor-backed reasoning and token shaping', async () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_BASE_URL = 'https://openrouter.ai/api/v1'
   process.env.OPENAI_API_KEY = 'sk-openrouter-test'
 
@@ -5002,3 +4804,84 @@ test('JSON fallback: empty tool_calls does not block raw-text recovery on array 
     name: 'Bash',
   })
 })
+
+for (const contentShape of ['string', 'array'] as const) {
+  test.each([
+    ['https://api.deepseek.com/v1', 'deepseek-v4-flash', '', 'Tool-call reasoning.'],
+    ['https://api.moonshot.cn/v1', 'kimi-k2.5', '', 'Tool-call reasoning.'],
+    ['https://api.xiaomimimo.com/v1', 'mimo-v2.5-pro', undefined, 'Tool-call reasoning.'],
+    ['https://api.openai.com/v1', 'gpt-4o', undefined, undefined],
+  ] as const)(`replays ${contentShape} assistant history with provider reasoning policy (%s)`, async (
+    baseUrl, model, fallback, reasoning,
+  ) => {
+    process.env.OPENAI_BASE_URL = baseUrl
+    process.env.OPENAI_MODEL = model
+    const bodies: Array<Record<string, unknown>> = []
+    globalThis.fetch = (async (_input, init) => {
+      bodies.push(JSON.parse(String(init?.body)))
+      return new Response(JSON.stringify({
+        id: 'chatcmpl-reasoning-history',
+        model,
+        choices: [{ message: { role: 'assistant', content: 'done' }, finish_reason: 'stop' }],
+      }), { headers: { 'Content-Type': 'application/json' } })
+    }) as FetchType
+    const text = (value: string) => contentShape === 'string'
+      ? value
+      : [{ type: 'text', text: value }]
+    const client = createOpenAIShimClient({}) as OpenAIShimClient
+    const history = [
+      { role: 'user', content: 'Start' },
+      { role: 'assistant', content: text('Earlier reply') },
+      { role: 'user', content: 'Inspect the file' },
+      { role: 'assistant', content: text('Checking now') },
+      {
+        role: 'assistant',
+        content: [
+          { type: 'thinking', thinking: 'Tool-call reasoning.' },
+          { type: 'tool_use', id: 'call_history', name: 'Read', input: { file_path: 'README.md' } },
+        ],
+      },
+      { role: 'assistant', content: text('Still checking') },
+      {
+        role: 'assistant',
+        content: [
+          { type: 'thinking', thinking: 'Additional reasoning.' },
+          { type: 'text', text: 'Ready' },
+        ],
+      },
+      {
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: 'call_history', content: 'File contents' }],
+      },
+      { role: 'user', content: 'Stop and continue with a different question' },
+      { role: 'assistant', content: text('[Tool execution interrupted by user]') },
+      { role: 'user', content: 'Continue' },
+    ]
+    await client.beta.messages.create({ model, messages: history, max_tokens: 32, stream: false })
+
+    expect(bodies).toHaveLength(1)
+    const messages = bodies[0]?.messages as Array<Record<string, unknown>>
+    const assistants = messages.filter(message => message.role === 'assistant')
+    expect(assistants).toHaveLength(3)
+    expect(assistants.map(message => message.content)).toEqual([
+      'Earlier reply',
+      'Checking now\nStill checking\nReady',
+      '[Tool execution interrupted by user]',
+    ])
+    expect(assistants.map(message => message.reasoning_content)).toEqual([
+      fallback, reasoning === undefined ? undefined : `${reasoning}\nAdditional reasoning.`, fallback,
+    ])
+    expect(assistants[1]?.tool_calls).toEqual([{
+      id: 'call_history', type: 'function',
+      function: { name: 'Read', arguments: '{"file_path":"README.md"}' },
+    }])
+    expect(messages.find(message => message.role === 'tool')).toMatchObject({
+      tool_call_id: 'call_history', content: 'File contents',
+    })
+    if (fallback === undefined) {
+      expect(assistants[0]).not.toHaveProperty('reasoning_content')
+      expect(assistants[2]).not.toHaveProperty('reasoning_content')
+    }
+    if (reasoning === undefined) expect(assistants[1]).not.toHaveProperty('reasoning_content')
+  })
+}

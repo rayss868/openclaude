@@ -6,7 +6,9 @@ import * as debugNs from '../../utils/debug.js'
 import { getProxyFetchOptions, _resetKeepAliveForTesting } from '../../utils/proxy.js'
 import * as realSettingsModule from '../../utils/settings/settings.js'
 import { markOpenAIRequestNonReplayable } from './openaiErrorClassification.js'
+import { PROVIDER_SELECTION_FLAGS } from '../../utils/providerSelectionFlags.js'
 type ProvidersModule = typeof import('../../utils/model/providers.js')
+type FastModeModule = typeof import('../../utils/fastMode.js')
 
 // Helper to build a mock APIError with specific headers
 function makeError(headers: Record<string, string>): APIError {
@@ -22,7 +24,9 @@ function makeError(headers: Record<string, string>): APIError {
 // Save/restore env vars between tests
 const originalEnv = { ...process.env }
 const originalDebugModule = { ...debugNs }
+const originalSleepModule = { ...sleepNs }
 let originalProvidersModule: ProvidersModule | undefined
+let originalFastModeModule: FastModeModule | undefined
 
 const envKeys = [
   'CLAUDE_CODE_USE_OPENAI',
@@ -63,15 +67,22 @@ afterEach(() => {
       mock.module('src/utils/model/providers.js', () => originalProvidersModule!)
     }
     mock.module('src/utils/debug.js', () => originalDebugModule)
+    mock.module('src/utils/sleep.js', () => originalSleepModule)
+    if (originalFastModeModule) {
+      mock.module('src/utils/fastMode.js', () => originalFastModeModule!)
+    }
   } finally {
     releaseSharedMutationLock()
   }
 })
 
 async function importActualProviders(): Promise<ProvidersModule> {
-  return import(
-    `../../utils/model/providers.ts?withRetryActual=${Date.now()}-${Math.random()}`
-  )
+  // Bun repoints module namespaces when mocked; keep the original exports.
+  return {
+    ...await import(
+      `../../utils/model/providers.ts?withRetryActual=${Date.now()}-${Math.random()}`
+    ),
+  }
 }
 
 async function importFreshWithRetryModule(
@@ -120,9 +131,11 @@ async function importFreshWithRetryModule(
     getInitialSettings: () => ({}),
   }))
   if (options.forceFastMode) {
-    const realFastMode = await import('../../utils/fastMode.js')
+    originalFastModeModule ??= {
+      ...(await import('../../utils/fastMode.js')),
+    }
     mock.module('src/utils/fastMode.js', () => ({
-      ...realFastMode,
+      ...originalFastModeModule!,
       isFastModeEnabled: () => true,
     }))
   }
@@ -435,6 +448,25 @@ describe('abort retry classification', () => {
 })
 
 describe('OpenAI-compatible retry classification', () => {
+  test.each([401, 403])('remote native auth %i still retries despite a no-retry header', async status => {
+    process.env.OPENCLAUDE_REMOTE = '1'
+    process.env.OPENCLAUDE_RETRY_DELAY_MS = '1'
+    const { withRetry } = await importFreshWithRetryModule('firstParty')
+    let attempts = 0
+    const result = await drainAsyncGenerator(withRetry(
+      async () => ({} as Anthropic),
+      async () => {
+        if (++attempts === 1) {
+          throw APIError.generate(status, undefined, 'Infrastructure auth unavailable', new Headers({ 'x-should-retry': 'false' }))
+        }
+        return 'ok'
+      },
+      { maxRetries: 1, model: 'test-model', thinkingConfig: { type: 'disabled' } },
+    ))
+    expect(result).toBe('ok')
+    expect(attempts).toBe(2)
+  })
+
   test('does not retry request timeouts marked as non-replayable', async () => {
     process.env.OPENCLAUDE_RETRY_DELAY_MS = '1'
     const { CannotRetryError, withRetry } =
@@ -877,7 +909,7 @@ describe('getRateLimitResetDelayMs - Anthropic (firstParty)', () => {
 
 describe('getRateLimitResetDelayMs - OpenAI provider', () => {
   test('reads x-ratelimit-reset-requests duration string', async () => {
-    process.env.CLAUDE_CODE_USE_OPENAI = '1'
+    process.env.OPENCLAUDE_USE_OPENAI = '1'
     const { getRateLimitResetDelayMs } =
       await importFreshWithRetryModule('openai')
     const error = makeError({ 'x-ratelimit-reset-requests': '30s' })
@@ -886,7 +918,7 @@ describe('getRateLimitResetDelayMs - OpenAI provider', () => {
   })
 
   test('reads x-ratelimit-reset-tokens and picks the larger delay', async () => {
-    process.env.CLAUDE_CODE_USE_OPENAI = '1'
+    process.env.OPENCLAUDE_USE_OPENAI = '1'
     const { getRateLimitResetDelayMs } =
       await importFreshWithRetryModule('openai')
     const error = makeError({
@@ -899,7 +931,7 @@ describe('getRateLimitResetDelayMs - OpenAI provider', () => {
   })
 
   test('returns null when no openai rate limit headers present', async () => {
-    process.env.CLAUDE_CODE_USE_OPENAI = '1'
+    process.env.OPENCLAUDE_USE_OPENAI = '1'
     const { getRateLimitResetDelayMs } =
       await importFreshWithRetryModule('openai')
     const error = makeError({})
@@ -907,7 +939,7 @@ describe('getRateLimitResetDelayMs - OpenAI provider', () => {
   })
 
   test('works for github provider too', async () => {
-    process.env.CLAUDE_CODE_USE_GITHUB = '1'
+    process.env.OPENCLAUDE_USE_GITHUB = '1'
     const { getRateLimitResetDelayMs } =
       await importFreshWithRetryModule('github')
     const error = makeError({ 'x-ratelimit-reset-requests': '5s' })
@@ -917,7 +949,7 @@ describe('getRateLimitResetDelayMs - OpenAI provider', () => {
 
 describe('getRateLimitResetDelayMs - providers without reset headers', () => {
   test('returns null for bedrock', async () => {
-    process.env.CLAUDE_CODE_USE_BEDROCK = '1'
+    process.env.OPENCLAUDE_USE_BEDROCK = '1'
     const { getRateLimitResetDelayMs } =
       await importFreshWithRetryModule('bedrock')
     const error = makeError({ 'anthropic-ratelimit-unified-reset': String(Math.floor(Date.now() / 1000) + 60) })
@@ -926,7 +958,7 @@ describe('getRateLimitResetDelayMs - providers without reset headers', () => {
   })
 
   test('returns null for vertex', async () => {
-    process.env.CLAUDE_CODE_USE_VERTEX = '1'
+    process.env.OPENCLAUDE_USE_VERTEX = '1'
     const { getRateLimitResetDelayMs } =
       await importFreshWithRetryModule('vertex')
     const error = makeError({})
@@ -1007,7 +1039,7 @@ describe('persistent retry cap', () => {
     // UNATTENDED_RETRY feature must be enabled via `bun test --feature=UNATTENDED_RETRY`
     // (see package.json), and the env var must be truthy, otherwise
     // isPersistentRetryEnabled() returns false and the cap never triggers.
-    process.env.CLAUDE_CODE_UNATTENDED_RETRY = '1'
+    process.env.OPENCLAUDE_UNATTENDED_RETRY = '1'
     const retryModule = await importFreshWithRetryModule('firstParty')
         const { CannotRetryError, withRetry, _PERSISTENT_MAX_ATTEMPTS_FOR_TEST, isPersistentRetryEnabled } = retryModule
     expect(_PERSISTENT_MAX_ATTEMPTS_FOR_TEST).toBe(100)
@@ -1034,7 +1066,7 @@ describe('persistent retry cap', () => {
     await expect(runRetries()).rejects.toBeInstanceOf(CannotRetryError)
     // isPersistentRetryEnabled() checks the real Bun compile-time feature gate.
     // Without --feature=UNATTENDED_RETRY, it returns false and only 1 call is made.
-    // With the flag and CLAUDE_CODE_UNATTENDED_RETRY=1, the cap triggers after 101 calls.
+    // With the flag and OPENCLAUDE_UNATTENDED_RETRY=1, the cap triggers after 101 calls.
     const expectedCalls = isPersistentRetryEnabled() ? 101 : 1
     expect(operation).toHaveBeenCalledTimes(expectedCalls)
   })

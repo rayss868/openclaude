@@ -3,16 +3,28 @@ import {
   acquireSharedMutationLock,
   releaseSharedMutationLock,
 } from '../test/sharedMutationLock.js'
+import {
+  getAllowedSettingSources,
+  getFlagSettingsInline,
+  setAllowedSettingSources,
+  setFlagSettingsInline,
+} from '../bootstrap/state.js'
 import { resetSettingsCache } from './settings/settingsCache.js'
 
+const realProvidersModule = await import(
+  `./model/providers.js?real=${Date.now()}-${Math.random()}`
+)
+const realProviders = { ...realProvidersModule }
+
 const ENV_KEYS = [
-  'CLAUDE_CODE_USE_OPENAI',
-  'CLAUDE_CODE_USE_GEMINI',
-  'CLAUDE_CODE_USE_GITHUB',
-  'CLAUDE_CODE_USE_MISTRAL',
-  'CLAUDE_CODE_USE_BEDROCK',
-  'CLAUDE_CODE_USE_VERTEX',
-  'CLAUDE_CODE_USE_FOUNDRY',
+  'ANTHROPIC_BASE_URL',
+  'OPENCLAUDE_USE_OPENAI',
+  'OPENCLAUDE_USE_GEMINI',
+  'OPENCLAUDE_USE_GITHUB',
+  'OPENCLAUDE_USE_MISTRAL',
+  'OPENCLAUDE_USE_BEDROCK',
+  'OPENCLAUDE_USE_VERTEX',
+  'OPENCLAUDE_USE_FOUNDRY',
   'OPENAI_BASE_URL',
   'OPENAI_API_BASE',
   'OPENAI_MODEL',
@@ -25,7 +37,8 @@ const ENV_KEYS = [
   'ANTHROPIC_DEFAULT_SONNET_MODEL_SUPPORTED_CAPABILITIES',
   'ANTHROPIC_DEFAULT_HAIKU_MODEL',
   'ANTHROPIC_DEFAULT_HAIKU_MODEL_SUPPORTED_CAPABILITIES',
-  'CLAUDE_CODE_DISABLE_THINKING',
+  'OPENCLAUDE_DISABLE_ADAPTIVE_THINKING',
+  'OPENCLAUDE_DISABLE_THINKING',
   'USER_TYPE',
 ]
 
@@ -43,6 +56,8 @@ beforeEach(async () => {
 afterEach(() => {
   try {
     mock.restore()
+    // mock.restore() does not unregister Bun's process-global module mocks.
+    mock.module('./model/providers.js', () => realProviders)
     for (const key of ENV_KEYS) {
       if (originalEnv[key] === undefined) {
         delete process.env[key]
@@ -56,13 +71,14 @@ afterEach(() => {
   }
 })
 
-async function importFreshThinkingModule() {
+async function importFreshThinkingModule(
+  provider: ReturnType<typeof realProviders.getAPIProvider> = 'openai',
+) {
   mock.restore()
-  const originalProviders = await import('./model/providers.js')
   mock.module('./model/providers.js', () => {
     return {
-      ...originalProviders,
-      getAPIProvider: () => 'openai',
+      ...realProviders,
+      getAPIProvider: () => provider,
     }
   })
   const nonce = `${Date.now()}-${Math.random()}`
@@ -71,7 +87,7 @@ async function importFreshThinkingModule() {
 
 describe('modelSupportsThinking — Z.AI GLM', () => {
   test('enables thinking for exact GLM models on api.z.ai', async () => {
-    process.env.CLAUDE_CODE_USE_OPENAI = '1'
+    process.env.OPENCLAUDE_USE_OPENAI = '1'
     process.env.OPENAI_BASE_URL = 'https://api.z.ai/api/coding/paas/v4'
     const { modelSupportsThinking } = await importFreshThinkingModule()
 
@@ -89,7 +105,7 @@ describe('modelSupportsThinking — Z.AI GLM', () => {
   })
 
   test('does not enable GLM thinking on non-Z.AI OpenAI-compatible endpoints', async () => {
-    process.env.CLAUDE_CODE_USE_OPENAI = '1'
+    process.env.OPENCLAUDE_USE_OPENAI = '1'
     process.env.OPENAI_BASE_URL = 'https://dashscope.aliyuncs.com/compatible-mode/v1'
     const { modelSupportsThinking } = await importFreshThinkingModule()
 
@@ -98,7 +114,7 @@ describe('modelSupportsThinking — Z.AI GLM', () => {
   })
 
   test('does not match unrelated GLM-looking model names', async () => {
-    process.env.CLAUDE_CODE_USE_OPENAI = '1'
+    process.env.OPENCLAUDE_USE_OPENAI = '1'
     process.env.OPENAI_BASE_URL = 'https://api.z.ai/api/coding/paas/v4'
     const { modelSupportsThinking } = await importFreshThinkingModule()
 
@@ -106,7 +122,7 @@ describe('modelSupportsThinking — Z.AI GLM', () => {
   })
 
   test('does not reuse stale capability overrides after env changes', async () => {
-    process.env.CLAUDE_CODE_USE_OPENAI = '1'
+    process.env.OPENCLAUDE_USE_OPENAI = '1'
     process.env.OPENAI_BASE_URL = 'https://dashscope.aliyuncs.com/compatible-mode/v1'
     process.env.ANTHROPIC_DEFAULT_SONNET_MODEL = 'GLM-5.1'
     process.env.ANTHROPIC_DEFAULT_SONNET_MODEL_SUPPORTED_CAPABILITIES = ''
@@ -137,9 +153,130 @@ describe('modelSupportsAdaptiveThinking — Claude 4 allowlist', () => {
   })
 })
 
+describe('useAdaptiveThinkingForModel', () => {
+  test('Claude 5 stays adaptive when the legacy disable flag is set', async () => {
+    process.env.OPENCLAUDE_DISABLE_ADAPTIVE_THINKING = '1'
+    const disabled = await importFreshThinkingModule()
+    expect(disabled.useAdaptiveThinkingForModel('claude-opus-5')).toBe(true)
+    expect(disabled.useAdaptiveThinkingForModel('claude-fable-5-2')).toBe(true)
+    expect(disabled.useAdaptiveThinkingForModel('claude-opus-4-6')).toBe(false)
+    delete process.env.OPENCLAUDE_DISABLE_ADAPTIVE_THINKING
+    const enabled = await importFreshThinkingModule()
+    expect(enabled.useAdaptiveThinkingForModel('claude-opus-4-6')).toBe(true)
+  })
+
+  test('Claude 5 stays adaptive under modelOverrides mapping an older id to Claude 5', async () => {
+    const previousSources = getAllowedSettingSources()
+    const previousInline = getFlagSettingsInline()
+    setAllowedSettingSources(['flagSettings'])
+    setFlagSettingsInline({
+      modelOverrides: {
+        'claude-opus-4-8': 'claude-opus-5',
+      },
+    })
+    resetSettingsCache()
+    process.env.OPENCLAUDE_DISABLE_ADAPTIVE_THINKING = '1'
+    try {
+      const mod = await importFreshThinkingModule()
+      expect(mod.useAdaptiveThinkingForModel('claude-opus-5')).toBe(true)
+      expect(mod.useAdaptiveThinkingForModel('claude-opus-4-8')).toBe(false)
+    } finally {
+      setAllowedSettingSources(previousSources)
+      setFlagSettingsInline(previousInline)
+      resetSettingsCache()
+    }
+  })
+
+  test('preserves explicit third-party adaptive_thinking exclusion for Claude 5', async () => {
+    process.env.ANTHROPIC_BASE_URL = 'https://custom-anthropic.example/v1'
+    process.env.ANTHROPIC_DEFAULT_OPUS_MODEL = 'claude-opus-5'
+    process.env.ANTHROPIC_DEFAULT_OPUS_MODEL_SUPPORTED_CAPABILITIES = 'thinking'
+    const mod = await importFreshThinkingModule('firstParty')
+    expect(mod.modelSupportsAdaptiveThinking('claude-opus-5')).toBe(false)
+    expect(mod.useAdaptiveThinkingForModel('claude-opus-5')).toBe(false)
+  })
+
+  test('preserves explicit third-party adaptive_thinking exclusion for [1m]-tagged opaque Claude 5 overrides', async () => {
+    const opaqueArn =
+      'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/opaque-opus5'
+    const taggedArn = `${opaqueArn}[1m]`
+    const previousSources = getAllowedSettingSources()
+    const previousInline = getFlagSettingsInline()
+    setAllowedSettingSources(['flagSettings'])
+    setFlagSettingsInline({
+      modelOverrides: {
+        'claude-opus-5': opaqueArn,
+      },
+    })
+    resetSettingsCache()
+    process.env.OPENCLAUDE_USE_BEDROCK = '1'
+    process.env.ANTHROPIC_DEFAULT_OPUS_MODEL = opaqueArn
+    process.env.ANTHROPIC_DEFAULT_OPUS_MODEL_SUPPORTED_CAPABILITIES = 'thinking'
+    try {
+      const mod = await importFreshThinkingModule('bedrock')
+      expect(mod.modelSupportsAdaptiveThinking(opaqueArn)).toBe(false)
+      expect(mod.useAdaptiveThinkingForModel(opaqueArn)).toBe(false)
+      expect(mod.modelSupportsAdaptiveThinking(taggedArn)).toBe(false)
+      expect(mod.useAdaptiveThinkingForModel(taggedArn)).toBe(false)
+
+      delete process.env.ANTHROPIC_DEFAULT_OPUS_MODEL_SUPPORTED_CAPABILITIES
+      expect(mod.modelSupportsAdaptiveThinking(taggedArn)).toBe(true)
+      expect(mod.useAdaptiveThinkingForModel(taggedArn)).toBe(true)
+    } finally {
+      setAllowedSettingSources(previousSources)
+      setFlagSettingsInline(previousInline)
+      resetSettingsCache()
+    }
+  })
+
+  test('keeps [1m]-tagged opaque Claude 5 overrides adaptive across providers with flag on or off', async () => {
+    const opaqueArn =
+      'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/opaque-opus5'
+    const taggedArn = `${opaqueArn}[1m]`
+    const previousSources = getAllowedSettingSources()
+    const previousInline = getFlagSettingsInline()
+    setAllowedSettingSources(['flagSettings'])
+    setFlagSettingsInline({
+      modelOverrides: {
+        'claude-opus-5': opaqueArn,
+      },
+    })
+    resetSettingsCache()
+    try {
+      const providers = [
+        ['firstParty', {}],
+        ['foundry', { OPENCLAUDE_USE_FOUNDRY: '1' }],
+        ['bedrock', { OPENCLAUDE_USE_BEDROCK: '1' }],
+        ['vertex', { OPENCLAUDE_USE_VERTEX: '1' }],
+      ] as const
+      for (const [provider, envOverrides] of providers) {
+        delete process.env.OPENCLAUDE_USE_FOUNDRY
+        delete process.env.OPENCLAUDE_USE_BEDROCK
+        delete process.env.OPENCLAUDE_USE_VERTEX
+        Object.assign(process.env, envOverrides)
+
+        for (const disableFlag of [undefined, '1'] as const) {
+          if (disableFlag === undefined) {
+            delete process.env.OPENCLAUDE_DISABLE_ADAPTIVE_THINKING
+          } else {
+            process.env.OPENCLAUDE_DISABLE_ADAPTIVE_THINKING = disableFlag
+          }
+          const mod = await importFreshThinkingModule(provider)
+          expect(mod.modelSupportsAdaptiveThinking(taggedArn)).toBe(true)
+          expect(mod.useAdaptiveThinkingForModel(taggedArn)).toBe(true)
+        }
+      }
+    } finally {
+      setAllowedSettingSources(previousSources)
+      setFlagSettingsInline(previousInline)
+      resetSettingsCache()
+    }
+  })
+})
+
 describe('shouldUseThinkingForModel — Ollama', () => {
   test('does not use thinking for Ollama models when app-level thinking is enabled', async () => {
-    process.env.CLAUDE_CODE_USE_OPENAI = '1'
+    process.env.OPENCLAUDE_USE_OPENAI = '1'
     process.env.OPENAI_BASE_URL = 'http://localhost:11434/v1'
     const { shouldUseThinkingForModel } = await importFreshThinkingModule()
     const enabledThinking = { type: 'enabled' as const, budgetTokens: 1024 }

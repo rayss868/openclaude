@@ -12,17 +12,22 @@ import type {
   VendorDescriptor,
 } from '../integrations/descriptors.js'
 import {
+  getMiniMaxBaseUrlOverride,
+  getMiniMaxBaseUrlValidationError,
   getRouteCredentialEnvVars,
   getRouteCredentialValue,
   getRouteDescriptor,
   getRouteDefaultModel,
+  isCanonicalApiRouteInferenceBaseUrl,
   isCanonicalApismartInferenceBaseUrl,
   isCanonicalConcentrateInferenceBaseUrl,
   isCanonicalCommandcodeInferenceBaseUrl,
+  isCanonicalMergeGatewayInferenceBaseUrl,
   isCloudflareBaseUrl,
   isLongcatBaseUrl,
   matchHostnameAgainstRouteHosts,
   resolveActiveRouteIdFromEnv,
+  isChatGPTPlanRoute,
   resolveRouteIdFromBaseUrl,
 } from '../integrations/routeMetadata.js'
 import {
@@ -35,10 +40,16 @@ import {
 } from '../services/api/providerConfig.js'
 import { hasUsableOpenAICredential } from '../services/api/credentialPool.js'
 import { getGlobalClaudeFile } from './env.js'
-import { isBareMode } from './envUtils.js'
+import { isBareMode, isEnvTruthy as isRuntimeFlagTruthy } from './envUtils.js'
 import {
   type GeminiResolvedCredential,
+  getGeminiVertexEndpointError,
+  getGeminiVertexGlobalEndpointError,
+  getGeminiVertexLocation,
+  getGeminiVertexModel,
+  getGeminiVertexProjectId,
   resolveGeminiCredential,
+  resolveGeminiVertexAuthMode,
 } from './geminiAuth.js'
 import { getCommandcodeChatCompletionsModelError } from '../integrations/gateways/commandcode.js'
 import { readXaiCredentialsAsync } from './xaiCredentials.js'
@@ -117,8 +128,8 @@ function getOpenAIMissingKeyMessage(): string {
   const profilePath = resolve(process.cwd(), PROFILE_FILE_NAME)
 
   return [
-    'OPENAI_API_KEYS or OPENAI_API_KEY is required when CLAUDE_CODE_USE_OPENAI=1 and OPENAI_BASE_URL is not local.',
-    `To recover, run /provider and switch provider, or set CLAUDE_CODE_USE_OPENAI=0 in your shell environment.`,
+    'OPENAI_API_KEYS or OPENAI_API_KEY is required when OPENCLAUDE_USE_OPENAI=1 and OPENAI_BASE_URL is not local.',
+    `To recover, run /provider and switch provider, or set OPENCLAUDE_USE_OPENAI=0 in your shell environment.`,
     `Saved startup settings can come from ${globalConfigPath} or ${profilePath}.`,
   ].join('\n')
 }
@@ -144,8 +155,10 @@ function hasUsableCredentialEnvValue(
     envVar === 'OPENAI_API_KEY' ||
     envVar === 'AIMLAPI_API_KEY' ||
     envVar === 'APISMART_API_KEY' ||
+    envVar === 'API_ROUTE_API_KEY' ||
     envVar === 'CONCENTRATE_API_KEY' ||
     envVar === 'LLMTR_API_KEY' ||
+    envVar === 'MERGE_GATEWAY_API_KEY' ||
     envVar === 'CMD_API_KEY' ||
     envVar === 'COMMANDCODE_API_KEY' ||
     envVar === 'COMMAND_CODE_API_KEY'
@@ -238,10 +251,12 @@ function getValidationTargetBaseUrl(
 function getRuntimeValidationTarget(
   env: NodeJS.ProcessEnv,
 ): ValidationTarget | undefined {
-  const useOpenAI = isEnvTruthy(env.CLAUDE_CODE_USE_OPENAI)
+  const useOpenAI = isEnvTruthy(env.OPENCLAUDE_USE_OPENAI)
   const validationTargets = getValidationTargets()
 
   const enabledTarget = validationTargets.find(target => {
+    // Native Vertex is handled by its credential/project branch before this search.
+    if (target.descriptor.id === 'gemini-vertex') return false
     const routing = getValidationRouting(target)
     if (!routing?.enablementEnvVar || !isEnvTruthy(env[routing.enablementEnvVar])) {
       return false
@@ -270,12 +285,13 @@ function getRuntimeValidationTarget(
     return enabledTarget
   }
 
-  // The documented CONCENTRATE_API_KEY-only setup is routed before the client
-  // applies its default base URL. Select its descriptor directly so startup
-  // validates the dedicated credential, including a noncanonical dedicated
-  // base URL, instead of returning early for an unset OpenAI mode.
-  if (resolveActiveRouteIdFromEnv(env) === 'concentrate') {
-    return validationTargets.find(target => target.descriptor.id === 'concentrate')
+  // The documented CONCENTRATE_API_KEY-only and API_ROUTE_API_KEY-only setup
+  // is routed before the client applies its default base URL. Select its descriptor
+  // directly so startup validates the dedicated credential, including a noncanonical
+  // dedicated base URL, instead of returning early for an unset OpenAI mode.
+  const activeRouteId = resolveActiveRouteIdFromEnv(env)
+  if (activeRouteId === 'concentrate' || activeRouteId === 'api-route') {
+    return validationTargets.find(target => target.descriptor.id === activeRouteId)
   }
 
   if (!useOpenAI) {
@@ -306,6 +322,10 @@ function getRuntimeValidationTarget(
           !isCanonicalApismartInferenceBaseUrl(request.baseUrl)) ||
         (target.descriptor.id === 'concentrate' &&
           !isCanonicalConcentrateInferenceBaseUrl(request.baseUrl)) ||
+        (target.descriptor.id === 'api-route' &&
+          !isCanonicalApiRouteInferenceBaseUrl(request.baseUrl)) ||
+        (target.descriptor.id === 'merge-gateway' &&
+          !isCanonicalMergeGatewayInferenceBaseUrl(request.baseUrl)) ||
         (target.descriptor.id === 'commandcode' &&
           !isCanonicalCommandcodeInferenceBaseUrl(request.baseUrl)))
     ) {
@@ -433,6 +453,17 @@ async function getDescriptorValidationError(
     !isCanonicalConcentrateInferenceBaseUrl(concentrateBaseUrl)
   ) {
     return 'Concentrate credentials require the canonical https://api.concentrate.ai/v1 endpoint.'
+  }
+
+  const apiRouteBaseUrl =
+    env.OPENAI_BASE_URL?.trim() ||
+    env.OPENAI_API_BASE?.trim()
+  if (
+    target.descriptor.id === 'api-route' &&
+    apiRouteBaseUrl &&
+    !isCanonicalApiRouteInferenceBaseUrl(apiRouteBaseUrl)
+  ) {
+    return 'API Route credentials require the canonical https://global.api-route.com/v1 endpoint.'
   }
 
   switch (validation.kind) {
@@ -574,9 +605,74 @@ export async function getProviderValidationError(
     hasStoredXaiOAuthCredentials?: () => Promise<boolean>
   },
 ): Promise<string | null> {
+  if (isRuntimeFlagTruthy(env.OPENCLAUDE_USE_GEMINI_VERTEX)) {
+    // Resolve the credential first, mirroring getAnthropicClient: ADC can supply
+    // both the access token and the project id (credential.projectId), so a
+    // missing project env var is only fatal once we know ADC didn't provide one.
+    const vertexCredential = await (
+      options?.resolveGeminiCredential ??
+      ((credentialEnv: NodeJS.ProcessEnv) =>
+        resolveGeminiCredential(credentialEnv, { allowAmbientAdc: true }))
+    )({
+      ...env,
+      GEMINI_AUTH_MODE: resolveGeminiVertexAuthMode(env),
+      GEMINI_API_KEY: undefined,
+      GOOGLE_API_KEY: undefined,
+    } as NodeJS.ProcessEnv)
+    if (vertexCredential.kind === 'none') {
+      return 'Gemini Vertex authentication requires GEMINI_ACCESS_TOKEN (access-token mode) or Google ADC credentials.'
+    }
+    const hasEnvProject =
+      hasNonEmptyEnvValue(env, 'GEMINI_VERTEX_PROJECT') ||
+      hasNonEmptyEnvValue(env, 'GOOGLE_CLOUD_PROJECT') ||
+      hasNonEmptyEnvValue(env, 'GCLOUD_PROJECT') ||
+      hasNonEmptyEnvValue(env, 'GOOGLE_PROJECT_ID')
+    const hasAdcProject =
+      vertexCredential.kind === 'adc' &&
+      typeof vertexCredential.projectId === 'string' &&
+      vertexCredential.projectId.trim() !== ''
+    if (!hasEnvProject && !hasAdcProject) {
+      return 'Gemini Vertex project is required via GEMINI_VERTEX_PROJECT or GOOGLE_CLOUD_PROJECT (or an ADC-derived project).'
+    }
+    if (env.GEMINI_VERTEX_MODEL !== undefined && !hasNonEmptyEnvValue(env, 'GEMINI_VERTEX_MODEL')) {
+      return 'Gemini Vertex model is required via GEMINI_VERTEX_MODEL.'
+    }
+    const endpointError = getGeminiVertexEndpointError({
+      project: getGeminiVertexProjectId(env) ??
+        (vertexCredential.kind === 'adc' ? vertexCredential.projectId?.trim() : undefined),
+      location: getGeminiVertexLocation(env),
+      model: getGeminiVertexModel(env),
+    })
+    if (endpointError) return endpointError
+    // Same model/location pair the client refuses. Unset model uses the
+    // Vertex default (regional-capable); a set global-only model must be global.
+    const globalEndpointError = getGeminiVertexGlobalEndpointError(
+      getGeminiVertexModel(env),
+      getGeminiVertexLocation(env),
+      env,
+    )
+    if (globalEndpointError) {
+      return globalEndpointError
+    }
+    return null
+  }
+
+  if (isChatGPTPlanRoute(env)) {
+    const { chatGPTPlanLoginError } = await import('../services/api/chatgptPlan.js')
+    return chatGPTPlanLoginError()
+  }
+
   const secretSource = env as SecretValueSource
-  const useOpenAI = isEnvTruthy(env.CLAUDE_CODE_USE_OPENAI)
+  const useOpenAI = isEnvTruthy(env.OPENCLAUDE_USE_OPENAI)
   const validationTarget = getRuntimeValidationTarget(env)
+
+  if (resolveActiveRouteIdFromEnv(env) === 'minimax') {
+    const baseUrl = useOpenAI
+      ? env.OPENAI_BASE_URL?.trim() || env.OPENAI_API_BASE?.trim()
+      : getMiniMaxBaseUrlOverride(env)
+    const validationError = getMiniMaxBaseUrlValidationError(baseUrl)
+    if (validationError) return validationError
+  }
 
   if (!useOpenAI && !validationTarget) {
     return null

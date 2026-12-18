@@ -1,3 +1,5 @@
+import { isClaude5ModelId } from '../../../utils/model/modelIdMatch.js'
+
 export function hydrateOpenAIShimCompatibilityEnv(
   processEnv: NodeJS.ProcessEnv,
   dependencies: {
@@ -8,17 +10,17 @@ export function hydrateOpenAIShimCompatibilityEnv(
     }) => string | undefined
   },
 ): void {
-  if (dependencies.isEnvTruthy(processEnv.CLAUDE_CODE_USE_GEMINI)) {
+  if (dependencies.isEnvTruthy(processEnv.OPENCLAUDE_USE_GEMINI)) {
     const key = processEnv.GEMINI_API_KEY ?? processEnv.GOOGLE_API_KEY
     if (key && !processEnv.OPENAI_API_KEY) processEnv.OPENAI_API_KEY = key
     return
   }
-  if (dependencies.isEnvTruthy(processEnv.CLAUDE_CODE_USE_MISTRAL)) {
+  if (dependencies.isEnvTruthy(processEnv.OPENCLAUDE_USE_MISTRAL)) {
     if (processEnv.MISTRAL_API_KEY && !processEnv.OPENAI_API_KEY)
       processEnv.OPENAI_API_KEY = processEnv.MISTRAL_API_KEY
     return
   }
-  if (dependencies.isEnvTruthy(processEnv.CLAUDE_CODE_USE_GITHUB)) {
+  if (dependencies.isEnvTruthy(processEnv.OPENCLAUDE_USE_GITHUB)) {
     processEnv.OPENAI_API_KEY =
       processEnv.GITHUB_COPILOT_KEY ??
       processEnv.OPENAI_API_KEY ??
@@ -65,12 +67,20 @@ type ShimRequestParams = {
   top_p?: number
   tools?: ToolDefinition[]
   tool_choice?: unknown
+  output_config?: {
+    format?: {
+      type?: string
+      schema?: Record<string, unknown>
+    }
+    [key: string]: unknown
+  }
 }
 
 type RequestBodyPlannerContext = {
   request: {
     resolvedModel: string
     reasoning?: { effort?: string }
+    thinking?: { type: 'enabled' | 'disabled' }
   }
   params: ShimRequestParams
   effectiveTransport: RequestTransport
@@ -98,6 +108,61 @@ type RequestBodyPlannerContext = {
     anthropic: boolean
     gemini: boolean
   }
+}
+
+/**
+ * True when `schema` satisfies OpenAI's `strict: true` structured-output
+ * constraints: every object node sets `additionalProperties: false` and lists
+ * every declared property key in `required`. Callers with optional fields
+ * (such as prompt hooks where `reason` is optional) fall back to `strict: false`
+ * so the upstream validator does not reject the request before generation.
+ */
+export function isOpenAIStrictJsonSchema(schema: unknown): boolean {
+  if (!schema || typeof schema !== 'object' || Array.isArray(schema)) {
+    return false
+  }
+  const node = schema as Record<string, unknown>
+  if (node.type === 'object' || node.properties !== undefined) {
+    if (node.additionalProperties !== false) {
+      return false
+    }
+    const properties = node.properties
+    if (
+      properties &&
+      typeof properties === 'object' &&
+      !Array.isArray(properties)
+    ) {
+      const keys = Object.keys(properties as Record<string, unknown>)
+      const required = Array.isArray(node.required)
+        ? new Set(
+            node.required.filter((k): k is string => typeof k === 'string'),
+          )
+        : new Set<string>()
+      if (keys.some((key) => !required.has(key))) {
+        return false
+      }
+      for (const child of Object.values(
+        properties as Record<string, unknown>,
+      )) {
+        if (!isOpenAIStrictJsonSchema(child)) {
+          return false
+        }
+      }
+    }
+  }
+  if (node.items !== undefined && !isOpenAIStrictJsonSchema(node.items)) {
+    return false
+  }
+  for (const branchKey of ['anyOf', 'oneOf', 'allOf'] as const) {
+    const branches = node[branchKey]
+    if (
+      Array.isArray(branches) &&
+      !branches.every((branch) => isOpenAIStrictJsonSchema(branch))
+    ) {
+      return false
+    }
+  }
+  return true
 }
 
 export function createRequestBodyPlanner(context: RequestBodyPlannerContext) {
@@ -186,6 +251,18 @@ export function createRequestBodyPlanner(context: RequestBodyPlannerContext) {
       }
     }
 
+    const outputFormat = params.output_config?.format
+    if (outputFormat?.type === 'json_schema' && outputFormat.schema) {
+      responsesBody.text = {
+        format: {
+          type: 'json_schema',
+          name: 'structured_output',
+          strict: isOpenAIStrictJsonSchema(outputFormat.schema),
+          schema: outputFormat.schema,
+        },
+      }
+    }
+
     for (const field of shimConfig.removeBodyFields ?? []) {
       delete responsesBody[field]
     }
@@ -235,14 +312,20 @@ export function createRequestBodyPlanner(context: RequestBodyPlannerContext) {
     if (!omitTools.anthropic && params.tool_choice) {
       anthropicBody.tool_choice = params.tool_choice
     }
+    if (params.output_config) {
+      anthropicBody.output_config = params.output_config
+    }
 
     if (request.reasoning?.effort) {
-      // Shim receives OpenAI effort levels (xhigh) from client.ts, but
-      // Anthropic API expects 'max' not 'xhigh'. Convert for the effort field.
-      const effort =
-        request.reasoning.effort === 'xhigh' ? 'max' : request.reasoning.effort
+      // Older Anthropic models take `max` where the picker says `xhigh`.
+      // Claude 5 accepts `xhigh` and `max` as different levels.
       const modelLower = request.resolvedModel.toLowerCase()
+      const effort =
+        request.reasoning.effort === 'xhigh' && !isClaude5ModelId(modelLower)
+          ? 'max'
+          : request.reasoning.effort
       const isAdaptive =
+        isClaude5ModelId(modelLower) ||
         modelLower.includes('opus-4-7') ||
         modelLower.includes('opus-4-6') ||
         modelLower.includes('opus-4-8') ||

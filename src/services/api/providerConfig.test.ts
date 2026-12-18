@@ -28,7 +28,7 @@ test('resolveProviderRequest exposes model-query thinking defaults', () => {
 test('resolveProviderRequest forces LongCat onto chat completions', () => {
   const request = resolveProviderRequest({
     processEnv: {
-      CLAUDE_CODE_USE_OPENAI: '1',
+      OPENCLAUDE_USE_OPENAI: '1',
       LONGCAT_API_KEY: 'longcat-key',
       OPENAI_BASE_URL: 'https://api.longcat.chat/openai/v1',
       OPENAI_MODEL: 'LongCat-2.0',
@@ -67,7 +67,7 @@ test('resolveProviderRequest maps K3 context choices against an explicit Kimi ba
     model: 'k3-256k',
     baseUrl: 'https://api.kimi.com/coding/v1',
     processEnv: {
-      CLAUDE_CODE_USE_OPENAI: '1',
+      OPENCLAUDE_USE_OPENAI: '1',
       OPENAI_BASE_URL: 'https://api.openai.com/v1',
     },
   })
@@ -265,7 +265,7 @@ test('resolveProviderRequest ignores CLINE_API_MODEL without CLINE_API_KEY', () 
 test('resolveProviderRequest ignores ClinePass model when GitHub mode is active', () => {
   const request = resolveProviderRequest({
     processEnv: {
-      CLAUDE_CODE_USE_GITHUB: '1',
+      OPENCLAUDE_USE_GITHUB: '1',
       CLINE_API_KEY: 'cp-key',
       CLINE_API_MODEL: 'cline-pass/qwen3.7-max',
     },
@@ -461,6 +461,68 @@ test('resolveProviderRequest resolves the GPT-5.6 family Codex aliases', () => {
   expect(bare.reasoning).toEqual({ effort: 'high' })
 })
 
+test('resolveProviderRequest pairs bare Codex-alias launches with the Codex backend endpoint', () => {
+  // --provider openai --model <alias> with no base URL anywhere resolves
+  // through OPENAI_MODEL; the codex_responses transport must not end up
+  // paired with the public OpenAI fallback URL (#2066).
+  for (const model of ['gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.5']) {
+    const request = resolveProviderRequest({
+      processEnv: { OPENCLAUDE_USE_OPENAI: '1', OPENAI_MODEL: model },
+    })
+    expect(request.requestedModel).toBe(model)
+    expect(request.transport).toBe('codex_responses')
+    expect(request.baseUrl).toBe('https://chatgpt.com/backend-api/codex')
+  }
+})
+
+test('resolveProviderRequest keeps an explicit default base URL on the direct route for Codex aliases', () => {
+  const request = resolveProviderRequest({
+    processEnv: {
+      OPENCLAUDE_USE_OPENAI: '1',
+      OPENAI_BASE_URL: 'https://api.openai.com/v1',
+      OPENAI_MODEL: 'gpt-5.6-terra',
+    },
+  })
+
+  expect(request.transport).toBe('responses')
+  expect(request.baseUrl).toBe('https://api.openai.com/v1')
+})
+
+test('resolveProviderRequest promotes [1m]-tagged Codex aliases identically to untagged ones', () => {
+  for (const baseUrl of [undefined, 'https://api.openai.com/v1', 'https://gateway.example/v1']) {
+    for (const model of ['gpt-5.6-sol', 'gpt-5.5', 'codexplan', 'codexspark']) {
+      const processEnv = {
+        OPENCLAUDE_USE_OPENAI: '1',
+        OPENAI_BASE_URL: baseUrl,
+        OPENAI_MODEL: `${model}?reasoning=medium`,
+      }
+      const untagged = resolveProviderRequest({ processEnv })
+      for (const taggedModel of [`${model}[1m]?reasoning=medium`, `${model}?reasoning=medium[1m]`]) {
+        const request = resolveProviderRequest({
+          processEnv: { ...processEnv, OPENAI_MODEL: taggedModel },
+        })
+        expect(request.requestedModel).toBe(taggedModel)
+        expect(request.baseUrl).toBe(untagged.baseUrl)
+        expect(request.transport).toBe(untagged.transport)
+        expect(request.resolvedModel).toBe(untagged.resolvedModel)
+        expect(request.reasoning).toEqual({ effort: 'medium' })
+      }
+      const tagged = resolveProviderRequest({
+        processEnv: { ...processEnv, OPENAI_MODEL: `${model}[1m]` },
+      })
+      const plain = resolveProviderRequest({
+        processEnv: { ...processEnv, OPENAI_MODEL: model },
+      })
+      expect(tagged).toMatchObject({
+        baseUrl: plain.baseUrl,
+        transport: plain.transport,
+        resolvedModel: plain.resolvedModel,
+        reasoning: plain.reasoning,
+      })
+    }
+  }
+})
+
 test('resolveProviderRequest keeps the implicit Codex fallback on Sol with high reasoning', () => {
   expect(resolveProviderRequest({ processEnv: {} })).toMatchObject({
     requestedModel: 'codexplan',
@@ -485,7 +547,7 @@ test('resolveProviderRequest scopes GPT-5.6 alias effort defaults to the Codex t
   // default must NOT leak (#1961's contract: gateways do not inherit
   // first-party effort metadata) — while an explicit ?reasoning= pick flows.
   const processEnv = {
-    CLAUDE_CODE_USE_OPENAI: '1',
+    OPENCLAUDE_USE_OPENAI: '1',
     OPENAI_BASE_URL: 'https://gateway.example/v1',
     OPENAI_API_KEY: 'test-key',
   }

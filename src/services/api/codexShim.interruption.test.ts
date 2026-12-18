@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, jest, test } from 'bun:test'
 import {
   acquireSharedMutationLock,
   releaseSharedMutationLock,
@@ -73,7 +73,7 @@ async function collectCodex(response: Response): Promise<AnthropicStreamEvent[]>
 }
 
 function makeTimedStream(
-  makeFrame: (index: number) => string,
+  makeFrame: (index: number) => string | string[],
   intervalMs: number,
 ): {
   response: Response
@@ -93,7 +93,10 @@ function makeTimedStream(
       timer = setInterval(() => {
         if (stopped) return
         try {
-          controller.enqueue(encoder.encode(makeFrame(index++)))
+          const frame = makeFrame(index++)
+          for (const chunk of Array.isArray(frame) ? frame : [frame]) {
+            controller.enqueue(encoder.encode(chunk))
+          }
         } catch {
           stopped = true
         }
@@ -707,6 +710,10 @@ describe('issue #1830 Codex interruption ownership', () => {
     const originalTrace = process.env.OPENCLAUDE_INTERRUPT_TRACE
     process.env.OPENCLAUDE_INTERRUPT_TRACE = '1'
     __resetInterruptionTraceForTests()
+    const realSetImmediate = setImmediate
+    const nextTurn = () => new Promise<void>(resolve => realSetImmediate(resolve))
+    let consumption: ReturnType<typeof driveWithGuard> | undefined
+    jest.useFakeTimers()
     const timed = makeTimedStream(
       index => {
         if (index % 4 === 0) return ': keepalive\n\n'
@@ -721,15 +728,35 @@ describe('issue #1830 Codex interruption ownership', () => {
       25,
     )
     try {
-      const outcome = await driveWithGuard(timed.response, {
+      let settled = false
+      consumption = driveWithGuard(timed.response, {
         idleTimeoutMs: 250,
         hardMaxQueryMs: 1_500,
         readerIdleTimeoutMs: 500,
       })
+      void consumption.then(
+        () => { settled = true },
+        () => { settled = true },
+      )
+      // Finish message_start and drain each frame before advancing the clock.
+      // Real interval callbacks can fall behind the guard deadline under load.
+      await nextTurn()
+      for (let elapsed = 25; elapsed < 250; elapsed += 25) {
+        jest.advanceTimersByTime(25)
+        await nextTurn()
+      }
+      jest.advanceTimersByTime(24)
+      await nextTurn()
+      expect(settled).toBe(false)
+      jest.advanceTimersByTime(1)
+      await nextTurn()
+      expect(settled).toBe(true)
+      const outcome = await consumption
 
       expect(outcome.timeout.reason satisfies QueryGuardTimeoutReason).toBe(
         'idle',
       )
+      expect(outcome.timeout.elapsedMs).toBe(250)
       expect(outcome.signalReason).toBe('query-timeout')
       expect(outcome.result.status).toBe('rejected')
       expect(outcome.events.map(event => event.type)).toEqual([
@@ -766,6 +793,8 @@ describe('issue #1830 Codex interruption ownership', () => {
       expect(timed.cancelReasons).toHaveLength(1)
     } finally {
       timed.stop()
+      jest.useRealTimers()
+      if (consumption) await bounded(consumption).catch(() => {})
       await __waitForInterruptionTraceFlushForTests()
       __resetInterruptionTraceForTests()
       if (originalTrace === undefined) {
@@ -776,12 +805,15 @@ describe('issue #1830 Codex interruption ownership', () => {
     }
   })
 
-  test('valid deltas extend idle activity but cannot bypass the hard maximum', async () => {
-    const timed = makeTimedStream(
-      index =>
-        `event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"x","sequence_number":${index}}\n\n`,
-      25,
-    )
+  test.each(['LF', 'CRLF'])('%s deltas extend idle activity but cannot bypass the hard maximum', async framing => {
+    const eol = framing === 'CRLF' ? '\r\n' : '\n'
+    const timed = makeTimedStream(index => {
+      const frame = `event: response.output_text.delta${eol}data: {"type":"response.output_text.delta","delta":"x${index}","sequence_number":${index}}${eol}${eol}`
+      // Split the final CRLF across reads on alternate frames.
+      return framing === 'CRLF' && index % 2 === 0
+        ? [frame.slice(0, -1), '\n']
+        : frame
+    }, 25)
     try {
       const outcome = await driveWithGuard(timed.response, {
         idleTimeoutMs: 250,
@@ -796,6 +828,11 @@ describe('issue #1830 Codex interruption ownership', () => {
       )
       expect(outcome.signalReason).toBe('hard-max-query-timeout')
       expect(outcome.result.status).toBe('rejected')
+      const texts = outcome.events
+        .filter(event => event.type === 'content_block_delta')
+        .map(event => event.delta?.text)
+      expect(texts.length).toBeGreaterThan(1)
+      expect(texts).toEqual(Array.from({ length: timed.getEmissionCount() }, (_, i) => `x${i}`))
       expect(countAtAbort).toBeGreaterThan(3)
       expect(outcome.events).toHaveLength(countAtAbort)
       expect(timed.cancelReasons).toHaveLength(1)

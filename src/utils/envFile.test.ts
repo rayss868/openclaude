@@ -11,27 +11,48 @@ import {
   reapplyRememberedEnvFileValues,
   rememberLoadedEnvFileValues,
 } from './envFile.js'
+import { PROVIDER_SELECTION_FLAGS } from './providerSelectionFlags.js'
 
 const TEST_ENV_KEYS = [
   'NODE_OPTIONS',
+  'AIMLAPI_API_KEY',
   'AZURE_OPENAI_API_VERSION',
+  'OPENCLAUDE_USE_OPENAI',
   'CLAUDE_CODE_USE_OPENAI',
   'CODEX_AUTH_JSON_PATH',
   'CODEX_HOME',
   'LLMTR_API_KEY',
+  'MERGE_GATEWAY_API_KEY',
   'CMD_API_KEY',
   'COMMANDCODE_API_KEY',
   'COMMAND_CODE_API_KEY',
+  'CONCENTRATE_API_KEY',
+  'CONCENTRATE_BASE_URL',
+  'CONCENTRATE_MODEL',
   'APISMART_API_KEY',
   'APISMART_MODEL',
+  'API_ROUTE_API_KEY',
+  'API_ROUTE_MODEL',
   'OPENAI_API_KEYS',
   'OPENAI_API_KEY',
   'OPENAI_AZURE_STYLE',
   'OPENAI_BASE_URL',
   'OPENAI_MODEL',
   'OPENCLAUDE_OLLAMA_NUM_CTX',
+  'REQUESTY_API_KEY',
+  'STRAITLY_API_KEY',
   'OLLAMA_API_KEY',
   'OLLAMA_BASE_URL',
+  ...PROVIDER_SELECTION_FLAGS,
+  'GEMINI_ACCESS_TOKEN',
+  'GEMINI_VERTEX_PROJECT',
+  'GEMINI_VERTEX_LOCATION',
+  'GEMINI_VERTEX_MODEL',
+  'GEMINI_VERTEX_AUTH_MODE',
+  'GOOGLE_APPLICATION_CREDENTIALS',
+  'GOOGLE_CLOUD_PROJECT',
+  'GCLOUD_PROJECT',
+  'GOOGLE_PROJECT_ID',
   'WEB_AUTH_HEADER',
   'WEB_AUTH_SCHEME',
   'WEB_BODY_TEMPLATE',
@@ -40,6 +61,7 @@ const TEST_ENV_KEYS = [
   'WEB_CUSTOM_ALLOW_PRIVATE',
   'WEB_CUSTOM_MAX_BODY_KB',
   'WEB_CUSTOM_TIMEOUT_SEC',
+  'WEB_FETCH_PROVIDER',
   'WEB_HEADERS',
   'WEB_JSON_PATH',
   'WEB_KEY',
@@ -226,6 +248,17 @@ describe('loadEnvFile', () => {
     expect(loaded).toEqual({ OPENAI_MODEL: 'from-file' })
   })
 
+  it('accepts legacy CLAUDE_CODE_* keys and stores canonical values', () => {
+    const filePath = writeTempEnvFile(
+      ['CLAUDE_CODE_USE_OPENAI=1', 'OPENCLAUDE_USE_OPENAI=1'].join('\n'),
+    )
+
+    const loaded = loadEnvFile(filePath)
+
+    expect(process.env.OPENCLAUDE_USE_OPENAI).toBe('1')
+    expect(loaded).toEqual({ OPENCLAUDE_USE_OPENAI: '1' })
+  })
+
   it('returns loaded values that can be restored after later settings mutations', () => {
     const filePath = writeTempEnvFile([
       'OPENAI_BASE_URL=https://file.example/v1',
@@ -261,7 +294,7 @@ describe('loadEnvFile', () => {
 
   it('loads and reapplies OpenAI credential pools from provider env files', () => {
     const filePath = writeTempEnvFile([
-      'CLAUDE_CODE_USE_OPENAI=1',
+      'OPENCLAUDE_USE_OPENAI=1',
       'OPENAI_BASE_URL=https://api.openai.com/v1',
       'OPENAI_MODEL=gpt-4o',
       'OPENAI_API_KEYS=key-a,key-b',
@@ -275,7 +308,7 @@ describe('loadEnvFile', () => {
 
     expect(process.env.OPENAI_API_KEYS).toBe('key-a,key-b')
     expect(loaded).toEqual({
-      CLAUDE_CODE_USE_OPENAI: '1',
+      OPENCLAUDE_USE_OPENAI: '1',
       OPENAI_BASE_URL: 'https://api.openai.com/v1',
       OPENAI_MODEL: 'gpt-4o',
       OPENAI_API_KEYS: 'key-a,key-b',
@@ -298,15 +331,120 @@ describe('loadEnvFile', () => {
     })
   })
 
+  it('loads documented API Route env-only provider setup values', () => {
+    const filePath = writeTempEnvFile([
+      'API_ROUTE_API_KEY=api-route-key',
+      'API_ROUTE_MODEL=claude-sonnet-4-6',
+    ].join('\n'))
+
+    const loaded = loadEnvFile(filePath)
+
+    expect(process.env.API_ROUTE_API_KEY).toBe('api-route-key')
+    expect(process.env.API_ROUTE_MODEL).toBe('claude-sonnet-4-6')
+    expect(loaded).toEqual({
+      API_ROUTE_API_KEY: 'api-route-key',
+      API_ROUTE_MODEL: 'claude-sonnet-4-6',
+    })
+  })
+
+  it('preserves existing API Route env values over provider env-file values', () => {
+    process.env.API_ROUTE_API_KEY = 'shell-api-route-key'
+    process.env.API_ROUTE_MODEL = 'shell-api-route-model'
+    const filePath = writeTempEnvFile([
+      'API_ROUTE_API_KEY=file-api-route-key',
+      'API_ROUTE_MODEL=file-api-route-model',
+    ].join('\n'))
+
+    const loaded = loadEnvFile(filePath)
+
+    expect(process.env.API_ROUTE_API_KEY).toBe('shell-api-route-key')
+    expect(process.env.API_ROUTE_MODEL).toBe('shell-api-route-model')
+    expect(loaded).toEqual({})
+  })
+
+  it('rejects API Route env files atomically when any variable is unsupported', () => {
+    const filePath = writeTempEnvFile([
+      'API_ROUTE_API_KEY=api-route-key',
+      'UNSAFE_API_ROUTE_SETTING=blocked',
+    ].join('\n'))
+
+    expect(() => loadEnvFile(filePath)).toThrow(
+      'Unsupported variable UNSAFE_API_ROUTE_SETTING in --provider-env-file',
+    )
+    expect(process.env.API_ROUTE_API_KEY).toBeUndefined()
+  })
+
+  it('loads a usable Merge credential with shell precedence and remembered replay', async () => {
+    const { getProviderValidationError } = await import('./providerValidation.js')
+    const filePath = writeTempEnvFile('MERGE_GATEWAY_API_KEY=file-merge-key')
+    const loaded = loadEnvFile(filePath)
+    expect(loaded).toEqual({ MERGE_GATEWAY_API_KEY: 'file-merge-key' })
+    const validateMerge = () => getProviderValidationError({
+      OPENCLAUDE_USE_OPENAI: '1',
+      OPENAI_BASE_URL: 'https://api-gateway.merge.dev/v1/openai',
+      OPENAI_MODEL: 'openai/gpt-5.5',
+      MERGE_GATEWAY_API_KEY: process.env.MERGE_GATEWAY_API_KEY,
+    })
+    expect(await validateMerge()).toBeNull()
+
+    rememberLoadedEnvFileValues(loaded)
+    delete process.env.MERGE_GATEWAY_API_KEY
+    expect(await validateMerge()).toContain('MERGE_GATEWAY_API_KEY')
+    reapplyRememberedEnvFileValues()
+    expect<string | undefined>(process.env.MERGE_GATEWAY_API_KEY).toBe('file-merge-key')
+    expect(await validateMerge()).toBeNull()
+
+    process.env.MERGE_GATEWAY_API_KEY = 'shell-merge-key'
+    expect(loadEnvFile(filePath)).toEqual({})
+    expect(process.env.MERGE_GATEWAY_API_KEY).toBe('shell-merge-key')
+  })
+
+  it('loads the documented AI/ML API key and WebFetch provider values', () => {
+    const filePath = writeTempEnvFile(
+      ['AIMLAPI_API_KEY=aimlapi-key', 'WEB_FETCH_PROVIDER=aimlapi'].join('\n'),
+    )
+
+    const loaded = loadEnvFile(filePath)
+
+    expect(process.env.AIMLAPI_API_KEY).toBe('aimlapi-key')
+    expect(process.env.WEB_FETCH_PROVIDER).toBe('aimlapi')
+    expect(loaded).toEqual({
+      AIMLAPI_API_KEY: 'aimlapi-key',
+      WEB_FETCH_PROVIDER: 'aimlapi',
+    })
+  })
+
   it('loads the dedicated LLMTR credential without selecting a route', () => {
     const filePath = writeTempEnvFile('LLMTR_API_KEY=llmtr-key')
 
     const loaded = loadEnvFile(filePath)
 
     expect(process.env.LLMTR_API_KEY).toBe('llmtr-key')
-    expect(process.env.CLAUDE_CODE_USE_OPENAI).toBeUndefined()
+    expect(process.env.OPENCLAUDE_USE_OPENAI).toBeUndefined()
     expect(process.env.OPENAI_BASE_URL).toBeUndefined()
     expect(loaded).toEqual({ LLMTR_API_KEY: 'llmtr-key' })
+  })
+
+  it('loads the dedicated Requesty credential without selecting a route', () => {
+    const filePath = writeTempEnvFile('REQUESTY_API_KEY=requesty-key')
+
+    const loaded = loadEnvFile(filePath)
+
+    expect(process.env.REQUESTY_API_KEY).toBe('requesty-key')
+    expect(process.env.OPENCLAUDE_USE_OPENAI).toBeUndefined()
+    expect(process.env.OPENAI_BASE_URL).toBeUndefined()
+    expect(loaded).toEqual({ REQUESTY_API_KEY: 'requesty-key' })
+  })
+
+  it('loads the dedicated Straitly credential without selecting a route', () => {
+    const filePath = writeTempEnvFile('STRAITLY_API_KEY=straitly-key')
+
+    const loaded = loadEnvFile(filePath)
+
+    expect(process.env.STRAITLY_API_KEY).toBe('straitly-key')
+    expect(process.env.OPENCLAUDE_USE_OPENAI).toBeUndefined()
+    expect(process.env.OPENAI_BASE_URL).toBeUndefined()
+    expect(loaded).toEqual({ STRAITLY_API_KEY: 'straitly-key' })
   })
 
   it('loads the dedicated Command Code credential without selecting a route', () => {
@@ -315,7 +453,7 @@ describe('loadEnvFile', () => {
     const loaded = loadEnvFile(filePath)
 
     expect(process.env.CMD_API_KEY).toBe('cmd-key')
-    expect(process.env.CLAUDE_CODE_USE_OPENAI).toBeUndefined()
+    expect(process.env.OPENCLAUDE_USE_OPENAI).toBeUndefined()
     expect(process.env.OPENAI_BASE_URL).toBeUndefined()
     expect(loaded).toEqual({ CMD_API_KEY: 'cmd-key' })
   })
@@ -328,7 +466,7 @@ describe('loadEnvFile', () => {
     const loaded = loadEnvFile(filePath)
 
     expect(process.env.COMMAND_CODE_API_KEY).toBe('official-command-code-key')
-    expect(process.env.CLAUDE_CODE_USE_OPENAI).toBeUndefined()
+    expect(process.env.OPENCLAUDE_USE_OPENAI).toBeUndefined()
     expect(process.env.OPENAI_BASE_URL).toBeUndefined()
     expect(loaded).toEqual({
       COMMAND_CODE_API_KEY: 'official-command-code-key',
@@ -458,6 +596,49 @@ describe('loadEnvFile', () => {
     expect(process.env.WEB_SEARCH_API).toBe('https://search.example.com/search')
     expect(process.env.WEB_SEARCH_TIMEOUT_SEC).toBe('30')
     expect(process.env.CODEX_AUTH_JSON_PATH).toBe('/tmp/codex-auth.json')
+  })
+
+  it('accepts every registered provider-selection flag', () => {
+    // Guards against a new OPENCLAUDE_USE_* flag (like Gemini Vertex) being
+    // added to PROVIDER_SELECTION_FLAGS but silently rejected by the env-file
+    // allowlist, which would break --provider-env-file end-to-end wiring.
+    const filePath = writeTempEnvFile(
+      PROVIDER_SELECTION_FLAGS.map(flag => `${flag}=1`).join('\n'),
+    )
+
+    const loaded = loadEnvFile(filePath)
+
+    for (const flag of PROVIDER_SELECTION_FLAGS) {
+      expect(loaded[flag]).toBe('1')
+      expect(process.env[flag]).toBe('1')
+    }
+  })
+
+  it('loads the documented Gemini Vertex provider setup', () => {
+    const filePath = writeTempEnvFile([
+      'OPENCLAUDE_USE_GEMINI_VERTEX=1',
+      'GEMINI_VERTEX_PROJECT=my-project',
+      'GEMINI_VERTEX_LOCATION=us-central1',
+      'GEMINI_VERTEX_MODEL=gemini-2.0-flash',
+      'GEMINI_VERTEX_AUTH_MODE=adc',
+      'GOOGLE_APPLICATION_CREDENTIALS=/tmp/sa.json',
+      'GCLOUD_PROJECT=my-project',
+      'GOOGLE_PROJECT_ID=my-project',
+    ].join('\n'))
+
+    const loaded = loadEnvFile(filePath)
+
+    expect(loaded).toEqual({
+      OPENCLAUDE_USE_GEMINI_VERTEX: '1',
+      GEMINI_VERTEX_PROJECT: 'my-project',
+      GEMINI_VERTEX_LOCATION: 'us-central1',
+      GEMINI_VERTEX_MODEL: 'gemini-2.0-flash',
+      GEMINI_VERTEX_AUTH_MODE: 'adc',
+      GOOGLE_APPLICATION_CREDENTIALS: '/tmp/sa.json',
+      GCLOUD_PROJECT: 'my-project',
+      GOOGLE_PROJECT_ID: 'my-project',
+    })
+    expect(process.env.OPENCLAUDE_USE_GEMINI_VERTEX).toBe('1')
   })
 
   it('rejects unsupported variables before mutating process environment', () => {

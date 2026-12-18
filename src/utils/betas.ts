@@ -25,10 +25,16 @@ import { OAUTH_BETA_HEADER } from '../constants/oauth.js'
 import { isClaudeAISubscriber } from './auth.js'
 import { has1mContext } from './context.js'
 import { isEnvDefinedFalsy, isEnvTruthy } from './envUtils.js'
-import { getCanonicalName } from './model/model.js'
+import { getOriginalProcessEnvBeforeSettings } from './managedEnvConstants.js'
+import {
+  getCanonicalName,
+  normalizeModelStringForAPI,
+} from './model/model.js'
+import { isClaude5ModelId } from './model/modelIdMatch.js'
 import { get3PModelCapabilityOverride } from './model/modelSupportOverrides.js'
 import {
   getAPIProvider,
+  isCustomAnthropicProvider,
   isFirstPartyAnthropicBaseUrl,
   isGithubNativeAnthropicMode,
 } from './model/providers.js'
@@ -154,6 +160,7 @@ export function modelSupportsStructuredOutputs(model: string): boolean {
     return false
   }
   return (
+    isClaude5ModelId(canonical) ||
     canonical.includes('claude-sonnet-4-6') ||
     canonical.includes('claude-sonnet-4-5') ||
     canonical.includes('claude-opus-4-1') ||
@@ -165,13 +172,41 @@ export function modelSupportsStructuredOutputs(model: string): boolean {
   )
 }
 
+/**
+ * A launch URL pins auto mode to one custom Messages endpoint, never OAuth.
+ * Without a pin, leave the existing first-party gates in control.
+ */
+export function getAutoModeEndpointTrust(): boolean | undefined {
+  const trusted =
+    getOriginalProcessEnvBeforeSettings().OPENCLAUDE_AUTO_MODE_BASE_URL
+  if (!trusted) return undefined
+  if (
+    trusted !== process.env.ANTHROPIC_BASE_URL ||
+    process.env.ANTHROPIC_UNIX_SOCKET ||
+    !isCustomAnthropicProvider()
+  ) {
+    return false
+  }
+  const url = URL.parse(trusted)
+  return (
+    !!url &&
+    (url.protocol === 'https:' || url.protocol === 'http:') &&
+    !url.username &&
+    !url.password &&
+    !url.search &&
+    !url.hash
+  )
+}
+
 // @[MODEL LAUNCH]: Add the new model if it supports auto mode (specifically PI probes) — ask in #proj-claude-code-safety-research.
 export function modelSupportsAutoMode(model: string): boolean {
   if (feature('TRANSCRIPT_CLASSIFIER')) {
+    // Self-hosted models need not use Claude model IDs.
+    const endpointTrust = getAutoModeEndpointTrust()
+    if (endpointTrust !== undefined) return endpointTrust
     const m = getCanonicalName(model)
-    // External: firstParty-only at launch (PI probes not wired for
-    // Bedrock/Vertex/Foundry yet). Checked before allowModels so the GB
-    // override can't enable auto mode on unsupported providers.
+    // Check the provider before allowModels so a model override can't
+    // enable auto mode on an unsupported transport.
     if (
       getAPIProvider() !== 'firstParty' ||
       !isFirstPartyAnthropicBaseUrl()
@@ -228,7 +263,7 @@ export function shouldIncludeFirstPartyOnlyBetas(): boolean {
   return (
     ((getAPIProvider() === 'firstParty' && isFirstPartyAnthropicBaseUrl()) ||
       getAPIProvider() === 'foundry') &&
-    !isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS)
+    !isEnvTruthy(process.env.OPENCLAUDE_DISABLE_EXPERIMENTAL_BETAS)
   )
 }
 
@@ -241,7 +276,7 @@ export function shouldUseGlobalCacheScope(): boolean {
   return (
     getAPIProvider() === 'firstParty' &&
     isFirstPartyAnthropicBaseUrl() &&
-    !isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS)
+    !isEnvTruthy(process.env.OPENCLAUDE_DISABLE_EXPERIMENTAL_BETAS)
   )
 }
 
@@ -251,7 +286,7 @@ function getBetaCacheKey(model: string): string {
     getAPIProvider(),
     process.env.ANTHROPIC_BASE_URL ?? '',
     process.env.USER_TYPE ?? '',
-    process.env.CLAUDE_CODE_USE_GITHUB ?? '',
+    process.env.OPENCLAUDE_USE_GITHUB ?? '',
   ].join('\0')
 }
 
@@ -265,7 +300,7 @@ export const getAllModelBetas = memoize((model: string): string[] => {
     betaHeaders.push(CLAUDE_CODE_20250219_BETA_HEADER)
     if (
       process.env.USER_TYPE === 'ant' &&
-      process.env.CLAUDE_CODE_ENTRYPOINT === 'cli'
+      process.env.OPENCLAUDE_ENTRYPOINT === 'cli'
     ) {
       if (CLI_INTERNAL_BETA_HEADER) {
         betaHeaders.push(CLI_INTERNAL_BETA_HEADER)
@@ -275,7 +310,12 @@ export const getAllModelBetas = memoize((model: string): string[] => {
   if (isClaudeAISubscriber()) {
     betaHeaders.push(OAUTH_BETA_HEADER)
   }
-  if (has1mContext(model)) {
+  // Claude 5 has a native 1M window. The older context-1m beta is for Claude 4.
+  if (
+    has1mContext(model) &&
+    !isClaude5ModelId(model) &&
+    !isClaude5ModelId(getCanonicalName(normalizeModelStringForAPI(model)))
+  ) {
     betaHeaders.push(CONTEXT_1M_BETA_HEADER)
   }
   if (
@@ -335,7 +375,7 @@ export const getAllModelBetas = memoize((model: string): string[] => {
     betaHeaders.push(CONTEXT_MANAGEMENT_BETA_HEADER)
   }
   // Add strict tool use beta if experiment is enabled.
-  // Gate on includeFirstPartyOnlyBetas: CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS
+  // Gate on includeFirstPartyOnlyBetas: OPENCLAUDE_DISABLE_EXPERIMENTAL_BETAS
   // already strips schema.strict from tool bodies at api.ts's choke point, but
   // this header was escaping that kill switch. Proxy gateways that look like
   // firstParty but forward to Vertex reject this header with 400.
@@ -455,7 +495,7 @@ export function getMergedBetas(
     }
     if (
       process.env.USER_TYPE === 'ant' &&
-      process.env.CLAUDE_CODE_ENTRYPOINT === 'cli' &&
+      process.env.OPENCLAUDE_ENTRYPOINT === 'cli' &&
       CLI_INTERNAL_BETA_HEADER &&
       !baseBetas.includes(CLI_INTERNAL_BETA_HEADER)
     ) {

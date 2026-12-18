@@ -118,6 +118,52 @@ export function truncateEntrypointContent(raw: string): EntrypointTruncation {
   }
 }
 
+// Fraction of either cap at which a write to the index starts getting a
+// "getting close" reminder, so the model can trim before entries are dropped.
+export const ENTRYPOINT_SIZE_REMINDER_RATIO = 0.8
+
+/**
+ * Feedback for the model right after it writes a MEMORY.md index, measured
+ * with the same counting as truncateEntrypointContent (trimmed content, UTF-8
+ * bytes). Load-time truncation keeps the head of the file, so once the index
+ * outgrows a cap the newest entries silently stop loading — this surfaces that
+ * at write time instead. Returns null while the index is comfortably under
+ * both caps.
+ */
+export function getEntrypointSizeFeedback(raw: string): string | null {
+  const { lineCount, byteCount, wasLineTruncated, wasByteTruncated } =
+    truncateEntrypointContent(raw)
+
+  if (wasLineTruncated || wasByteTruncated) {
+    const over = [
+      wasLineTruncated &&
+        `${lineCount} lines (cap: ${MAX_ENTRYPOINT_LINES}, over by ${lineCount - MAX_ENTRYPOINT_LINES})`,
+      wasByteTruncated &&
+        `${formatFileSize(byteCount)} (cap: ${formatFileSize(MAX_ENTRYPOINT_BYTES)}, over by ${formatFileSize(byteCount - MAX_ENTRYPOINT_BYTES)})`,
+    ]
+      .filter(Boolean)
+      .join(' and ')
+    return `WARNING: ${ENTRYPOINT_NAME} is now ${over}. Entries beyond the cap will NOT be loaded in future sessions. Shorten the index now: keep each entry to one short line and move detail into topic files.`
+  }
+
+  const nearLines =
+    lineCount >= MAX_ENTRYPOINT_LINES * ENTRYPOINT_SIZE_REMINDER_RATIO
+  const nearBytes =
+    byteCount >= MAX_ENTRYPOINT_BYTES * ENTRYPOINT_SIZE_REMINDER_RATIO
+  if (!nearLines && !nearBytes) {
+    return null
+  }
+
+  const near = [
+    nearLines && `${lineCount} lines (cap: ${MAX_ENTRYPOINT_LINES})`,
+    nearBytes &&
+      `${formatFileSize(byteCount)} (cap: ${formatFileSize(MAX_ENTRYPOINT_BYTES)})`,
+  ]
+    .filter(Boolean)
+    .join(' and ')
+  return `Reminder: ${ENTRYPOINT_NAME} is now ${near}, close to the cap beyond which entries are not loaded. Keep index entries to one short line each and move detail into topic files.`
+}
+
 /* eslint-disable @typescript-eslint/no-require-imports */
 const teamMemPrompts = feature('TEAMMEM')
   ? (require('./teamMemPrompts.js') as typeof import('./teamMemPrompts.js'))
@@ -435,10 +481,12 @@ export function buildSearchingPastContextSection(autoMemDir: string): string[] {
 /**
  * Load the unified memory prompt for inclusion in the system prompt.
  * Dispatches based on which memory systems are enabled:
- *   - auto + team: combined prompt (both directories)
- *   - auto only: memory lines (single directory)
+ *   - auto + team with sync available: combined prompt (both directories)
+ *   - auto only, or team without sync: memory lines (single directory)
  * Team memory requires auto memory (enforced by isTeamMemoryEnabled), so
- * there is no team-only branch.
+ * there is no team-only branch. The combined prompt tells the model that
+ * team memories are shared and synced, so it is only used when the sync
+ * service can actually run in this session.
  *
  * Returns null when auto memory is disabled.
  */
@@ -465,14 +513,14 @@ export async function loadMemoryPrompt(): Promise<string | null> {
 
   // Cowork injects memory-policy text via env var; thread into all builders.
   const coworkExtraGuidelines =
-    process.env.CLAUDE_COWORK_MEMORY_EXTRA_GUIDELINES
+    process.env.OPENCLAUDE_COWORK_MEMORY_EXTRA_GUIDELINES
   const extraGuidelines =
     coworkExtraGuidelines && coworkExtraGuidelines.trim().length > 0
       ? [coworkExtraGuidelines]
       : undefined
 
   if (feature('TEAMMEM')) {
-    if (teamMemPaths!.isTeamMemoryEnabled()) {
+    if (await teamMemPaths!.isTeamMemorySyncEnabledForSession()) {
       const autoDir = getAutoMemPath()
       const teamDir = teamMemPaths!.getTeamMemPath()
       // Harness guarantees these directories exist so the model can write
@@ -521,16 +569,16 @@ export async function loadMemoryPrompt(): Promise<string | null> {
 
   logEvent('tengu_memdir_disabled', {
     disabled_by_env_var: isEnvTruthy(
-      process.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY,
+      process.env.OPENCLAUDE_DISABLE_AUTO_MEMORY,
     ),
     disabled_by_setting:
-      !isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY) &&
+      !isEnvTruthy(process.env.OPENCLAUDE_DISABLE_AUTO_MEMORY) &&
       getInitialSettings().autoMemoryEnabled === false,
   })
   // Gate on the GB flag directly, not isTeamMemoryEnabled() — that function
   // checks isAutoMemoryEnabled() first, which is definitionally false in this
   // branch. We want "was this user in the team-memory cohort at all."
-  if (getFeatureValue_CACHED_MAY_BE_STALE('tengu_herring_clock', false)) {
+  if (getFeatureValue_CACHED_MAY_BE_STALE('tengu_herring_clock', true)) {
     logEvent('tengu_team_memdir_disabled', {})
   }
   return null

@@ -16,6 +16,7 @@ import { filterAvailableCatalogEntries } from './registry.js'
 import {
   getRouteDescriptor,
   isCanonicalApismartInferenceBaseUrl,
+  isCanonicalMergeGatewayInferenceBaseUrl,
   isCanonicalXaiInferenceBaseUrl,
   resolveActiveRouteIdFromEnv,
   resolveRouteCredentialValue,
@@ -26,6 +27,7 @@ import type {
 } from '../utils/providerDiscovery.js'
 import {
   fetchOpenAICompatibleModelsRaw,
+  fetchMergeGatewayModelsRaw,
   listOpenAICompatibleModels,
   probeOllamaModelCatalog,
   probeAtomicChatReadiness,
@@ -63,7 +65,7 @@ export type RouteReadinessResult =
 function shouldSkipNonessentialDiscoveryTraffic(): boolean {
   return (
     isEssentialTrafficOnly() ||
-    Boolean(process.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC)
+    Boolean(process.env.OPENCLAUDE_DISABLE_NONESSENTIAL_TRAFFIC)
   )
 }
 
@@ -143,6 +145,7 @@ function fingerprintDiscoveryCachePartition(value: unknown): string {
 export function getDiscoveryCacheKey(
   routeId: string,
   options?: {
+    processEnv?: NodeJS.ProcessEnv
     baseUrl?: string
     apiKey?: string
     cacheKey?: string
@@ -171,17 +174,61 @@ function getRouteBaseUrl(
   return options?.baseUrl ?? getRouteDescriptor(routeId)?.defaultBaseUrl
 }
 
+function supportsCustomDiscoveryAuth(routeId: string): boolean {
+  // Orca's named route preserves the custom authentication its endpoint
+  // supported before registration, including cache and in-flight identity.
+  return routeId === 'custom' || routeId === 'orcarouter'
+}
+
+// Keep configurable authentication identical for requests and cache readers.
+function getCustomDiscoveryAuth(
+  routeId: string,
+  options?: { apiKey?: string; baseUrl?: string; processEnv?: NodeJS.ProcessEnv },
+): Record<string, string> | undefined {
+  if (!supportsCustomDiscoveryAuth(routeId)) return undefined
+  const env = options?.processEnv ?? process.env
+  const name = env.OPENAI_AUTH_HEADER?.trim()
+  if (!name || !/^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/.test(name)) return undefined
+  const explicitValue = env.OPENAI_AUTH_HEADER_VALUE?.trim()
+  if (explicitValue && /[\r\n]/.test(explicitValue)) {
+    throw new Error('OPENAI_AUTH_HEADER_VALUE must not contain CR/LF characters')
+  }
+  const value =
+    explicitValue ||
+    firstUsableCredential(options?.apiKey) ||
+    firstUsableCredential(
+      resolveRouteCredentialValue({
+        routeId,
+        baseUrl: options?.baseUrl,
+        processEnv: env,
+      }),
+    )
+  const scheme = env.OPENAI_AUTH_SCHEME
+  const bearer =
+    scheme === 'bearer' ||
+    (scheme !== 'raw' && name.toLowerCase() === 'authorization')
+  return value ? { [name]: bearer ? `Bearer ${value}` : value } : {}
+}
+
 function getRouteDiscoveryApiKey(
   routeId: string,
-  options?: { baseUrl?: string; apiKey?: string },
+  options?: {
+    processEnv?: NodeJS.ProcessEnv
+    baseUrl?: string
+    apiKey?: string
+  },
 ): string | undefined {
+  if (getCustomDiscoveryAuth(routeId, options)) return undefined
+
   const baseUrl = getRouteBaseUrl(routeId, options)
   // ApiSmart's dedicated token must never be used for an overridden discovery
   // URL. Apply the same exact inference-endpoint boundary used by requests and
   // profiles before considering either a caller-provided or ambient key.
   if (
-    routeId === 'apismart' &&
-    !isCanonicalApismartInferenceBaseUrl(baseUrl)
+    (routeId === 'apismart' &&
+      !isCanonicalApismartInferenceBaseUrl(baseUrl)) ||
+    (routeId === 'merge-gateway' &&
+      !isCanonicalMergeGatewayInferenceBaseUrl(baseUrl))
   ) {
     return undefined
   }
@@ -199,13 +246,14 @@ function getRouteDiscoveryApiKey(
     resolveRouteCredentialValue({
       routeId,
       baseUrl,
-      processEnv: process.env,
+      processEnv: options?.processEnv ?? process.env,
     }),
   )
 }
 
 export async function resolveDiscoveryRequestOptions<
   T extends {
+    processEnv?: NodeJS.ProcessEnv
     apiKey?: string
     cacheKey?: string
     baseUrl?: string
@@ -217,6 +265,14 @@ export async function resolveDiscoveryRequestOptions<
   resolverOptions?: { refreshXaiOAuth?: boolean },
 ): Promise<T> {
   const next = { ...(options ?? {}) } as T
+  if (supportsCustomDiscoveryAuth(routeId) || routeId === 'rapid-mlx') {
+    // Profile activation can change the global env while cache I/O is pending.
+    next.processEnv = { ...(next.processEnv ?? process.env) }
+    return next
+  }
+  if (next.processEnv) {
+    next.processEnv = { ...next.processEnv }
+  }
   if (getRouteDiscoveryApiKey(routeId, next) || routeId !== 'xai') {
     return next
   }
@@ -248,7 +304,12 @@ export async function resolveDiscoveryRequestOptions<
 
 export function getRouteDiscoveryHeaders(
   routeId: string,
-  options?: { baseUrl?: string; headers?: Record<string, string> },
+  options?: {
+    processEnv?: NodeJS.ProcessEnv
+    apiKey?: string
+    baseUrl?: string
+    headers?: Record<string, string>
+  },
 ): Record<string, string> | undefined {
   const transportConfig = getRouteDescriptor(routeId)?.transportConfig
   // Descriptor headers are attribution, not transport plumbing: an `aimlapi`
@@ -281,7 +342,17 @@ export function getRouteDiscoveryHeaders(
           ...callerHeaders,
         }
 
-  return Object.keys(headers).length > 0 ? headers : undefined
+  const customAuth = getCustomDiscoveryAuth(routeId, options)
+  const requestHeaders = { ...headers }
+  for (const [name, value] of Object.entries(customAuth ?? {})) {
+    for (const existingName of Object.keys(requestHeaders)) {
+      if (existingName.toLowerCase() === name.toLowerCase()) {
+        delete requestHeaders[existingName]
+      }
+    }
+    requestHeaders[name] = value
+  }
+  return Object.keys(requestHeaders).length > 0 ? requestHeaders : undefined
 }
 
 function toDiscoveredModelEntry(modelId: string): ModelCatalogEntry {
@@ -343,6 +414,7 @@ function dedupeDiscoveredEntries(
 async function runDiscovery(
   routeId: string,
   options?: {
+    processEnv?: NodeJS.ProcessEnv
     baseUrl?: string
     apiKey?: string
     headers?: Record<string, string>
@@ -367,10 +439,14 @@ async function runDiscovery(
 
     case 'openai-compatible': {
       if (discovery.mapModel) {
-        const rawModels = await fetchOpenAICompatibleModelsRaw({
+        const fetchModels = routeId === 'merge-gateway'
+          ? fetchMergeGatewayModelsRaw
+          : fetchOpenAICompatibleModelsRaw
+        const rawModels = await fetchModels({
           baseUrl: getRouteBaseUrl(routeId, options),
           apiKey: getRouteDiscoveryApiKey(routeId, options),
           headers: getRouteDiscoveryHeaders(routeId, options),
+          path: discovery.path,
         })
         if (rawModels === null) {
           return null
@@ -389,6 +465,7 @@ async function runDiscovery(
         baseUrl: getRouteBaseUrl(routeId, options),
         apiKey: getRouteDiscoveryApiKey(routeId, options),
         headers: getRouteDiscoveryHeaders(routeId, options),
+        path: discovery.path,
       })
       return models?.map(model => toDiscoveredModelEntry(model)) ?? null
     }
@@ -401,6 +478,7 @@ async function runDiscovery(
 export async function discoverModelsForRoute(
   routeId: string,
   options?: {
+    processEnv?: NodeJS.ProcessEnv
     baseUrl?: string
     apiKey?: string
     headers?: Record<string, string>
@@ -413,7 +491,8 @@ export async function discoverModelsForRoute(
   }
 
   const staticEntries = getCatalogEntries(routeId)
-  if (!catalog.discovery) {
+  if (!catalog.discovery ||
+      (routeId === 'chatgpt-plan' && shouldSkipNonessentialDiscoveryTraffic())) {
     return {
       routeId,
       models: filterAvailableCatalogEntries(staticEntries),
@@ -423,13 +502,37 @@ export async function discoverModelsForRoute(
     }
   }
 
+  // The plan catalog belongs to the current grant. Never share the generic
+  // OpenAI URL cache, or store the plan bearer in discovery options.
+  if (routeId === 'chatgpt-plan') {
+    try {
+      const { listChatGPTPlanModels } = await import('../services/api/chatgptPlan.js')
+      const models = await listChatGPTPlanModels()
+      return { routeId, models, discoveredModelCount: models.length, stale: false, error: null, source: 'network' }
+    } catch (error) {
+      return {
+        routeId, models: [], stale: false, source: 'error',
+        error: { message: (error as Error).message, recordedAt: Date.now() },
+      }
+    }
+  }
+
   const ttlMs = getDiscoveryCacheTtlMs(routeId)
   // Cache-only reads must not refresh an OAuth token: discovery can be
   // disabled by privacy policy, and a refresh can rotate the bearer before a
-  // fresh cached result is checked.
-  const cachedOptions = await resolveDiscoveryRequestOptions(routeId, options, {
-    refreshXaiOAuth: false,
-  })
+  // fresh cached result is checked. Snapshot processEnv before cache I/O so
+  // keyless discovery cannot pick up a later profile's ambient key.
+  const snapshotOptions = {
+    ...(options ?? {}),
+    processEnv: { ...(options?.processEnv ?? process.env) },
+  }
+  const cachedOptions = await resolveDiscoveryRequestOptions(
+    routeId,
+    snapshotOptions,
+    {
+      refreshXaiOAuth: false,
+    },
+  )
   const cacheKey = getDiscoveryCacheKey(routeId, cachedOptions)
   if (!cachedOptions.forceRefresh && ttlMs > 0) {
     const cached = await getCachedModels(cacheKey, ttlMs)
@@ -476,7 +579,12 @@ export async function discoverModelsForRoute(
   }
 
   try {
-    const discoveryOptions = await resolveDiscoveryRequestOptions(routeId, options)
+    const discoveryOptions = await resolveDiscoveryRequestOptions(
+      routeId,
+      routeId === 'xai'
+        ? { ...options, processEnv: cachedOptions.processEnv }
+        : cachedOptions,
+    )
     const discoveryCacheKey = getDiscoveryCacheKey(routeId, discoveryOptions)
     const discovered = await runDiscovery(routeId, discoveryOptions)
     if (discovered === null) {
@@ -530,6 +638,7 @@ export async function discoverModelsForRoute(
 export async function refreshStartupDiscoveryForRoute(
   routeId: string,
   options?: {
+    processEnv?: NodeJS.ProcessEnv
     baseUrl?: string
     apiKey?: string
     headers?: Record<string, string>
@@ -541,9 +650,17 @@ export async function refreshStartupDiscoveryForRoute(
   }
 
   const ttlMs = getDiscoveryCacheTtlMs(routeId)
-  const cachedOptions = await resolveDiscoveryRequestOptions(routeId, options, {
-    refreshXaiOAuth: false,
-  })
+  const snapshotOptions = {
+    ...(options ?? {}),
+    processEnv: { ...(options?.processEnv ?? process.env) },
+  }
+  const cachedOptions = await resolveDiscoveryRequestOptions(
+    routeId,
+    snapshotOptions,
+    {
+      refreshXaiOAuth: false,
+    },
+  )
   const cacheKey = getDiscoveryCacheKey(routeId, cachedOptions)
   if (ttlMs > 0) {
     const cached = await getCachedModels(cacheKey, ttlMs)
@@ -561,7 +678,9 @@ export async function refreshStartupDiscoveryForRoute(
   }
 
   return discoverModelsForRoute(routeId, {
-    ...options,
+    ...(routeId === 'xai'
+      ? { ...options, processEnv: cachedOptions.processEnv }
+      : cachedOptions),
     forceRefresh: true,
   })
 }
@@ -591,6 +710,7 @@ export async function refreshStartupDiscoveryForActiveRoute(
   }
 
   return refreshStartupDiscoveryForRoute(routeId, {
+    processEnv,
     baseUrl,
     headers:
       options?.headers ??

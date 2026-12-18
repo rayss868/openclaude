@@ -122,7 +122,7 @@ async function buildLaunchAzureEnv(configured) {
     return env;
   }
 
-  env.CLAUDE_CODE_USE_OPENAI = '1';
+  env.OPENCLAUDE_USE_OPENAI = '1';
   env.OPENAI_BASE_URL = endpoint;
   env.OPENAI_API_KEY = apiKey;
   env.OPENAI_MODEL = deployment;
@@ -476,8 +476,8 @@ async function launchOpenClaude(options = {}) {
   }
 
   const env = await buildLaunchAzureEnv(configured);
-  if (shimEnabled && !env.CLAUDE_CODE_USE_OPENAI) {
-    env.CLAUDE_CODE_USE_OPENAI = '1';
+  if (shimEnabled && !env.OPENCLAUDE_USE_OPENAI) {
+    env.OPENCLAUDE_USE_OPENAI = '1';
   }
 
   const terminalOptions = {
@@ -1311,8 +1311,7 @@ function activate(context) {
 
   // ── New chat commands ──
   const newChatCommand = vscode.commands.registerCommand('openclaude.newChat', () => {
-    chatController.stopSession();
-    chatController.broadcast({ type: 'session_cleared' });
+    chatController.resetForNewSession();
   });
 
   const openChatCommand = vscode.commands.registerCommand('openclaude.openChat', () => {

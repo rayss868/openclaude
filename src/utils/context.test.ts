@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, expect, mock, spyOn, test } from 'bun:test'
 import { acquireSharedMutationLock, releaseSharedMutationLock } from '../test/sharedMutationLock.js'
+import { snapshotEnv } from '../test/envSnapshot.js'
 
 import { getMaxOutputTokensForModel } from '../services/api/claude.ts'
+import { resetGrowthBook } from '../services/analytics/growthbook.js'
 import { resolveOpenAIShimRuntimeContext } from '../integrations/runtimeMetadata.ts'
 import {
   calculateContextPercentages,
@@ -9,7 +11,9 @@ import {
   getModelMaxOutputTokens,
   modelSupports1M,
   clearSessionContextWindowOverride,
+  resolveContextWindowForModel,
 } from './context.ts'
+import { parseUserSpecifiedModel } from './model/model.js'
 
 // @ts-expect-error -- query-string cache-buster: keep a genuine reference to the
 // settings module so this suite's mock can fall through to real settings while
@@ -55,24 +59,17 @@ beforeEach(async () => {
   }))
   settingsOverrideActive = true
   clearSessionContextWindowOverride()
-  delete process.env.CLAUDE_CODE_USE_OPENAI
-  delete process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS
-  delete process.env.CLAUDE_CODE_OPENAI_CONTEXT_WINDOWS
-  delete process.env.CLAUDE_CODE_OPENAI_MAX_OUTPUT_TOKENS
-  delete process.env.OPENAI_BASE_URL
-  delete process.env.OPENAI_API_BASE
-  delete process.env.OPENAI_API_KEY
-  delete process.env.AIMLAPI_API_KEY
-  delete process.env.OPENAI_MODEL
-  delete process.env.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED
-  delete process.env.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED_ID
-  delete process.env.MINIMAX_API_KEY
-  delete process.env.XAI_API_KEY
-  delete process.env.LONGCAT_API_KEY
-  delete process.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS
-  delete process.env.USER_TYPE
-  delete process.env.OPENCLAUDE_MAX_TURNS
-  delete process.env.CLAUDE_CODE_MAX_TURNS
+  restoreContextEnv = snapshotEnv(contextEnvKeys, { clear: true })
+  // Isolate the GrowthBook feature-flag loader: getMaxOutputTokensForModel
+  // consults the tengu_otk_slot_v1 cap flag, which the loader would otherwise
+  // read from the developer's real flag overrides. Point at a nonexistent
+  // path (highest loader priority) and drop the cache so flags resolve to
+  // defaults for every assertion in this file. Snapshot the variable right
+  // before overriding it so teardown restores the pre-setup value.
+  restoreFeatureFlagsEnv = snapshotEnv(['OPENCLAUDE_FEATURE_FLAGS_FILE'])
+  process.env.OPENCLAUDE_FEATURE_FLAGS_FILE =
+    '/nonexistent/openclaude-context-feature-flags.json'
+  resetGrowthBook()
 })
 
 afterEach(() => {
@@ -196,9 +193,51 @@ test('calculateContextPercentages preserves tiny nonzero usage', () => {
   })
 })
 
+test('gemini-3.5-flash uses Gemini Vertex metadata for context and output caps', () => {
+  process.env.OPENCLAUDE_USE_GEMINI_VERTEX = '1'
+  delete process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS
+
+  expect(getContextWindowForModel('gemini-3.5-flash')).toBe(1_048_576)
+  expect(getModelMaxOutputTokens('gemini-3.5-flash')).toEqual({
+    default: 65_536,
+    upperLimit: 65_536,
+  })
+  expect(getMaxOutputTokensForModel('gemini-3.5-flash')).toBe(65_536)
+})
+
+test('Gemini API opus and best aliases use the fallback model and its descriptor limits', () => {
+  process.env.OPENCLAUDE_USE_GEMINI = '1'
+
+  const model = parseUserSpecifiedModel('opus')
+  expect(model).toBe('gemini-3.8-flash')
+  expect(parseUserSpecifiedModel('best')).toBe(model)
+  expect(resolveContextWindowForModel(model)).toEqual({
+    contextWindow: 1_048_576,
+    source: 'model-descriptor',
+  })
+  expect(getModelMaxOutputTokens(model)).toEqual({
+    default: 65_536,
+    upperLimit: 65_536,
+  })
+  expect(getMaxOutputTokensForModel(model)).toBe(65_536)
+})
+
+test('Gemini API opus preserves overrides and leaves explicitly named models alone', () => {
+  process.env.OPENCLAUDE_USE_GEMINI = '1'
+  process.env.GEMINI_MODEL = ''
+  expect(parseUserSpecifiedModel('opus')).toBe('gemini-3.8-flash')
+
+  process.env.GEMINI_MODEL = 'gemini-3.5-flash'
+  expect(parseUserSpecifiedModel('opus')).toBe('gemini-3.5-flash')
+
+  process.env.ANTHROPIC_DEFAULT_OPUS_MODEL = 'gemini-3.1-pro'
+  expect(parseUserSpecifiedModel('opus')).toBe('gemini-3.1-pro')
+  expect(parseUserSpecifiedModel('gemini-2.5-pro')).toBe('gemini-2.5-pro')
+})
+
 test('deepseek-v4-flash uses the gateway-safe output cap by default', () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
-  delete process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
+  delete process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS
   delete process.env.OPENAI_MODEL
 
   expect(getContextWindowForModel('deepseek-v4-flash')).toBe(1_048_576)
@@ -210,9 +249,9 @@ test('deepseek-v4-flash uses the gateway-safe output cap by default', () => {
 })
 
 test('deepseek-v4-flash uses DeepSeek direct API max output cap on api.deepseek.com', () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_BASE_URL = 'https://api.deepseek.com/v1'
-  delete process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS
+  delete process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS
   delete process.env.OPENAI_MODEL
 
   expect(getContextWindowForModel('deepseek-v4-flash')).toBe(1_048_576)
@@ -224,8 +263,8 @@ test('deepseek-v4-flash uses DeepSeek direct API max output cap on api.deepseek.
 })
 
 test('deepseek-v4-pro uses the gateway-safe output cap by default', () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
-  delete process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
+  delete process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS
   delete process.env.OPENAI_MODEL
 
   expect(getContextWindowForModel('deepseek-v4-pro')).toBe(1_048_576)
@@ -237,9 +276,9 @@ test('deepseek-v4-pro uses the gateway-safe output cap by default', () => {
 })
 
 test('Ollama deepseek-v4-pro cloud variant uses DeepSeek V4 Pro runtime limits', () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_BASE_URL = 'http://localhost:11434/v1'
-  delete process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS
+  delete process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS
   delete process.env.OPENAI_MODEL
 
   expect(getContextWindowForModel('deepseek-v4-pro:cloud')).toBe(1_048_576)
@@ -254,7 +293,7 @@ test('Ollama deepseek-v4-pro cloud variant is modeled as route catalog metadata'
   const runtimeContext = resolveOpenAIShimRuntimeContext({
     processEnv: {
       ...process.env,
-      CLAUDE_CODE_USE_OPENAI: '1',
+      OPENCLAUDE_USE_OPENAI: '1',
       OPENAI_BASE_URL: 'http://localhost:11434/v1',
     },
     baseUrl: 'http://localhost:11434/v1',
@@ -270,9 +309,9 @@ test('Ollama deepseek-v4-pro cloud variant is modeled as route catalog metadata'
 })
 
 test('Ollama deepseek-v4-pro cloud variant clamps oversized output token overrides', () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_BASE_URL = 'http://localhost:11434/v1'
-  process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS = '262144'
+  process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS = '262144'
   delete process.env.OPENAI_MODEL
 
   expect(getModelMaxOutputTokens('deepseek-v4-pro:cloud')).toEqual({
@@ -283,15 +322,15 @@ test('Ollama deepseek-v4-pro cloud variant clamps oversized output token overrid
 })
 
 test('Ollama deepseek-v4-pro cloud variant does not inherit base-model env override prefixes', () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_BASE_URL = 'http://localhost:11434/v1'
-  process.env.CLAUDE_CODE_OPENAI_CONTEXT_WINDOWS = JSON.stringify({
+  process.env.OPENCLAUDE_OPENAI_CONTEXT_WINDOWS = JSON.stringify({
     'deepseek-v4-pro': 262_144,
   })
-  process.env.CLAUDE_CODE_OPENAI_MAX_OUTPUT_TOKENS = JSON.stringify({
+  process.env.OPENCLAUDE_OPENAI_MAX_OUTPUT_TOKENS = JSON.stringify({
     'deepseek-v4-pro': 262_144,
   })
-  delete process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS
+  delete process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS
   delete process.env.OPENAI_MODEL
 
   expect(getContextWindowForModel('deepseek-v4-pro:cloud')).toBe(1_048_576)
@@ -302,15 +341,15 @@ test('Ollama deepseek-v4-pro cloud variant does not inherit base-model env overr
 })
 
 test('Ollama deepseek-v4-pro cloud variant still honors exact env overrides', () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_BASE_URL = 'http://localhost:11434/v1'
-  process.env.CLAUDE_CODE_OPENAI_CONTEXT_WINDOWS = JSON.stringify({
+  process.env.OPENCLAUDE_OPENAI_CONTEXT_WINDOWS = JSON.stringify({
     'deepseek-v4-pro:cloud': 262_144,
   })
-  process.env.CLAUDE_CODE_OPENAI_MAX_OUTPUT_TOKENS = JSON.stringify({
+  process.env.OPENCLAUDE_OPENAI_MAX_OUTPUT_TOKENS = JSON.stringify({
     'deepseek-v4-pro:cloud': 12_288,
   })
-  delete process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS
+  delete process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS
   delete process.env.OPENAI_MODEL
 
   expect(getContextWindowForModel('deepseek-v4-pro:cloud')).toBe(262_144)
@@ -321,15 +360,15 @@ test('Ollama deepseek-v4-pro cloud variant still honors exact env overrides', ()
 })
 
 test('OpenAI-compatible env override prefixes still match colon-tagged local models', () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_BASE_URL = 'http://localhost:11434/v1'
-  process.env.CLAUDE_CODE_OPENAI_CONTEXT_WINDOWS = JSON.stringify({
+  process.env.OPENCLAUDE_OPENAI_CONTEXT_WINDOWS = JSON.stringify({
     llama3: 262_144,
   })
-  process.env.CLAUDE_CODE_OPENAI_MAX_OUTPUT_TOKENS = JSON.stringify({
+  process.env.OPENCLAUDE_OPENAI_MAX_OUTPUT_TOKENS = JSON.stringify({
     llama3: 12_288,
   })
-  delete process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS
+  delete process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS
   delete process.env.OPENAI_MODEL
 
   expect(getContextWindowForModel('llama3:70b')).toBe(262_144)
@@ -343,7 +382,7 @@ test('Ollama deepseek-v4-pro cloud variant keeps the local max_tokens transport 
   const runtimeContext = resolveOpenAIShimRuntimeContext({
     processEnv: {
       ...process.env,
-      CLAUDE_CODE_USE_OPENAI: '1',
+      OPENCLAUDE_USE_OPENAI: '1',
       OPENAI_BASE_URL: 'http://localhost:11434/v1',
     },
     baseUrl: 'http://localhost:11434/v1',
@@ -355,9 +394,9 @@ test('Ollama deepseek-v4-pro cloud variant keeps the local max_tokens transport 
 })
 
 test('deepseek-v4-pro uses DeepSeek direct API max output cap on api.deepseek.com', () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_BASE_URL = 'https://api.deepseek.com/v1'
-  delete process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS
+  delete process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS
   delete process.env.OPENAI_MODEL
 
   expect(getContextWindowForModel('deepseek-v4-pro')).toBe(1_048_576)
@@ -369,9 +408,9 @@ test('deepseek-v4-pro uses DeepSeek direct API max output cap on api.deepseek.co
 })
 
 test('deepseek-v4-pro keeps gateway routes on the lower output cap', () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_BASE_URL = 'https://openrouter.ai/api/v1'
-  delete process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS
+  delete process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS
   delete process.env.OPENAI_MODEL
 
   expect(getModelMaxOutputTokens('deepseek-v4-pro')).toEqual({
@@ -382,8 +421,8 @@ test('deepseek-v4-pro keeps gateway routes on the lower output cap', () => {
 })
 
 test('deepseek legacy aliases keep their documented provider caps', () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
-  delete process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
+  delete process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS
   delete process.env.OPENAI_MODEL
 
   expect(getContextWindowForModel('deepseek-chat')).toBe(128_000)
@@ -393,25 +432,25 @@ test('deepseek legacy aliases keep their documented provider caps', () => {
 })
 
 test('deepseek-v4-pro clamps oversized max output overrides to the provider limit', () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
-  process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS = '500000'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS = '500000'
   delete process.env.OPENAI_MODEL
 
   expect(getMaxOutputTokensForModel('deepseek-v4-pro')).toBe(65_536)
 })
 
 test('deepseek-v4-flash clamps oversized max output overrides to the provider limit', () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_BASE_URL = 'https://api.deepseek.com/v1'
-  process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS = '500000'
+  process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS = '500000'
   delete process.env.OPENAI_MODEL
 
   expect(getMaxOutputTokensForModel('deepseek-v4-flash')).toBe(393_216)
 })
 
 test('gpt-4o uses provider-specific context and output caps', () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
-  delete process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
+  delete process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS
   delete process.env.OPENAI_MODEL
 
   expect(getContextWindowForModel('gpt-4o')).toBe(128_000)
@@ -423,16 +462,16 @@ test('gpt-4o uses provider-specific context and output caps', () => {
 })
 
 test('gpt-4o clamps oversized max output overrides to the provider limit', () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
-  process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS = '32000'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS = '32000'
   delete process.env.OPENAI_MODEL
 
   expect(getMaxOutputTokensForModel('gpt-4o')).toBe(16_384)
 })
 
 test('gpt-5.5 uses conservative Codex-route context window (issue #1118)', () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
-  delete process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
+  delete process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS
   delete process.env.OPENAI_MODEL
 
   // gpt-5.5 is primarily routed through the Codex transport in this repo
@@ -444,9 +483,9 @@ test('gpt-5.5 uses conservative Codex-route context window (issue #1118)', () =>
 })
 
 test('gpt-5.6 family pins the Codex effective input limit on the Codex route', () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_BASE_URL = 'https://chatgpt.com/backend-api/codex'
-  delete process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS
+  delete process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS
   delete process.env.OPENAI_MODEL
 
   // Same rationale as gpt-5.5 above, but scoped to the Codex transport: the
@@ -463,9 +502,9 @@ test('gpt-5.6 family pins the Codex effective input limit on the Codex route', (
 })
 
 test('gpt-5.6 family keeps the full window on the direct-OpenAI route', () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   delete process.env.OPENAI_BASE_URL
-  delete process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS
+  delete process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS
   delete process.env.OPENAI_MODEL
 
   // Unlike gpt-5.5 (Codex-only, blanket-capped in the vendor catalog), the
@@ -477,8 +516,8 @@ test('gpt-5.6 family keeps the full window on the direct-OpenAI route', () => {
 })
 
 test('gpt-5.4 family uses provider-specific context and output caps', () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
-  delete process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
+  delete process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS
   delete process.env.OPENAI_MODEL
 
   expect(getContextWindowForModel('gpt-5.4')).toBe(1_050_000)
@@ -501,8 +540,8 @@ test('gpt-5.4 family uses provider-specific context and output caps', () => {
 })
 
 test('gpt-5.4 family keeps large max output overrides within provider limits', () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
-  process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS = '200000'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS = '200000'
 
   expect(getMaxOutputTokensForModel('gpt-5.4')).toBe(128_000)
   expect(getMaxOutputTokensForModel('gpt-5.4-mini')).toBe(128_000)
@@ -510,8 +549,8 @@ test('gpt-5.4 family keeps large max output overrides within provider limits', (
 })
 
 test('MiniMax-M2.7 uses the shared gateway-safe context cap by default', () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
-  delete process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
+  delete process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS
   delete process.env.OPENAI_MODEL
 
   expect(getContextWindowForModel('MiniMax-M2.7')).toBe(196_608)
@@ -522,10 +561,27 @@ test('MiniMax-M2.7 uses the shared gateway-safe context cap by default', () => {
   expect(getMaxOutputTokensForModel('MiniMax-M2.7')).toBe(131_072)
 })
 
+test('MiniMax China uses the M3 context limit before client setup', () => {
+  const savedBaseUrl = process.env.ANTHROPIC_BASE_URL
+  const savedApiKey = process.env.ANTHROPIC_API_KEY
+  try {
+    process.env.ANTHROPIC_BASE_URL = 'https://api.minimaxi.com/anthropic'
+    process.env.ANTHROPIC_API_KEY = 'china-test-key'
+    expect(getContextWindowForModel('MiniMax-M3')).toBe(1_000_000)
+    expect(getContextWindowForModel('MiniMax-M3.1-Flash')).toBe(1_000_000)
+    expect(getMaxOutputTokensForModel('MiniMax-M3.1-Flash')).toBe(524_288)
+  } finally {
+    if (savedBaseUrl === undefined) delete process.env.ANTHROPIC_BASE_URL
+    else process.env.ANTHROPIC_BASE_URL = savedBaseUrl
+    if (savedApiKey === undefined) delete process.env.ANTHROPIC_API_KEY
+    else process.env.ANTHROPIC_API_KEY = savedApiKey
+  }
+})
+
 test('env-only MiniMax key uses provider-specific context and output caps before client setup', () => {
   process.env.MINIMAX_API_KEY = 'minimax-test-key'
-  delete process.env.CLAUDE_CODE_USE_OPENAI
-  delete process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS
+  delete process.env.OPENCLAUDE_USE_OPENAI
+  delete process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS
   delete process.env.OPENAI_MODEL
 
   expect(getContextWindowForModel('MiniMax-M2.7')).toBe(204_800)
@@ -539,8 +595,8 @@ test('env-only MiniMax key uses provider-specific context and output caps before
 
 test('env-only xAI key uses provider-specific context and output caps before client setup', () => {
   process.env.XAI_API_KEY = 'xai-test-key'
-  delete process.env.CLAUDE_CODE_USE_OPENAI
-  delete process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS
+  delete process.env.OPENCLAUDE_USE_OPENAI
+  delete process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS
   delete process.env.OPENAI_MODEL
 
   expect(getContextWindowForModel('grok-4.6')).toBe(500_000)
@@ -561,16 +617,40 @@ test('env-only xAI key uses provider-specific context and output caps before cli
 })
 
 test('unknown openai-compatible models use the 128k fallback window (not 8k, see #635)', () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
-  delete process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
+  delete process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS
   delete process.env.OPENAI_MODEL
 
   expect(getContextWindowForModel('some-unknown-3p-model')).toBe(128_000)
 })
 
+test('resolveContextWindowForModel reports the precedence step that won', () => {
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
+
+  expect(resolveContextWindowForModel('some-unknown-3p-model')).toEqual({
+    contextWindow: 128_000,
+    source: 'fallback',
+  })
+
+  // An explicit 128k limit is the same number but not the fallback.
+  process.env.OPENCLAUDE_OPENAI_CONTEXT_WINDOWS = JSON.stringify({
+    'some-unknown-3p-model': 128_000,
+  })
+  expect(resolveContextWindowForModel('some-unknown-3p-model')).toEqual({
+    contextWindow: 128_000,
+    source: 'env-exact',
+  })
+
+  setSessionContextWindowOverride('some-unknown-3p-model', 64_000)
+  expect(resolveContextWindowForModel('some-unknown-3p-model')).toEqual({
+    contextWindow: 64_000,
+    source: 'session-override',
+  })
+})
+
 test('unknown openai-compatible model fallback logs one debug warning and no console errors', async () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
-  delete process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
+  delete process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS
   delete process.env.OPENAI_MODEL
 
   const actualDebugModule = await import('./debug.js')
@@ -578,6 +658,7 @@ test('unknown openai-compatible model fallback logs one debug warning and no con
     actualDebugModule,
     'logForDebugging',
   ).mockImplementation((_message, _options) => {})
+  logForDebugging.mockClear()
 
   const originalConsoleError = console.error
   const consoleError = mock(() => {})
@@ -608,8 +689,8 @@ test('unknown openai-compatible model fallback logs one debug warning and no con
 })
 
 test('prefixed OpenGateway Gemini Flash Lite uses integration metadata', () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
-  delete process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
+  delete process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS
   delete process.env.OPENAI_MODEL
 
   expect(getContextWindowForModel('google/gemini-3.1-flash-lite')).toBe(1_048_576)
@@ -620,11 +701,11 @@ test('prefixed OpenGateway Gemini Flash Lite uses integration metadata', () => {
   expect(getMaxOutputTokensForModel('google/gemini-3.1-flash-lite')).toBe(65_536)
 })
 test('prefixed Gemini 3.1 Pro router model uses integration metadata', () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
-  delete process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
+  delete process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS
   delete process.env.OPENAI_MODEL
-  delete process.env.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED
-  delete process.env.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED_ID
+  delete process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED
+  delete process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED_ID
 
   expect(getContextWindowForModel('google/gemini-3.1-pro')).toBe(1_048_576)
   expect(getModelMaxOutputTokens('google/gemini-3.1-pro')).toEqual({
@@ -635,12 +716,12 @@ test('prefixed Gemini 3.1 Pro router model uses integration metadata', () => {
 })
 
 test('NVIDIA NIM DeepSeek V4 Pro uses NIM route catalog metadata', () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_BASE_URL = 'https://integrate.api.nvidia.com/v1'
-  delete process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS
+  delete process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS
   delete process.env.OPENAI_MODEL
-  delete process.env.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED
-  delete process.env.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED_ID
+  delete process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED
+  delete process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED_ID
 
   expect(getContextWindowForModel('deepseek-ai/deepseek-v4-pro')).toBe(1_048_576)
   expect(getModelMaxOutputTokens('deepseek-ai/deepseek-v4-pro')).toEqual({
@@ -651,11 +732,11 @@ test('NVIDIA NIM DeepSeek V4 Pro uses NIM route catalog metadata', () => {
 })
 
 test('OpenAI-compatible custom model limits honor documented env overrides', () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
-  process.env.CLAUDE_CODE_OPENAI_CONTEXT_WINDOWS = JSON.stringify({
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_OPENAI_CONTEXT_WINDOWS = JSON.stringify({
     'custom-model': 262_144,
   })
-  process.env.CLAUDE_CODE_OPENAI_MAX_OUTPUT_TOKENS = JSON.stringify({
+  process.env.OPENCLAUDE_OPENAI_MAX_OUTPUT_TOKENS = JSON.stringify({
     'custom-model': 12_288,
   })
 
@@ -667,11 +748,11 @@ test('OpenAI-compatible custom model limits honor documented env overrides', () 
 })
 
 test('OpenAI-compatible env overrides take precedence over integration metadata', () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
-  process.env.CLAUDE_CODE_OPENAI_CONTEXT_WINDOWS = JSON.stringify({
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_OPENAI_CONTEXT_WINDOWS = JSON.stringify({
     'gpt-4o': 64_000,
   })
-  process.env.CLAUDE_CODE_OPENAI_MAX_OUTPUT_TOKENS = JSON.stringify({
+  process.env.OPENCLAUDE_OPENAI_MAX_OUTPUT_TOKENS = JSON.stringify({
     'gpt-4o': 4_096,
   })
 
@@ -683,13 +764,13 @@ test('OpenAI-compatible env overrides take precedence over integration metadata'
 })
 
 test('OpenAI-compatible host-qualified env overrides beat generic overrides', () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_BASE_URL = 'https://api.foo.com/v1'
-  process.env.CLAUDE_CODE_OPENAI_CONTEXT_WINDOWS = JSON.stringify({
+  process.env.OPENCLAUDE_OPENAI_CONTEXT_WINDOWS = JSON.stringify({
     'gpt-4o': 128_000,
     'api.foo.com:gpt-4o': 64_000,
   })
-  process.env.CLAUDE_CODE_OPENAI_MAX_OUTPUT_TOKENS = JSON.stringify({
+  process.env.OPENCLAUDE_OPENAI_MAX_OUTPUT_TOKENS = JSON.stringify({
     'gpt-4o': 16_384,
     'api.foo.com:gpt-4o': 4_096,
   })
@@ -702,13 +783,13 @@ test('OpenAI-compatible host-qualified env overrides beat generic overrides', ()
 })
 
 test('OpenAI-compatible host-qualified env overrides honor OPENAI_API_BASE', () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_API_BASE = 'https://legacy.foo.com/v1'
-  process.env.CLAUDE_CODE_OPENAI_CONTEXT_WINDOWS = JSON.stringify({
+  process.env.OPENCLAUDE_OPENAI_CONTEXT_WINDOWS = JSON.stringify({
     'gpt-4o': 128_000,
     'legacy.foo.com:gpt-4o': 96_000,
   })
-  process.env.CLAUDE_CODE_OPENAI_MAX_OUTPUT_TOKENS = JSON.stringify({
+  process.env.OPENCLAUDE_OPENAI_MAX_OUTPUT_TOKENS = JSON.stringify({
     'gpt-4o': 16_384,
     'legacy.foo.com:gpt-4o': 8_192,
   })
@@ -721,13 +802,13 @@ test('OpenAI-compatible host-qualified env overrides honor OPENAI_API_BASE', () 
 })
 
 test('OpenAI-compatible exact env overrides beat host-qualified prefixes', () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_BASE_URL = 'https://api.foo.com/v1'
-  process.env.CLAUDE_CODE_OPENAI_CONTEXT_WINDOWS = JSON.stringify({
+  process.env.OPENCLAUDE_OPENAI_CONTEXT_WINDOWS = JSON.stringify({
     'api.foo.com:gpt-4': 8_192,
     'gpt-4o': 128_000,
   })
-  process.env.CLAUDE_CODE_OPENAI_MAX_OUTPUT_TOKENS = JSON.stringify({
+  process.env.OPENCLAUDE_OPENAI_MAX_OUTPUT_TOKENS = JSON.stringify({
     'api.foo.com:gpt-4': 1_024,
     'gpt-4o': 16_384,
   })
@@ -740,8 +821,8 @@ test('OpenAI-compatible exact env overrides beat host-qualified prefixes', () =>
 })
 
 test('OpenAI-compatible legacy aliases keep their migrated limits', () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
-  delete process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
+  delete process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS
 
   expect(getContextWindowForModel('qwen2.5-coder:32b')).toBe(32_768)
   expect(getModelMaxOutputTokens('qwen2.5-coder:32b')).toEqual({
@@ -761,8 +842,8 @@ test('OpenAI-compatible legacy aliases keep their migrated limits', () => {
 })
 
 test('MiniMax-M2.5 and M2.1 use shared gateway-safe context caps by default', () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
-  delete process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
+  delete process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS
   delete process.env.OPENAI_MODEL
 
   expect(getContextWindowForModel('MiniMax-M2.5')).toBe(196_608)
@@ -776,8 +857,8 @@ test('MiniMax-M2.5 and M2.1 use shared gateway-safe context caps by default', ()
 })
 
 test('DashScope qwen3.6-plus uses provider-specific context and output caps', () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
-  delete process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
+  delete process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS
 
   expect(getContextWindowForModel('qwen3.6-plus')).toBe(1_000_000)
   expect(getModelMaxOutputTokens('qwen3.6-plus')).toEqual({
@@ -788,8 +869,8 @@ test('DashScope qwen3.6-plus uses provider-specific context and output caps', ()
 })
 
 test('DashScope qwen3.5-plus uses provider-specific context and output caps', () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
-  delete process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
+  delete process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS
 
   expect(getContextWindowForModel('qwen3.5-plus')).toBe(1_000_000)
   expect(getModelMaxOutputTokens('qwen3.5-plus')).toEqual({
@@ -800,8 +881,8 @@ test('DashScope qwen3.5-plus uses provider-specific context and output caps', ()
 })
 
 test('DashScope qwen3-coder-plus uses provider-specific context and output caps', () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
-  delete process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
+  delete process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS
 
   expect(getContextWindowForModel('qwen3-coder-plus')).toBe(1_000_000)
   expect(getModelMaxOutputTokens('qwen3-coder-plus')).toEqual({
@@ -811,8 +892,8 @@ test('DashScope qwen3-coder-plus uses provider-specific context and output caps'
 })
 
 test('DashScope qwen3-coder-next uses provider-specific context and output caps', () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
-  delete process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
+  delete process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS
 
   expect(getContextWindowForModel('qwen3-coder-next')).toBe(262_144)
   expect(getModelMaxOutputTokens('qwen3-coder-next')).toEqual({
@@ -826,9 +907,9 @@ test('Ollama qwen3-coder-next cloud variant uses gateway-specific output cap', (
   // `:cloud` variant is capped to 32768 via the gateway catalog override
   // because Ollama Cloud rejects requests above that. Context window is
   // inherited from the descriptor (262144).
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_BASE_URL = 'http://localhost:11434/v1'
-  delete process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS
+  delete process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS
 
   expect(getContextWindowForModel('qwen3-coder-next:cloud')).toBe(262_144)
   expect(getModelMaxOutputTokens('qwen3-coder-next:cloud')).toEqual({
@@ -838,8 +919,8 @@ test('Ollama qwen3-coder-next cloud variant uses gateway-specific output cap', (
 })
 
 test('DashScope qwen3-max uses provider-specific context and output caps', () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
-  delete process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
+  delete process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS
 
   expect(getContextWindowForModel('qwen3-max')).toBe(262_144)
   expect(getModelMaxOutputTokens('qwen3-max')).toEqual({
@@ -849,8 +930,8 @@ test('DashScope qwen3-max uses provider-specific context and output caps', () =>
 })
 
 test('DashScope qwen3-max dated variant resolves to base entry via prefix match', () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
-  delete process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
+  delete process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS
 
   expect(getContextWindowForModel('qwen3-max-2026-01-23')).toBe(262_144)
   expect(getModelMaxOutputTokens('qwen3-max-2026-01-23')).toEqual({
@@ -860,8 +941,8 @@ test('DashScope qwen3-max dated variant resolves to base entry via prefix match'
 })
 
 test('DashScope kimi-k2.5 uses provider-specific context and output caps', () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
-  delete process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
+  delete process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS
 
   expect(getContextWindowForModel('kimi-k2.5')).toBe(262_144)
   expect(getModelMaxOutputTokens('kimi-k2.5')).toEqual({
@@ -871,8 +952,8 @@ test('DashScope kimi-k2.5 uses provider-specific context and output caps', () =>
 })
 
 test('Kimi Code kimi-for-coding uses provider-specific context and output caps', () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
-  delete process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
+  delete process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS
 
   expect(getContextWindowForModel('kimi-for-coding')).toBe(262_144)
   expect(getModelMaxOutputTokens('kimi-for-coding')).toEqual({
@@ -882,9 +963,9 @@ test('Kimi Code kimi-for-coding uses provider-specific context and output caps',
 })
 
 test('Kimi Code K3 1M choice uses the Allegretto cap', () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_BASE_URL = 'https://api.kimi.com/coding/v1'
-  delete process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS
+  delete process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS
 
   expect(getContextWindowForModel('k3')).toBe(1_048_576)
   expect(getModelMaxOutputTokens('k3')).toEqual({
@@ -894,16 +975,16 @@ test('Kimi Code K3 1M choice uses the Allegretto cap', () => {
 })
 
 test('Kimi Code K3 256K catalog choice uses the Moderato cap', () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_BASE_URL = 'https://api.kimi.com/coding/v1'
-  delete process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS
+  delete process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS
 
   expect(getContextWindowForModel('k3-256k')).toBe(262_144)
 })
 
 test('DashScope glm-5 uses provider-specific context and output caps', () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
-  delete process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
+  delete process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS
 
   expect(getContextWindowForModel('glm-5')).toBe(202_752)
   expect(getModelMaxOutputTokens('glm-5')).toEqual({
@@ -913,8 +994,8 @@ test('DashScope glm-5 uses provider-specific context and output caps', () => {
 })
 
 test('DashScope glm-4.7 uses provider-specific context and output caps', () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
-  delete process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
+  delete process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS
 
   expect(getContextWindowForModel('glm-4.7')).toBe(202_752)
   expect(getModelMaxOutputTokens('glm-4.7')).toEqual({
@@ -923,10 +1004,28 @@ test('DashScope glm-4.7 uses provider-specific context and output caps', () => {
   })
 })
 
+test('NVIDIA NIM GLM-5.2 uses the endpoint serving cap, not the 1M model card', () => {
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
+  process.env.NVIDIA_NIM = '1'
+  process.env.OPENAI_BASE_URL = 'https://integrate.api.nvidia.com/v1'
+  delete process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS
+
+  expect(resolveContextWindowForModel('z-ai/glm-5.2')).toEqual({
+    contextWindow: 202_752,
+    source: 'route-catalog',
+  })
+  expect(getContextWindowForModel('z-ai/glm-5.2?thinking=disabled')).toBe(202_752)
+  expect(getContextWindowForModel('glm-5.2')).toBe(202_752)
+  expect(getModelMaxOutputTokens('z-ai/glm-5.2')).toEqual({
+    default: 32_768,
+    upperLimit: 32_768,
+  })
+})
+
 test('Z.AI GLM models use Coding Plan output caps', () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_BASE_URL = 'https://api.z.ai/api/coding/paas/v4'
-  delete process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS
+  delete process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS
 
   for (const model of [
     'glm-5.3-flash',
@@ -968,9 +1067,9 @@ test('Z.AI GLM models use Coding Plan output caps', () => {
 })
 
 test('GLM-5.3-Flash direct limits do not leak to OpenRouter', () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_BASE_URL = 'https://openrouter.ai/api/v1'
-  delete process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS
+  delete process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS
 
   expect(getContextWindowForModel('glm-5.3-flash')).toBe(128_000)
   expect(getModelMaxOutputTokens('glm-5.3-flash')).toEqual({
@@ -980,8 +1079,8 @@ test('GLM-5.3-Flash direct limits do not leak to OpenRouter', () => {
 })
 
 test('lowercase GLM aliases keep conservative output caps', () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
-  delete process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
+  delete process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS
 
   expect(getModelMaxOutputTokens('glm-5.1')).toEqual({
     default: 16_384,
@@ -998,8 +1097,8 @@ test('lowercase GLM aliases keep conservative output caps', () => {
 })
 
 test('DashScope models clamp oversized max output overrides to the provider limit', () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
-  process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS = '100000'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS = '100000'
 
   expect(getMaxOutputTokensForModel('qwen3.6-plus')).toBe(65_536)
   expect(getMaxOutputTokensForModel('qwen3.5-plus')).toBe(65_536)
@@ -1013,12 +1112,12 @@ test('DashScope models clamp oversized max output overrides to the provider limi
 test('Ollama model with no runtime metadata uses permissive upper limit (#1604)', () => {
   // gemma4:e4b is not in the Ollama catalog — no runtime maxOutputTokens
   // available. Previously the fallback Anthropic 64k upper limit silently
-  // capped the user's CLAUDE_CODE_MAX_OUTPUT_TOKENS override.
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  // capped the user's OPENCLAUDE_MAX_OUTPUT_TOKENS override.
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_BASE_URL = 'http://localhost:11434/v1'
   process.env.OPENAI_MODEL = 'gemma4:e4b'
-  delete process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS
-  delete process.env.CLAUDE_CODE_OPENAI_MAX_OUTPUT_TOKENS
+  delete process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS
+  delete process.env.OPENCLAUDE_OPENAI_MAX_OUTPUT_TOKENS
 
   expect(getModelMaxOutputTokens('gemma4:e4b')).toEqual({
     default: 32_000,
@@ -1027,12 +1126,12 @@ test('Ollama model with no runtime metadata uses permissive upper limit (#1604)'
   expect(getMaxOutputTokensForModel('gemma4:e4b')).toBe(32_000)
 })
 
-test('Ollama model with no runtime metadata honors CLAUDE_CODE_MAX_OUTPUT_TOKENS above 64k (#1604)', () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+test('Ollama model with no runtime metadata honors OPENCLAUDE_MAX_OUTPUT_TOKENS above 64k (#1604)', () => {
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_BASE_URL = 'http://localhost:11434/v1'
   process.env.OPENAI_MODEL = 'gemma4:e4b'
-  process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS = '128000'
-  delete process.env.CLAUDE_CODE_OPENAI_MAX_OUTPUT_TOKENS
+  process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS = '128000'
+  delete process.env.OPENCLAUDE_OPENAI_MAX_OUTPUT_TOKENS
 
   // Previously this returned 64000 because the unknown-model fallback used
   // MAX_OUTPUT_TOKENS_UPPER_LIMIT (64k) as the upper limit, silently capping
@@ -1041,35 +1140,35 @@ test('Ollama model with no runtime metadata honors CLAUDE_CODE_MAX_OUTPUT_TOKENS
 })
 
 test('Ollama model with no runtime metadata caps absurd overrides at the context window (#1604)', () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_BASE_URL = 'http://localhost:11434/v1'
   process.env.OPENAI_MODEL = 'gemma4:e4b'
-  process.env.CLAUDE_CODE_OPENAI_CONTEXT_WINDOWS = JSON.stringify({
+  process.env.OPENCLAUDE_OPENAI_CONTEXT_WINDOWS = JSON.stringify({
     'gemma4:e4b': 32_000,
   })
-  process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS = '999999999'
-  delete process.env.CLAUDE_CODE_OPENAI_MAX_OUTPUT_TOKENS
+  process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS = '999999999'
+  delete process.env.OPENCLAUDE_OPENAI_MAX_OUTPUT_TOKENS
 
   expect(getMaxOutputTokensForModel('gemma4:e4b')).toBe(32_000)
 })
 
 test('Ollama model with no runtime metadata caps at fallback context window when context window is also unknown (#1604)', () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_BASE_URL = 'http://localhost:11434/v1'
   process.env.OPENAI_MODEL = 'gemma4:e4b'
-  process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS = '999999999'
-  delete process.env.CLAUDE_CODE_OPENAI_MAX_OUTPUT_TOKENS
-  delete process.env.CLAUDE_CODE_OPENAI_CONTEXT_WINDOWS
+  process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS = '999999999'
+  delete process.env.OPENCLAUDE_OPENAI_MAX_OUTPUT_TOKENS
+  delete process.env.OPENCLAUDE_OPENAI_CONTEXT_WINDOWS
 
   expect(getMaxOutputTokensForModel('gemma4:e4b')).toBe(128_000)
 })
 
-test('Anthropic model with high CLAUDE_CODE_MAX_OUTPUT_TOKENS still caps at model upper limit (#1604)', () => {
+test('Anthropic model with high OPENCLAUDE_MAX_OUTPUT_TOKENS still caps at model upper limit (#1604)', () => {
   // Regression guard: the fix for #1604 must not relax the cap for Anthropic
   // models where the API itself rejects values above the model's real limit.
-  delete process.env.CLAUDE_CODE_USE_OPENAI
+  delete process.env.OPENCLAUDE_USE_OPENAI
   delete process.env.OPENAI_BASE_URL
-  process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS = '128000'
+  process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS = '128000'
 
   expect(getMaxOutputTokensForModel('sonnet-4-6')).toBe(128_000)
   expect(getMaxOutputTokensForModel('opus-4-1')).toBe(32_000)
@@ -1091,8 +1190,8 @@ test('recent Opus models (4.8/4.7/4.6) get the elevated output-token limits (#17
 })
 
 test('modelSupports1M recognizes the current default Opus (4.8) as 1M-capable', () => {
-  const original = process.env.CLAUDE_CODE_DISABLE_1M_CONTEXT
-  delete process.env.CLAUDE_CODE_DISABLE_1M_CONTEXT
+  const original = process.env.OPENCLAUDE_DISABLE_1M_CONTEXT
+  delete process.env.OPENCLAUDE_DISABLE_1M_CONTEXT
   try {
     // Regression: the firstParty default session model is claude-opus-4-8[1m]
     // (getDefaultMainLoopModelSetting), so dropping 4.8 here downgrades a 1M
@@ -1112,23 +1211,23 @@ test('modelSupports1M recognizes the current default Opus (4.8) as 1M-capable', 
     expect(modelSupports1M('claude-3-5-haiku')).toBe(false)
   } finally {
     if (original === undefined) {
-      delete process.env.CLAUDE_CODE_DISABLE_1M_CONTEXT
+      delete process.env.OPENCLAUDE_DISABLE_1M_CONTEXT
     } else {
-      process.env.CLAUDE_CODE_DISABLE_1M_CONTEXT = original
+      process.env.OPENCLAUDE_DISABLE_1M_CONTEXT = original
     }
   }
 })
 
 test('modelSupports1M honors the 1M disable switch even for Opus 4.7', () => {
-  const original = process.env.CLAUDE_CODE_DISABLE_1M_CONTEXT
-  process.env.CLAUDE_CODE_DISABLE_1M_CONTEXT = '1'
+  const original = process.env.OPENCLAUDE_DISABLE_1M_CONTEXT
+  process.env.OPENCLAUDE_DISABLE_1M_CONTEXT = '1'
   try {
     expect(modelSupports1M('claude-opus-4-7')).toBe(false)
   } finally {
     if (original === undefined) {
-      delete process.env.CLAUDE_CODE_DISABLE_1M_CONTEXT
+      delete process.env.OPENCLAUDE_DISABLE_1M_CONTEXT
     } else {
-      process.env.CLAUDE_CODE_DISABLE_1M_CONTEXT = original
+      process.env.OPENCLAUDE_DISABLE_1M_CONTEXT = original
     }
   }
 })
@@ -1244,8 +1343,8 @@ test('getSessionContextWindowOverrides returns a copy', () => {
 })
 
 test('session override takes precedence over env override for OpenAI-compatible model', () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
-  process.env.CLAUDE_CODE_OPENAI_CONTEXT_WINDOWS = JSON.stringify({ 'custom-model': 64_000 })
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_OPENAI_CONTEXT_WINDOWS = JSON.stringify({ 'custom-model': 64_000 })
   expect(getContextWindowForModel('custom-model')).toBe(64_000)
   setSessionContextWindowOverride('custom-model', 256_000)
   expect(getContextWindowForModel('custom-model')).toBe(256_000)
@@ -1254,7 +1353,7 @@ test('session override takes precedence over env override for OpenAI-compatible 
 })
 
 test('session override takes precedence over unknown model fallback', () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   setSessionContextWindowOverride('unknown-model', 200_000)
   expect(getContextWindowForModel('unknown-model')).toBe(200_000)
   clearSessionContextWindowOverride()
@@ -1269,9 +1368,9 @@ test('session override takes precedence over known model catalog metadata', () =
   expect(getContextWindowForModel('gpt-4o')).toBe(defaultWindow)
 })
 
-test('CLAUDE_CODE_MAX_CONTEXT_TOKENS takes precedence over session override', () => {
+test('OPENCLAUDE_MAX_CONTEXT_TOKENS takes precedence over session override', () => {
   process.env.USER_TYPE = 'ant'
-  process.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS = '50000'
+  process.env.OPENCLAUDE_MAX_CONTEXT_TOKENS = '50000'
   setSessionContextWindowOverride('gpt-4o', 200_000)
   expect(getContextWindowForModel('gpt-4o')).toBe(50_000)
 })
@@ -1289,3 +1388,12 @@ test('clearSessionContextWindowOverride resets state for session isolation', () 
   expect(getSessionContextWindowOverride('gpt-4o')).toBeUndefined()
   expect(getContextWindowForModel('gpt-4o')).not.toBe(256_000)
 })
+
+test.each([[32_000, 32_000], [90_000, 64_000]])(
+  'Orca Sonnet output request %s uses its routed ceiling', (requested, expected) => {
+    process.env.OPENCLAUDE_USE_OPENAI = '1'
+    process.env.OPENAI_BASE_URL = 'https://api.orcarouter.ai/v1'
+    process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS = String(requested)
+    expect(getMaxOutputTokensForModel('anthropic/claude-sonnet-4.6')).toBe(expected)
+  },
+)

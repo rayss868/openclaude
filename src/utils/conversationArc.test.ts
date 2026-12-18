@@ -1,3 +1,4 @@
+import type { Message } from '../types/message.js'
 import { describe, expect, it, beforeEach, afterEach } from 'bun:test'
 import { mkdtempSync, readFileSync, writeFileSync, rmSync, existsSync, readdirSync, mkdirSync } from 'fs'
 import { tmpdir } from 'os'
@@ -27,12 +28,12 @@ import { getOrchestratedMemory } from './knowledgeGraph.js'
 import { getAutoMemPath } from '../memdir/paths.js'
 import { setGovernancePolicySettingsForSourceForTesting } from './governancePolicy.js'
 
-function createMessage(role: string, content: string): any {
+function createMessage(role: string, content: string): Message {
   return {
     type: role,
     message: { role, content, id: 'test', type: 'message', created_at: Date.now() },
     sender: role,
-  }
+  } as unknown as Message
 }
 
 const ARC_FILENAME = '.arc.json'
@@ -51,8 +52,8 @@ describe('conversationArc', () => {
     memDir = mkdtempSync(join(tmpdir(), 'conversation-arc-test-'))
     resetArc()
     resetGlobalGraph()
-    delete process.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY
-    delete process.env.CLAUDE_CODE_SIMPLE
+    delete process.env.OPENCLAUDE_DISABLE_AUTO_MEMORY
+    delete process.env.OPENCLAUDE_SIMPLE
     // Auto-memory defaults off in non-interactive sessions (which includes
     // the test process); these tests exercise interactive-session behavior.
     originalInteractive = getIsInteractive()
@@ -200,7 +201,7 @@ describe('conversationArc', () => {
     })
 
     it('tracks phase in memory while persistence is disabled', async () => {
-      process.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = '1'
+      process.env.OPENCLAUDE_DISABLE_AUTO_MEMORY = '1'
       const arc = initializeArc(memDir)
 
       await updateArcPhase([createMessage('user', 'implement the login flow')])
@@ -275,7 +276,7 @@ describe('conversationArc', () => {
 
   describe('finalizeArcTurn', () => {
     it('writes session summary file when goals completed', async () => {
-      const arc = initializeArc(memDir)
+      initializeArc(memDir)
       const goal = addGoal('Implement feature')
       updateGoalStatus(goal.id, 'completed')
       addDecision('Use TypeScript', 'Type safety')
@@ -436,7 +437,7 @@ describe('conversationArc', () => {
 
     it('does not create arc artifacts when auto-memory is disabled', async () => {
       // Mock isAutoMemoryEnabled returning false via env var
-      process.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = '1'
+      process.env.OPENCLAUDE_DISABLE_AUTO_MEMORY = '1'
       try {
         const autoMemDir = getAutoMemPath()
         clearArcArtifacts(autoMemDir)
@@ -455,7 +456,7 @@ describe('conversationArc', () => {
         const files = readdirSync(autoMemDir)
         expect(files.length).toBe(0)
       } finally {
-        delete process.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY
+        delete process.env.OPENCLAUDE_DISABLE_AUTO_MEMORY
       }
     })
 
@@ -494,7 +495,7 @@ describe('conversationArc', () => {
     })
 
     it('query.ts path: does not append arc when auto-memory is disabled', async () => {
-      process.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = '1'
+      process.env.OPENCLAUDE_DISABLE_AUTO_MEMORY = '1'
       try {
         const autoMemDir = getAutoMemPath()
         clearArcArtifacts(autoMemDir)
@@ -512,7 +513,7 @@ describe('conversationArc', () => {
         expect(promptWithArc).toEqual(mockSystemPrompt)
         expect(promptWithArc.length).toBe(2)
       } finally {
-        delete process.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY
+        delete process.env.OPENCLAUDE_DISABLE_AUTO_MEMORY
       }
     })
 

@@ -305,6 +305,7 @@ export type GlobalConfig = {
   }
   primaryApiKey?: string // Primary API key for the user when no environment variable is set, set via oauth (TODO: rename)
   hasAcknowledgedCostThreshold?: boolean
+  hasAcknowledgedCodeMode?: boolean
   hasSeenUndercoverAutoNotice?: boolean // internal-only: whether the one-time auto-undercover explainer has been shown
   hasSeenUltraplanTerms?: boolean // internal-only: whether the one-time CCR terms notice has been shown in the ultraplan launch dialog
   hasResetAutoModeOptInForDefaultOffer?: boolean // internal-only: one-shot migration guard, re-prompts churned auto-mode users
@@ -375,6 +376,8 @@ export type GlobalConfig = {
   // /buddy companion soul — bones regenerated from userId on read. See src/buddy/.
   companion?: import('../buddy/types.js').StoredCompanion
   companionMuted?: boolean
+  /** false = never draw the companion as a terminal image (/buddy images off) */
+  companionImages?: boolean
 
   // Feedback survey tracking
   feedbackSurveyState?: {
@@ -579,7 +582,7 @@ export type GlobalConfig = {
   copyOnSelect?: boolean // Auto-copy to clipboard on mouse-up (default: false)
   textSelectionEnabled?: boolean // In-app mouse drag text selection in fullscreen (default: false)
 
-  // Flicker-free fullscreen mode (equivalent to CLAUDE_CODE_NO_FLICKER=1 env var).
+  // Flicker-free fullscreen mode (equivalent to OPENCLAUDE_NO_FLICKER=1 env var).
   // When true, enables alt-screen + virtualized scroll for all users.
   // Env var still takes precedence: =0 always off, =1 always on.
   flickerFreeMode?: boolean
@@ -984,6 +987,12 @@ export function isPathTrusted(dir: string): boolean {
   }
 }
 
+/** Persisted trust for a selected workspace, including its canonical Git project. */
+export function isWorkspaceTrusted(directory: string): boolean {
+  return getCurrentProjectConfig(directory).hasTrustDialogAccepted === true ||
+    isPathTrusted(directory)
+}
+
 // We have to put this test code here because Jest doesn't support mocking ES modules :O
 // Use function accessors backed by `var` so cyclic test-only module graphs
 // never trip TDZ while config.ts is still evaluating.
@@ -1033,6 +1042,17 @@ function wouldLoseAuthState(fresh: {
     cached.hasCompletedOnboarding === true &&
     fresh.hasCompletedOnboarding !== true
   return lostOauth || lostOnboarding
+}
+
+export function hasAcknowledgedCodeMode(): boolean {
+  return getGlobalConfig().hasAcknowledgedCodeMode === true
+}
+
+export function markCodeModeAcknowledged(): void {
+  saveGlobalConfig(current => ({
+    ...current,
+    hasAcknowledgedCodeMode: true,
+  }))
 }
 
 export function saveGlobalConfig(
@@ -2065,27 +2085,19 @@ function getConfig<A>(
   }
 }
 
-// Memoized function to get the project path for config lookup
-export const getProjectPathForConfig = memoize((): string => {
-  const originalCwd = getOriginalCwd()
-  const gitRoot = findCanonicalGitRoot(originalCwd)
+function projectConfigKey(cwd: string): string {
+  return normalizePathForConfigKey(findCanonicalGitRoot(cwd) ?? resolve(cwd))
+}
 
-  if (gitRoot) {
-    // Normalize for consistent JSON keys (forward slashes on all platforms)
-    // This ensures paths like C:\Users\... and C:/Users/... map to the same key
-    return normalizePathForConfigKey(gitRoot)
-  }
+// The CLI keeps the same project identity even when its working directory changes.
+export const getProjectPathForConfig = memoize(() => projectConfigKey(getOriginalCwd()))
 
-  // Not in a git repo
-  return normalizePathForConfigKey(resolve(originalCwd))
-})
-
-export function getCurrentProjectConfig(): ProjectConfig {
-  if (process.env.NODE_ENV === 'test') {
+export function getCurrentProjectConfig(cwd?: string): ProjectConfig {
+  if (process.env.NODE_ENV === 'test' && cwd === undefined) {
     return getTestProjectConfigForTesting()
   }
 
-  const absolutePath = getProjectPathForConfig()
+  const absolutePath = cwd === undefined ? getProjectPathForConfig() : projectConfigKey(cwd)
   const config = getGlobalConfig()
 
   if (!config.projects) {
@@ -2122,11 +2134,14 @@ export function setProjectEffortSetting(effortLevel: string | undefined): void {
 }
 
 export function saveCurrentProjectConfig(
-  updater: (currentConfig: ProjectConfig) => ProjectConfig,
+  updater: (
+    currentConfig: ProjectConfig,
+    globalConfig: Readonly<GlobalConfig>,
+  ) => ProjectConfig,
 ): void {
   if (process.env.NODE_ENV === 'test') {
     const current = getTestProjectConfigForTesting()
-    const config = updater(current)
+    const config = updater(current, getTestGlobalConfigForTesting())
     // Skip if no changes (same reference returned)
     if (config === current) {
       return
@@ -2144,7 +2159,7 @@ export function saveCurrentProjectConfig(
       current => {
         const currentProjectConfig =
           current.projects?.[absolutePath] ?? DEFAULT_PROJECT_CONFIG
-        const newProjectConfig = updater(currentProjectConfig)
+        const newProjectConfig = updater(currentProjectConfig, current)
         // Skip if no changes (same reference returned)
         if (newProjectConfig === currentProjectConfig) {
           return current
@@ -2180,7 +2195,7 @@ export function saveCurrentProjectConfig(
     }
     const currentProjectConfig =
       config.projects?.[absolutePath] ?? DEFAULT_PROJECT_CONFIG
-    const newProjectConfig = updater(currentProjectConfig)
+    const newProjectConfig = updater(currentProjectConfig, config)
     // Skip if no changes (same reference returned)
     if (newProjectConfig === currentProjectConfig) {
       return

@@ -253,8 +253,8 @@ function isActiveProfileAppliedToRoute(
   routeId: string,
 ): boolean {
   return (
-    process.env.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED === '1' &&
-    process.env.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED_ID ===
+    process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED === '1' &&
+    process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED_ID ===
       activeProfile.id &&
     getActiveProfileRouteId(activeProfile) === routeId
   )
@@ -268,32 +268,34 @@ export function mergeActiveProfileModelOptions(
   },
 ): ModelOption[] {
   const activeProfile = getActiveProviderProfile()
-  if (!activeProfile) {
-    return filterModelOptionsByAllowlist(routeOptions)
+  if (activeProfile && isActiveProfileAppliedToRoute(activeProfile, routeId)) {
+    const profileOptions = getConfiguredProfileModelOptions(activeProfile)
+    if (profileOptions.length > 0) {
+      const surface =
+        options?.profileModelSurface ??
+        resolveProviderProfileModelSurface({
+          activeProfile,
+          routeId,
+          settingsMode: getProviderProfileModelPickerMode(),
+        })
+      routeOptions =
+        surface === 'provider'
+          ? mergeProviderCatalogFirst(routeOptions, profileOptions)
+          : mergeProfileListFirst(routeOptions, profileOptions)
+    }
   }
 
-  if (!isActiveProfileAppliedToRoute(activeProfile, routeId)) {
-    return filterModelOptionsByAllowlist(routeOptions)
+  const filteredOptions = filterModelOptionsByAllowlist(routeOptions)
+  // Keep a usable fallback only when the merged, permitted custom list is empty.
+  // Retain the descriptor context so initial discovery and refresh still run.
+  if (
+    routeId === 'custom' &&
+    !getAdditionalModelOptionsCacheScope()?.startsWith('openai:') &&
+    filteredOptions.length === 0
+  ) {
+    return [getDefaultOptionForUser()]
   }
-
-  const profileOptions = getConfiguredProfileModelOptions(activeProfile)
-  if (profileOptions.length === 0) {
-    return filterModelOptionsByAllowlist(routeOptions)
-  }
-
-  const surface =
-    options?.profileModelSurface ??
-    resolveProviderProfileModelSurface({
-      activeProfile,
-      routeId,
-      settingsMode: getProviderProfileModelPickerMode(),
-    })
-  const merged =
-    surface === 'provider'
-      ? mergeProviderCatalogFirst(routeOptions, profileOptions)
-      : mergeProfileListFirst(routeOptions, profileOptions)
-
-  return filterModelOptionsByAllowlist(merged)
+  return filteredOptions
 }
 
 function getActiveRouteId(): string | null {
@@ -339,7 +341,7 @@ function getLegacyOpenAIOptionsOverride(options: {
 function withInactiveProfileSwitchOptions(
   options: ModelOption[],
 ): ModelOption[] {
-  if (process.env.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED !== '1') {
+  if (process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED !== '1') {
     return options
   }
   const activeProfile = getActiveProviderProfile()
@@ -495,6 +497,7 @@ async function loadDescriptorDiscoveryContext(
       routeLabel,
       staticEntries,
       routeDefaultModel,
+      routeId,
     )
 
     return {
@@ -551,6 +554,7 @@ async function loadDescriptorDiscoveryContext(
     routeLabel,
     mergedEntries,
     routeDefaultModel,
+    routeId,
   )
 
   return {
@@ -959,6 +963,7 @@ function ModelPickerWrapper({
           discoveryContext.routeLabel,
           result?.models ?? [],
           discoveryContext.routeDefaultModel,
+          discoveryContext.routeId,
         ),
         {
           profileModelSurface: discoveryContext.profileModelSurface,
@@ -1318,6 +1323,7 @@ async function refreshModelsAndSummarize(): Promise<string> {
         discoveryContext.routeLabel,
         result?.models ?? [],
         discoveryContext.routeDefaultModel,
+        discoveryContext.routeId,
       ),
       {
         profileModelSurface: discoveryContext.profileModelSurface,

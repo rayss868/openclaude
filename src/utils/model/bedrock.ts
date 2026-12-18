@@ -1,4 +1,5 @@
 import memoize from 'lodash-es/memoize.js'
+import { matchesModelIdAtBoundary } from './modelIdMatch.js'
 import { importOptionalRuntimeModule } from '../optionalRuntimeModule.js'
 import { refreshAndGetAwsCredentials } from '../auth.js'
 import { getAWSRegion, isEnvTruthy } from '../envUtils.js'
@@ -48,7 +49,7 @@ export function findFirstMatch(
   profiles: string[],
   substring: string,
 ): string | null {
-  return profiles.find(p => p.includes(substring)) ?? null
+  return profiles.find(p => matchesModelIdAtBoundary(p, substring)) ?? null
 }
 
 async function getBedrockNoAuthConfig() {
@@ -86,7 +87,7 @@ async function createBedrockClient() {
   // This ensures we query profiles from the same region the client will use
   const region = getAWSRegion()
 
-  const skipAuth = isEnvTruthy(process.env.CLAUDE_CODE_SKIP_BEDROCK_AUTH)
+  const skipAuth = isEnvTruthy(process.env.OPENCLAUDE_SKIP_BEDROCK_AUTH)
 
   const clientConfig: ConstructorParameters<typeof BedrockClient>[0] = {
     region,
@@ -117,7 +118,7 @@ export async function createBedrockRuntimeClient() {
     typeof import('@aws-sdk/client-bedrock-runtime')
   >('@aws-sdk/client-bedrock-runtime', 'AWS Bedrock')
   const region = getAWSRegion()
-  const skipAuth = isEnvTruthy(process.env.CLAUDE_CODE_SKIP_BEDROCK_AUTH)
+  const skipAuth = isEnvTruthy(process.env.OPENCLAUDE_SKIP_BEDROCK_AUTH)
 
   const clientConfig: ConstructorParameters<typeof BedrockRuntimeClient>[0] = {
     region,

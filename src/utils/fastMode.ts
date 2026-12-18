@@ -22,11 +22,16 @@ import { logForDebugging } from './debug.js'
 import { isEnvTruthy } from './envUtils.js'
 import {
   getDefaultMainLoopModelSetting,
+  getDefaultOpusModel,
   isOpus1mMergeEnabled,
   type ModelSetting,
   parseUserSpecifiedModel,
 } from './model/model.js'
 import { isFirstPartyAnthropicProvider } from './model/providers.js'
+import {
+  isClaude5OpusModelId,
+  isClaudeFable52ModelId,
+} from './model/modelIdMatch.js'
 import { isEssentialTrafficOnly } from './privacyLevel.js'
 import {
   getInitialSettings,
@@ -39,7 +44,7 @@ export function isFastModeEnabled(): boolean {
   if (!isFirstPartyAnthropicProvider()) {
     return false
   }
-  return !isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_FAST_MODE)
+  return !isEnvTruthy(process.env.OPENCLAUDE_DISABLE_FAST_MODE)
 }
 
 export function isFastModeAvailable(): boolean {
@@ -122,10 +127,10 @@ export function getFastModeUnavailableReason(): string | null {
       orgStatus.reason === 'unknown'
     ) {
       // The org check can fail behind corporate proxies that block the
-      // endpoint. We add CLAUDE_CODE_SKIP_FAST_MODE_NETWORK_ERRORS=1 to
+      // endpoint. We add OPENCLAUDE_SKIP_FAST_MODE_NETWORK_ERRORS=1 to
       // bypass this check in the CC binary. This is OK since we have
       // another check in the API to error out when disabled by org.
-      if (isEnvTruthy(process.env.CLAUDE_CODE_SKIP_FAST_MODE_NETWORK_ERRORS)) {
+      if (isEnvTruthy(process.env.OPENCLAUDE_SKIP_FAST_MODE_NETWORK_ERRORS)) {
         return null
       }
     }
@@ -164,6 +169,21 @@ export function getInitialFastModeSetting(model: ModelSetting): boolean {
   return settings.fastMode === true
 }
 
+/**
+ * Model whose fast-mode price the confirmation should show.
+ * A model that already supports fast mode stays selected. Otherwise enabling
+ * fast mode switches to the default Opus, and that is the price to quote.
+ */
+export function modelPricedForFastModeToggle(
+  currentModel: ModelSetting,
+): string {
+  if (isFastModeSupportedByModel(currentModel)) {
+    const model = currentModel ?? getDefaultMainLoopModelSetting()
+    return parseUserSpecifiedModel(model)
+  }
+  return getDefaultOpusModel()
+}
+
 export function isFastModeSupportedByModel(
   modelSetting: ModelSetting,
 ): boolean {
@@ -176,6 +196,8 @@ export function isFastModeSupportedByModel(
   // Opus is now 4.8, so the predicate must match it or the UI ("Opus 4.8 only")
   // and runtime behavior disagree for Max/Team Premium users.
   return (
+    isClaudeFable52ModelId(parsedModel) ||
+    isClaude5OpusModelId(parsedModel) ||
     parsedModel.includes('opus-4-8') ||
     parsedModel.includes('opus-4-7') ||
     parsedModel.includes('opus-4-6')

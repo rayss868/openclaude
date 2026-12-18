@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, jest, mock, spyOn, test } from 'bun:test'
 import { mkdtempSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
@@ -21,17 +21,22 @@ const originalEnv = {
   OPENAI_API_KEY: process.env.OPENAI_API_KEY,
   OPENAI_API_KEYS: process.env.OPENAI_API_KEYS,
   OPENAI_MODEL: process.env.OPENAI_MODEL,
+  OPENAI_AUTH_HEADER: process.env.OPENAI_AUTH_HEADER,
+  OPENAI_AUTH_HEADER_VALUE: process.env.OPENAI_AUTH_HEADER_VALUE,
+  OPENAI_AUTH_SCHEME: process.env.OPENAI_AUTH_SCHEME,
   APISMART_API_KEY: process.env.APISMART_API_KEY,
+  MERGE_GATEWAY_API_KEY: process.env.MERGE_GATEWAY_API_KEY,
   ANTHROPIC_CUSTOM_HEADERS: process.env.ANTHROPIC_CUSTOM_HEADERS,
-  CLAUDE_CODE_USE_OPENAI: process.env.CLAUDE_CODE_USE_OPENAI,
-  CLAUDE_CODE_USE_GEMINI: process.env.CLAUDE_CODE_USE_GEMINI,
-  CLAUDE_CODE_USE_MISTRAL: process.env.CLAUDE_CODE_USE_MISTRAL,
-  CLAUDE_CODE_USE_GITHUB: process.env.CLAUDE_CODE_USE_GITHUB,
-  CLAUDE_CODE_USE_BEDROCK: process.env.CLAUDE_CODE_USE_BEDROCK,
-  CLAUDE_CODE_USE_VERTEX: process.env.CLAUDE_CODE_USE_VERTEX,
-  CLAUDE_CODE_USE_FOUNDRY: process.env.CLAUDE_CODE_USE_FOUNDRY,
-  CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:
-    process.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC,
+  OPENCLAUDE_USE_OPENAI: process.env.OPENCLAUDE_USE_OPENAI,
+  OPENCLAUDE_USE_GEMINI: process.env.OPENCLAUDE_USE_GEMINI,
+  OPENCLAUDE_USE_GEMINI_VERTEX: process.env.OPENCLAUDE_USE_GEMINI_VERTEX,
+  OPENCLAUDE_USE_MISTRAL: process.env.OPENCLAUDE_USE_MISTRAL,
+  OPENCLAUDE_USE_GITHUB: process.env.OPENCLAUDE_USE_GITHUB,
+  OPENCLAUDE_USE_BEDROCK: process.env.OPENCLAUDE_USE_BEDROCK,
+  OPENCLAUDE_USE_VERTEX: process.env.OPENCLAUDE_USE_VERTEX,
+  OPENCLAUDE_USE_FOUNDRY: process.env.OPENCLAUDE_USE_FOUNDRY,
+  OPENCLAUDE_DISABLE_NONESSENTIAL_TRAFFIC:
+    process.env.OPENCLAUDE_DISABLE_NONESSENTIAL_TRAFFIC,
 }
 
 let tempDir: string
@@ -63,16 +68,21 @@ function clearProviderEnv(): void {
   delete process.env.OPENAI_API_KEY
   delete process.env.OPENAI_API_KEYS
   delete process.env.OPENAI_MODEL
+  delete process.env.OPENAI_AUTH_HEADER
+  delete process.env.OPENAI_AUTH_HEADER_VALUE
+  delete process.env.OPENAI_AUTH_SCHEME
   delete process.env.APISMART_API_KEY
+  delete process.env.MERGE_GATEWAY_API_KEY
   delete process.env.ANTHROPIC_CUSTOM_HEADERS
-  delete process.env.CLAUDE_CODE_USE_OPENAI
-  delete process.env.CLAUDE_CODE_USE_GEMINI
-  delete process.env.CLAUDE_CODE_USE_MISTRAL
-  delete process.env.CLAUDE_CODE_USE_GITHUB
-  delete process.env.CLAUDE_CODE_USE_BEDROCK
-  delete process.env.CLAUDE_CODE_USE_VERTEX
-  delete process.env.CLAUDE_CODE_USE_FOUNDRY
-  delete process.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC
+  delete process.env.OPENCLAUDE_USE_OPENAI
+  delete process.env.OPENCLAUDE_USE_GEMINI
+  delete process.env.OPENCLAUDE_USE_GEMINI_VERTEX
+  delete process.env.OPENCLAUDE_USE_MISTRAL
+  delete process.env.OPENCLAUDE_USE_GITHUB
+  delete process.env.OPENCLAUDE_USE_BEDROCK
+  delete process.env.OPENCLAUDE_USE_VERTEX
+  delete process.env.OPENCLAUDE_USE_FOUNDRY
+  delete process.env.OPENCLAUDE_DISABLE_NONESSENTIAL_TRAFFIC
 }
 
 beforeEach(async () => {
@@ -82,13 +92,14 @@ beforeEach(async () => {
   setClaudeConfigHomeDirForTesting(tempDir)
   process.env.OPENCLAUDE_CONFIG_DIR = tempDir
   delete process.env.OPENROUTER_API_KEY
-  delete process.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC
+  delete process.env.OPENCLAUDE_DISABLE_NONESSENTIAL_TRAFFIC
   clearProviderEnv()
   globalThis.fetch = originalFetch
 })
 
 afterEach(() => {
   try {
+    jest.useRealTimers()
     mock.restore()
     globalThis.fetch = originalFetch
     rmSync(tempDir, { recursive: true, force: true })
@@ -101,16 +112,21 @@ afterEach(() => {
     restoreEnvValue('OPENAI_API_KEY')
     restoreEnvValue('OPENAI_API_KEYS')
     restoreEnvValue('OPENAI_MODEL')
+    restoreEnvValue('OPENAI_AUTH_HEADER')
+    restoreEnvValue('OPENAI_AUTH_HEADER_VALUE')
+    restoreEnvValue('OPENAI_AUTH_SCHEME')
     restoreEnvValue('APISMART_API_KEY')
+    restoreEnvValue('MERGE_GATEWAY_API_KEY')
     restoreEnvValue('ANTHROPIC_CUSTOM_HEADERS')
-    restoreEnvValue('CLAUDE_CODE_USE_OPENAI')
-    restoreEnvValue('CLAUDE_CODE_USE_GEMINI')
-    restoreEnvValue('CLAUDE_CODE_USE_MISTRAL')
-    restoreEnvValue('CLAUDE_CODE_USE_GITHUB')
-    restoreEnvValue('CLAUDE_CODE_USE_BEDROCK')
-    restoreEnvValue('CLAUDE_CODE_USE_VERTEX')
-    restoreEnvValue('CLAUDE_CODE_USE_FOUNDRY')
-    restoreEnvValue('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC')
+    restoreEnvValue('OPENCLAUDE_USE_OPENAI')
+    restoreEnvValue('OPENCLAUDE_USE_GEMINI')
+    restoreEnvValue('OPENCLAUDE_USE_GEMINI_VERTEX')
+    restoreEnvValue('OPENCLAUDE_USE_MISTRAL')
+    restoreEnvValue('OPENCLAUDE_USE_GITHUB')
+    restoreEnvValue('OPENCLAUDE_USE_BEDROCK')
+    restoreEnvValue('OPENCLAUDE_USE_VERTEX')
+    restoreEnvValue('OPENCLAUDE_USE_FOUNDRY')
+    restoreEnvValue('OPENCLAUDE_DISABLE_NONESSENTIAL_TRAFFIC')
     _clearRegistryForTesting()
     ensureIntegrationsLoaded()
   } finally {
@@ -119,6 +135,215 @@ afterEach(() => {
 })
 
 describe('discoverModelsForRoute', () => {
+  test('uses Merge Gateway native discovery with its dedicated credential', async () => {
+    const { discoverModelsForRoute } = await loadDiscoveryServiceModule()
+    process.env.MERGE_GATEWAY_API_KEY = 'merge-key'
+    process.env.OPENAI_API_KEY = 'unrelated-openai-key'
+
+    let requestUrl: string | null = null
+    let authorization: string | null = null
+    setMockFetch(mock((input: string | URL | Request, init?: RequestInit) => {
+      requestUrl =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url
+      authorization = new Headers(init?.headers).get('authorization')
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            data: [
+              {
+                model: 'anthropic/claude-sonnet-5',
+                display_name: 'Claude Sonnet 5',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+    }) as unknown as typeof globalThis.fetch)
+
+    const result = await discoverModelsForRoute('merge-gateway', {
+      forceRefresh: true,
+    })
+
+    expect<string | null>(requestUrl).toBe(
+      'https://api-gateway.merge.dev/v1/models',
+    )
+    expect<string | null>(authorization).toBe('Bearer merge-key')
+    expect(result).toMatchObject({
+      routeId: 'merge-gateway',
+      source: 'network',
+      discoveredModelCount: 1,
+    })
+  })
+
+  test('publishes only conversational Merge models to the catalog and cache', async () => {
+    const { discoverModelsForRoute } = await loadDiscoveryServiceModule()
+    process.env.MERGE_GATEWAY_API_KEY = 'merge-key'
+    const nativeModel = (model: string, input: string[], output: string[]) => ({
+      model, vendors: { native: { capabilities: { input, output } } },
+    })
+    const models = [
+      nativeModel('anthropic/claude-sonnet-5', ['text', 'image', 'document'], ['text', 'tool_use']),
+      nativeModel('provider/audio-chat', ['text', 'audio'], ['text', 'audio']),
+      {
+        model: 'provider/multi-vendor-chat', vendors: {
+          speech: { capabilities: { input: ['text'], output: ['audio'] } },
+          chat: { capabilities: { input: ['text'], output: ['text'] } },
+        },
+      },
+      // Modalities, rather than names, also exclude unknown media/model families.
+      nativeModel('provider/vector-v1', ['text'], ['embedding']),
+      nativeModel('provider/narrator-v1', ['text'], ['audio']),
+      nativeModel('provider/movie-v1', ['text', 'image'], ['video']),
+      nativeModel('provider/painter-v1', ['text'], ['image']),
+      nativeModel('provider/transcription-v1', ['audio'], ['text']),
+      nativeModel('provider/ranker-v1', ['text'], ['score']),
+      // Sparse native/compatible payloads still exclude known non-chat families.
+      { model: 'google/gemini-embedding-001' },
+      { model: 'minimax/speech-2.6-turbo' },
+      { id: 'google/veo-3.1-generate-001' },
+    ]
+    const fetchMock = mock(() => Promise.resolve(new Response(JSON.stringify({ data: models, has_more: false }))))
+    setMockFetch(fetchMock as unknown as typeof globalThis.fetch)
+    const result = await discoverModelsForRoute('merge-gateway', { forceRefresh: true })
+    expect(result).toMatchObject({ source: 'network', discoveredModelCount: 3, error: null })
+    expect(result?.models.map(model => model.apiName)).toEqual([
+      'default_routing', 'openai/gpt-5.5',
+      'anthropic/claude-sonnet-5', 'provider/audio-chat', 'provider/multi-vendor-chat',
+    ])
+    const cached = await discoverModelsForRoute('merge-gateway')
+    expect(cached?.source).toBe('cache')
+    expect(cached?.models).toEqual(result?.models)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  test('withholds explicit and ambient Merge keys from retargeted discovery', async () => {
+    const { discoverModelsForRoute } = await loadDiscoveryServiceModule()
+    process.env.MERGE_GATEWAY_API_KEY = 'merge-secret'
+    const authorizations: Array<string | null> = []
+    setMockFetch(mock((_input: string | URL | Request, init?: RequestInit) => {
+      authorizations.push(new Headers(init?.headers).get('authorization'))
+      return Promise.resolve(new Response(JSON.stringify({ data: [] })))
+    }) as unknown as typeof globalThis.fetch)
+    for (const apiKey of [undefined, 'merge-secret']) {
+      await discoverModelsForRoute('merge-gateway', {
+        baseUrl: 'https://proxy.example/v1', apiKey, forceRefresh: true,
+      })
+    }
+    expect(authorizations).toEqual([])
+  })
+
+  test('caches the complete native Merge catalog after cursor continuation', async () => {
+    const { discoverModelsForRoute } = await loadDiscoveryServiceModule()
+    process.env.MERGE_GATEWAY_API_KEY = 'merge-key'
+    const urls: string[] = []
+    setMockFetch(mock((input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input))
+      urls.push(url.toString())
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer merge-key')
+      expect(url.origin).toBe('https://api-gateway.merge.dev')
+      const second = url.searchParams.get('cursor') === 'page/2?opaque=1'
+      return Promise.resolve(new Response(JSON.stringify({
+        data: second ? [{ model: 'provider/later' }, { model: 'provider/first' }] : [{ model: 'provider/first' }],
+        has_more: !second, next_cursor: second ? null : 'page/2?opaque=1',
+      })))
+    }) as unknown as typeof globalThis.fetch)
+    const result = await discoverModelsForRoute('merge-gateway', { forceRefresh: true })
+    expect(result).toMatchObject({ source: 'network', discoveredModelCount: 2, error: null })
+    expect(result?.models.map(model => model.apiName)).toContain('provider/later')
+    expect(urls).toHaveLength(2)
+    expect((await discoverModelsForRoute('merge-gateway'))?.source).toBe('cache')
+    expect(urls).toHaveLength(2)
+  })
+
+  test('allows each Merge discovery page its own timeout', async () => {
+    const { discoverModelsForRoute } = await loadDiscoveryServiceModule()
+    process.env.MERGE_GATEWAY_API_KEY = 'merge-key'
+    const pages = Array.from({ length: 3 }, () => Promise.withResolvers<void>())
+    let calls = 0
+    const fetchMock = mock(async (_input: string | URL | Request, init?: RequestInit) => {
+      const page = ++calls
+      const signal = init?.signal
+      await new Promise<void>((resolve, reject) => {
+        const onAbort = () => {
+          clearTimeout(timer)
+          signal?.removeEventListener('abort', onAbort)
+          reject(signal?.reason)
+        }
+        const timer = setTimeout(() => {
+          signal?.removeEventListener('abort', onAbort)
+          resolve()
+        }, 2000)
+        signal?.addEventListener('abort', onAbort, { once: true })
+        if (signal?.aborted) onAbort()
+        pages[page - 1]!.resolve()
+      })
+      return new Response(JSON.stringify({
+        data: [{ model: `provider/page-${page}` }],
+        has_more: page < 3, next_cursor: page < 3 ? `page-${page + 1}` : null,
+      }))
+    })
+    setMockFetch(fetchMock as unknown as typeof globalThis.fetch)
+
+    jest.useFakeTimers()
+    try {
+      const discovery = discoverModelsForRoute('merge-gateway', { forceRefresh: true })
+      const completed = discovery.then(() => 'completed' as const)
+      // Each page completes within its own five-second deadline, but the
+      // complete request exceeds one shared deadline. Wait for the next fetch
+      // to install both timers before advancing the clock again.
+      for (const page of pages) {
+        const next = await Promise.race([
+          page.promise.then(() => 'page' as const),
+          completed,
+        ])
+        expect(next).toBe('page')
+        jest.advanceTimersByTime(2000)
+      }
+      const result = await discovery
+      expect(result).toMatchObject({ source: 'network', discoveredModelCount: 3, error: null })
+      expect(result?.models.map(model => model.apiName).filter(name => name.startsWith('provider/page-'))).toEqual([
+        'provider/page-1', 'provider/page-2', 'provider/page-3',
+      ])
+      const cached = await discoverModelsForRoute('merge-gateway')
+      expect(cached?.source).toBe('cache')
+      expect(cached?.models).toEqual(result?.models)
+      expect(fetchMock).toHaveBeenCalledTimes(3)
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  test.each(['http-error', 'repeated-cursor', 'missing-cursor', 'page-bound'])('incomplete Merge discovery preserves fallback: %s', async failure => {
+    const { discoverModelsForRoute } = await loadDiscoveryServiceModule()
+    process.env.MERGE_GATEWAY_API_KEY = 'merge-key'
+    for (const withCache of [false, true]) {
+      if (withCache) {
+        setMockFetch(mock(() => Promise.resolve(new Response(JSON.stringify({data: [{model: 'provider/complete'}], has_more: false})))) as unknown as typeof globalThis.fetch)
+        await discoverModelsForRoute('merge-gateway', {forceRefresh: true})
+      }
+      let calls = 0
+      setMockFetch(mock(() => {
+        calls++
+        if (failure === 'http-error' && calls > 1) return Promise.resolve(new Response('unavailable', { status: 503 }))
+        return Promise.resolve(new Response(JSON.stringify({
+          data: [{ model: 'provider/partial' }], has_more: true,
+          next_cursor: failure === 'missing-cursor' ? null : failure === 'page-bound' ? 'page-' + calls : 'page-2',
+        })))
+      }) as unknown as typeof globalThis.fetch)
+      const result = await discoverModelsForRoute('merge-gateway', {forceRefresh: true})
+      expect(result?.error).not.toBeNull()
+      expect(result?.models.map(model => model.apiName)).not.toContain('provider/partial')
+      expect(result?.models.map(model => model.apiName)).toContain(withCache ? 'provider/complete' : 'default_routing')
+      expect(result?.source).toBe('stale-cache')
+      expect(calls).toBeLessThanOrEqual(100)
+    }
+  })
+
   test('does not send an ApiSmart key to an overridden discovery URL', async () => {
     const { discoverModelsForRoute } = await loadDiscoveryServiceModule()
     process.env.APISMART_API_KEY = 'apismart-secret'
@@ -485,7 +710,87 @@ describe('discoverModelsForRoute', () => {
     expect(result?.models.some(m => m.apiName === 'custom-og/mimo-v3')).toBe(true)
   })
 
-  test('opengateway hybrid discovery filters expired static models and live duplicates after availableUntil cutoff', async () => {
+  test('opencode-go discovery maps supported routes and drops unsupported ones', async () => {
+    const { discoverModelsForRoute } = await loadDiscoveryServiceModule()
+
+    let capturedUrl: string | undefined
+    setMockFetch(mock((input) => {
+      capturedUrl =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            object: 'list',
+            data: [
+              {
+                id: 'glm-5.3',
+                type: 'chat',
+                name: 'GLM-5.3',
+                api: { 'chat-completions': {} },
+                limit: { context: 1_000_000, output: 131_072 },
+              },
+              {
+                id: 'new-chat-model',
+                type: 'chat',
+                name: 'New Chat Model',
+                api: { 'chat-completions': {} },
+                limit: { context: 500_000, output: 64_000 },
+              },
+              {
+                id: 'new-messages-model',
+                type: 'chat',
+                name: 'New Messages Model',
+                api: { messages: {} },
+                limit: { context: 200_000, output: 32_000 },
+              },
+              {
+                id: 'new-responses-model',
+                type: 'chat',
+                name: 'New Responses Model',
+                api: { responses: {} },
+              },
+              {
+                id: 'new-embedding',
+                type: 'embedding',
+                name: 'New Embedding',
+                api: { embeddings: {} },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+    }) as unknown as typeof globalThis.fetch)
+
+    const result = await discoverModelsForRoute('opencode-go', {
+      forceRefresh: true,
+    })
+
+    expect(capturedUrl).toBe('https://opencode.ai/zen/go/v1/models')
+    expect(result?.source).toBe('network')
+    // glm-5.3 dedupes onto the static floor; the two new supported models add.
+    expect(result?.discoveredModelCount).toBe(3)
+
+    const apiNames = result?.models.map(model => model.apiName) ?? []
+    expect(apiNames).toContain('new-chat-model')
+    expect(apiNames).toContain('new-messages-model')
+    expect(apiNames).not.toContain('new-responses-model')
+    expect(apiNames).not.toContain('new-embedding')
+
+    const messagesEntry = result?.models.find(
+      model => model.apiName === 'new-messages-model',
+    )
+    expect(messagesEntry?.transportOverrides?.openaiShim).toMatchObject({
+      endpointPath: '/messages',
+      defaultAuthHeader: { name: 'x-api-key', scheme: 'raw' },
+    })
+  })
+
+  test('opengateway hybrid discovery shows active live models and drops retired ones', async () => {
     const { discoverModelsForRoute } = await loadDiscoveryServiceModule()
 
     setMockFetch(mock((input, init) => {
@@ -493,7 +798,24 @@ describe('discoverModelsForRoute', () => {
         new Response(
           JSON.stringify({
             data: [
-              { id: 'inclusionai/ling-3.0-tiny:free', name: 'Ling 3.0 Tiny Live' },
+              { id: 'auto', name: 'Auto (smart routing)', status: 'active' },
+              {
+                id: 'xiaomi/mimo-v2.6-pro',
+                name: 'MiMo V2.6-Pro',
+                status: 'active',
+              },
+              {
+                id: 'xiaomi/mimo-v2.5-pro',
+                name: 'MiMo V2.5-Pro',
+                status: 'retired',
+                successor: 'xiaomi/mimo-v2.6-pro',
+              },
+              {
+                id: 'nvidia/nemotron-3-ultra-550b-a55b',
+                name: 'Nemotron 3 Ultra',
+                status: 'retired',
+              },
+              { id: 'z-ai/glm-5.2', name: 'GLM 5.2' },
               { id: 'moonshotai/kimi-k3', name: 'Kimi K3' },
             ],
           }),
@@ -507,12 +829,132 @@ describe('discoverModelsForRoute', () => {
     })
 
     expect(result?.source).toBe('network')
+    expect(result?.discoveredModelCount).toBe(4)
     const apiNames = result?.models.map(
       (model: { apiName: string }) => model.apiName,
     )
-    expect(apiNames).toContain('mimo-v2.5-pro')
-    expect(apiNames).toContain('moonshotai/kimi-k3')
-    expect(apiNames).not.toContain('inclusionai/ling-3.0-tiny:free')
+    // Offline floor first (live duplicates dedupe onto it), then every other
+    // active live route; retired rows never reach the picker.
+    expect(apiNames).toEqual([
+      'auto',
+      'mimo-v2.6-pro',
+      'mimo-v2.6-flash',
+      'z-ai/glm-5.2',
+      'moonshotai/kimi-k3',
+    ])
+  })
+
+  test('opengateway keeps the offline floor and the last cached live list when a refresh fails', async () => {
+    const { discoverModelsForRoute } = await loadDiscoveryServiceModule()
+    const unavailable = mock(() =>
+      Promise.resolve(new Response('unavailable', { status: 503 })),
+    ) as unknown as typeof globalThis.fetch
+    const apiNamesOf = (result: { models: Array<{ apiName: string }> } | null) =>
+      result?.models.map(model => model.apiName)
+
+    // Never fetched: a failed refresh still leaves the offline floor.
+    setMockFetch(unavailable)
+    const neverFetched = await discoverModelsForRoute('gitlawb-opengateway', {
+      forceRefresh: true,
+    })
+    expect(neverFetched?.error).not.toBeNull()
+    expect(apiNamesOf(neverFetched)).toEqual([
+      'auto',
+      'mimo-v2.6-pro',
+      'mimo-v2.6-flash',
+    ])
+
+    // A successful refresh caches the live list.
+    setMockFetch(mock(() =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            data: [
+              { id: 'xiaomi/mimo-v2.6-pro', status: 'active' },
+              { id: 'moonshotai/kimi-k3', name: 'Kimi K3', status: 'active' },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      ),
+    ) as unknown as typeof globalThis.fetch)
+    const fresh = await discoverModelsForRoute('gitlawb-opengateway', {
+      forceRefresh: true,
+    })
+    expect(fresh?.source).toBe('network')
+
+    // The next (startup-style, cache-preserving) refresh fails, so the last
+    // cached list is kept on top of the floor: a model retired since then
+    // stays listed until a refresh succeeds.
+    setMockFetch(unavailable)
+    const afterFailure = await discoverModelsForRoute('gitlawb-opengateway', {
+      forceRefresh: true,
+    })
+    expect(afterFailure?.source).toBe('stale-cache')
+    expect(afterFailure?.error).not.toBeNull()
+    expect(apiNamesOf(afterFailure)).toEqual([
+      'auto',
+      'mimo-v2.6-pro',
+      'mimo-v2.6-flash',
+      'moonshotai/kimi-k3',
+    ])
+  })
+
+  test('opengateway startup refresh refetches a cached list once it is an hour old', async () => {
+    const { getDiscoveryCacheKey, refreshStartupDiscoveryForRoute } =
+      await loadDiscoveryServiceModule()
+
+    delete process.env.OPENGATEWAY_API_KEY
+    delete process.env.OPENAI_API_KEY
+    delete process.env.OPENAI_API_KEYS
+    let callCount = 0
+    setMockFetch(mock(() => {
+      callCount++
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            data: [
+              { id: 'qwen/qwen3.8-max', name: 'Qwen 3.8 Max', status: 'active' },
+              { id: 'z-ai/glm-5.3', name: 'GLM 5.3', status: 'active' },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+    }) as unknown as typeof globalThis.fetch)
+    const cacheKey = getDiscoveryCacheKey('gitlawb-opengateway')
+    const cachedLineup = [
+      { id: 'z-ai/glm-5.2', apiName: 'z-ai/glm-5.2', label: 'GLM 5.2' },
+    ]
+    const apiNamesOf = (result: { models: Array<{ apiName: string }> } | null) =>
+      result?.models.map(model => model.apiName)
+
+    // A list cached half an hour ago is still fresh: no request.
+    await setCachedModels(cacheKey, {
+      models: cachedLineup,
+      updatedAt: Date.now() - 30 * 60 * 1000,
+    })
+    const recent = await refreshStartupDiscoveryForRoute('gitlawb-opengateway')
+    expect(recent?.source).toBe('cache')
+    expect(callCount).toBe(0)
+    expect(apiNamesOf(recent)).toContain('z-ai/glm-5.2')
+
+    // Two hours old (well inside a day): the next launch fetches the live
+    // list, so a model the gateway added since then shows up.
+    await setCachedModels(cacheKey, {
+      models: cachedLineup,
+      updatedAt: Date.now() - 2 * 60 * 60 * 1000,
+    })
+    const refreshed = await refreshStartupDiscoveryForRoute('gitlawb-opengateway')
+    expect(refreshed?.source).toBe('network')
+    expect(callCount).toBe(1)
+    expect(apiNamesOf(refreshed)).toEqual([
+      'auto',
+      'mimo-v2.6-pro',
+      'mimo-v2.6-flash',
+      'qwen/qwen3.8-max',
+      'z-ai/glm-5.3',
+    ])
   })
 
   test('openai-compatible discovery applies descriptor static headers with auth', async () => {
@@ -923,7 +1365,7 @@ describe('discoverModelsForRoute', () => {
   })
 
   test('skips descriptor network discovery when nonessential traffic is disabled', async () => {
-    process.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = '1'
+    process.env.OPENCLAUDE_DISABLE_NONESSENTIAL_TRAFFIC = '1'
     process.env.OPENROUTER_API_KEY = 'or-key'
     const { discoverModelsForRoute } = await loadDiscoveryServiceModule()
 
@@ -944,7 +1386,7 @@ describe('discoverModelsForRoute', () => {
   })
 
   test('reads xAI OAuth cache identity without refreshing when discovery traffic is disabled', async () => {
-    process.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = '1'
+    process.env.OPENCLAUDE_DISABLE_NONESSENTIAL_TRAFFIC = '1'
     const xaiCredentials = await import('../utils/xaiCredentials.js')
     const readSpy = spyOn(xaiCredentials, 'readXaiCredentialsAsync').mockResolvedValue({
       accessToken: 'cached-oauth-token',
@@ -1055,7 +1497,7 @@ describe('discoverModelsForRoute', () => {
       await loadDiscoveryServiceModule()
 
     const startupEnv: NodeJS.ProcessEnv = {
-      CLAUDE_CODE_USE_OPENAI: '1',
+      OPENCLAUDE_USE_OPENAI: '1',
       OPENAI_BASE_URL: 'http://127.0.0.1:1234/v1',
     }
 
@@ -1126,7 +1568,7 @@ describe('discoverModelsForRoute', () => {
       await loadDiscoveryServiceModule()
 
     const startupEnv: NodeJS.ProcessEnv = {
-      CLAUDE_CODE_USE_OPENAI: '1',
+      OPENCLAUDE_USE_OPENAI: '1',
       OPENAI_BASE_URL: 'https://custom.example/v1',
       OPENAI_API_KEYS: 'key-a,key-b',
     }
@@ -1156,7 +1598,7 @@ describe('discoverModelsForRoute', () => {
       await loadDiscoveryServiceModule()
 
     const startupEnv: NodeJS.ProcessEnv = {
-      CLAUDE_CODE_USE_OPENAI: '1',
+      OPENCLAUDE_USE_OPENAI: '1',
       OPENAI_BASE_URL: 'http://localhost:4000/v1',
       ANTHROPIC_CUSTOM_HEADERS: 'X-Test-Case: startup-context',
     }
@@ -1193,7 +1635,7 @@ describe('discoverModelsForRoute', () => {
     const { getCachedModels } = await import('./discoveryCache.js')
 
     const startupEnv: NodeJS.ProcessEnv = {
-      CLAUDE_CODE_USE_OPENAI: '1',
+      OPENCLAUDE_USE_OPENAI: '1',
       OPENAI_BASE_URL: 'http://localhost:4000/v1',
       ANTHROPIC_CUSTOM_HEADERS: 'X-Tenant: acme',
     }
@@ -1243,7 +1685,7 @@ describe('discoverModelsForRoute', () => {
       await loadDiscoveryServiceModule()
 
     const startupEnv: NodeJS.ProcessEnv = {
-      CLAUDE_CODE_USE_ANTHROPIC: '1',
+      OPENCLAUDE_USE_ANTHROPIC: '1',
       ANTHROPIC_BASE_URL: 'https://api.anthropic.com',
     }
 
@@ -1391,4 +1833,214 @@ describe('resolveDiscoveryRouteIdFromBaseUrl', () => {
       resolveDiscoveryRouteIdFromBaseUrl('http://127.0.0.1:11434/v1'),
     ).toBe('ollama')
   })
+})
+
+// Exercise the real custom descriptor, HTTP request construction, disk cache,
+// and runtime-limit reader. Only the remote HTTP response is simulated.
+const customAuthCases: Array<{
+  name: string
+  value: string | undefined
+  scheme: string | undefined
+  expected: Record<string, string>
+}> = [
+  { name: 'X-API-Key', value: undefined, scheme: undefined, expected: { 'x-api-key': 'pooled-key' } },
+  { name: 'X-API-Key', value: 'explicit-key', scheme: 'raw', expected: { 'x-api-key': 'explicit-key' } },
+  { name: 'authorization', value: undefined, scheme: undefined, expected: { authorization: 'Bearer pooled-key' } },
+  { name: 'Authorization', value: 'explicit-key', scheme: 'raw', expected: { authorization: 'explicit-key' } },
+  { name: 'Authorization', value: 'explicit-key', scheme: undefined, expected: { authorization: 'Bearer explicit-key' } },
+  { name: 'X-API-Key', value: '', scheme: 'bearer', expected: { 'x-api-key': 'Bearer pooled-key' } },
+  { name: 'invalid header', value: 'explicit-key', scheme: undefined, expected: { authorization: 'Bearer pooled-key' } },
+  { name: 'invalid header', value: undefined, scheme: undefined, expected: { authorization: 'Bearer pooled-key' } },
+]
+for (const auth of customAuthCases) {
+  test.each([
+    ['custom', 'https://custom.example/v1'],
+    ['orcarouter', 'https://api.orcarouter.ai/v1'],
+  ] as const)(`%s discovery auth ${auth.name}/${auth.scheme}/${auth.value}`, async (routeId, baseUrl) => {
+    const { refreshStartupDiscoveryForActiveRoute, discoverModelsForRoute, getDiscoveryCacheKey } = await loadDiscoveryServiceModule()
+    const { resolveModelRuntimeLimits } = await import('./runtimeMetadata.js')
+    const env: NodeJS.ProcessEnv = {
+      OPENCLAUDE_USE_OPENAI: '1',
+      OPENAI_BASE_URL: baseUrl,
+      ...(routeId === 'custom'
+        ? { OPENAI_API_KEYS: 'pooled-key,second-key' }
+        : { ORCAROUTER_API_KEY: 'pooled-key' }),
+      OPENAI_AUTH_HEADER: auth.name,
+      OPENAI_AUTH_HEADER_VALUE: auth.value,
+      OPENAI_AUTH_SCHEME: auth.scheme,
+    }
+    const validName = !auth.name.includes(' ')
+    const callerHeaders = {
+      'X-Tenant': 'tenant-a',
+      ...(validName ? { [auth.name.toUpperCase()]: 'stale-key' } : {}),
+    }
+    env.ANTHROPIC_CUSTOM_HEADERS = Object.entries(callerHeaders)
+      .map(([name, value]) => `${name}: ${value}`).join('\n')
+    const requests: Array<{ url: string; headers: Record<string, string> }> = []
+    setMockFetch(mock((input, init) => {
+      const headers: Record<string, string> = {}
+      new Headers(init?.headers).forEach((value, name) => { headers[name] = value })
+      requests.push({ url: String(input), headers })
+      return Promise.resolve(new Response(JSON.stringify({
+        data: [{ id: 'remote-model', [routeId === 'custom' ? 'context_window' : 'context_length']: 123456 }],
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+    }) as unknown as typeof globalThis.fetch)
+    const first = routeId === 'custom'
+      ? await refreshStartupDiscoveryForActiveRoute({ processEnv: env })
+      : await discoverModelsForRoute(routeId, { baseUrl, processEnv: env, headers: callerHeaders })
+    expect(first?.source).toBe('network')
+    expect(requests).toEqual([{ url: `${baseUrl}/models`, headers: { ...auth.expected, 'x-tenant': 'tenant-a' } }])
+    // The picker supplies the resolved credential; startup supplies its env.
+    const cached = await discoverModelsForRoute(routeId, {
+      baseUrl: env.OPENAI_BASE_URL, apiKey: 'pooled-key', processEnv: env, headers: callerHeaders,
+    })
+    expect(cached?.source).toBe('cache')
+    expect(requests).toHaveLength(1)
+    expect(resolveModelRuntimeLimits({ model: 'remote-model', processEnv: env }).contextWindow).toBe(123456)
+    const identityOptions = { baseUrl: env.OPENAI_BASE_URL, apiKey: 'pooled-key', processEnv: env }
+    expect(getDiscoveryCacheKey(routeId, { ...identityOptions, headers: callerHeaders })).toBe(
+      getDiscoveryCacheKey(routeId, { ...identityOptions, headers: { 'X-Tenant': 'tenant-a' } }),
+    )
+    // An explicit custom-auth value selects a different account/catalog.
+    if (auth.name === 'Authorization') {
+      expect(resolveModelRuntimeLimits({
+        model: 'remote-model', processEnv: { ...env, OPENAI_AUTH_HEADER_VALUE: 'another-account' },
+      }).contextWindow).toBeUndefined()
+    }
+  })
+}
+
+test('custom startup discovery retains its auth when another profile activates', async () => {
+  const { refreshStartupDiscoveryForRoute } = await loadDiscoveryServiceModule()
+  const { resolveModelRuntimeLimits } = await import('./runtimeMetadata.js')
+  process.env.OPENAI_AUTH_HEADER = 'X-Profile-Key'
+  process.env.OPENAI_AUTH_HEADER_VALUE = 'profile-a-secret'
+  const requests: Array<{ url: string; secret: string | null }> = []
+  setMockFetch(mock((input, init) => {
+    requests.push({ url: String(input), secret: new Headers(init?.headers).get('X-Profile-Key') })
+    return Promise.resolve(new Response(JSON.stringify({
+      data: [{ id: 'model-a', context_window: 123456 }],
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+  }) as unknown as typeof globalThis.fetch)
+  // Profile activation applies env and starts discovery without awaiting it.
+  const pending = refreshStartupDiscoveryForRoute('custom', {
+    baseUrl: 'https://profile-a.example/v1',
+  })
+  process.env.OPENAI_AUTH_HEADER_VALUE = 'profile-b-secret'
+  expect((await pending)?.source).toBe('network')
+  expect(requests).toEqual([{ url: 'https://profile-a.example/v1/models', secret: 'profile-a-secret' }])
+  expect(resolveModelRuntimeLimits({
+    model: 'model-a',
+    processEnv: {
+      OPENCLAUDE_USE_OPENAI: '1',
+      OPENAI_BASE_URL: 'https://profile-a.example/v1',
+      OPENAI_AUTH_HEADER: 'X-Profile-Key',
+      OPENAI_AUTH_HEADER_VALUE: 'profile-a-secret',
+    },
+  }).contextWindow).toBe(123456)
+})
+
+test('Orca discovery preserves reported context through the cache and runtime', async () => {
+  const { discoverModelsForRoute } = await loadDiscoveryServiceModule()
+  const { resolveModelRuntimeLimits } = await import('./runtimeMetadata.js')
+  const env: NodeJS.ProcessEnv = {
+    OPENCLAUDE_USE_OPENAI: '1', OPENAI_BASE_URL: 'https://api.orcarouter.ai/v1',
+    ORCAROUTER_API_KEY: 'orca-key',
+  }
+  const fetchMock = mock((_input: RequestInfo | URL, init?: RequestInit) => {
+    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer orca-key')
+    return Promise.resolve(Response.json({ data: [
+      { id: 'anthropic/claude-sonnet-4.6', context_length: 1_000_000 },
+      { id: 'discovered-chat-model', context_length: 262_144 },
+    ] }))
+  })
+  setMockFetch(fetchMock as unknown as typeof globalThis.fetch)
+  const options = { baseUrl: env.OPENAI_BASE_URL, apiKey: 'orca-key' }
+  expect((await discoverModelsForRoute('orcarouter', {
+    ...options, forceRefresh: true,
+  }))?.source).toBe('network')
+  expect((await discoverModelsForRoute('orcarouter', options))?.source).toBe('cache')
+  expect(fetchMock).toHaveBeenCalledTimes(1)
+  for (const [model, contextWindow] of [
+    ['anthropic/claude-sonnet-4.6', 1_000_000],
+    ['discovered-chat-model', 262_144],
+  ] as const) {
+    expect(resolveModelRuntimeLimits({ model, processEnv: env }).contextWindow)
+      .toBe(contextWindow)
+  }
+})
+
+// Capture the caller's identity before disk cache I/O, including the normal
+// dedicated-key path when no explicit auth override exists.
+test.each([undefined, 'profile-a-secret'])(
+  'Orca discovery retains launch identity across a profile change (override: %s)', async override => {
+    const { discoverModelsForRoute } = await loadDiscoveryServiceModule()
+    const { resolveModelRuntimeLimits } = await import('./runtimeMetadata.js')
+    const env: NodeJS.ProcessEnv = {
+      OPENCLAUDE_USE_OPENAI: '1', OPENAI_BASE_URL: 'https://api.orcarouter.ai/v1',
+      ORCAROUTER_API_KEY: 'profile-a-key',
+      ...(override ? { OPENAI_AUTH_HEADER: 'Authorization', OPENAI_AUTH_HEADER_VALUE: override } : {}),
+    }
+    const launchEnv = { ...env }
+    const headers: Array<string | null> = []
+    setMockFetch(mock((_input, init) => {
+      headers.push(new Headers(init?.headers).get('authorization'))
+      return Promise.resolve(Response.json({ data: [{ id: 'account-model', context_length: 123456 }] }))
+    }) as unknown as typeof globalThis.fetch)
+    const pending = discoverModelsForRoute('orcarouter', { processEnv: env, baseUrl: env.OPENAI_BASE_URL })
+    env.ORCAROUTER_API_KEY = 'profile-b-key'
+    if (override) env.OPENAI_AUTH_HEADER_VALUE = 'profile-b-secret'
+    expect((await pending)?.source).toBe('network')
+    expect(headers).toEqual([`Bearer ${override ?? 'profile-a-key'}`])
+    expect(resolveModelRuntimeLimits({ model: 'account-model', processEnv: launchEnv }).contextWindow).toBe(123456)
+    expect(resolveModelRuntimeLimits({ model: 'account-model', processEnv: env }).contextWindow).toBeUndefined()
+  },
+)
+
+test('keyless rapid-mlx discovery does not send a later profile key activated during cache I/O', async () => {
+  const { discoverModelsForRoute } = await loadDiscoveryServiceModule()
+  delete process.env.OPENAI_API_KEY
+  delete process.env.OPENAI_API_KEYS
+  const authHeaders: Array<string | null> = []
+  setMockFetch(mock((_input, init) => {
+    authHeaders.push(new Headers(init?.headers).get('authorization'))
+    return Promise.resolve(Response.json({ data: [{ id: 'mlx-community/Qwen3.5-4B-MLX-4bit' }] }))
+  }) as unknown as typeof globalThis.fetch)
+
+  const pending = discoverModelsForRoute('rapid-mlx', {
+    baseUrl: 'http://rapid-mlx.local:8000/v1',
+    apiKey: undefined,
+  })
+  // Simulate a keyed OpenAI profile activating while the cache read is pending.
+  process.env.OPENAI_API_KEY = 'sk-later-profile-secret'
+
+  expect((await pending)?.source).toBe('network')
+  expect(authHeaders).toEqual([null])
+})
+
+test('resolveDiscoveryRequestOptions snapshots env for keyless rapid-mlx before subsequent refresh calls', async () => {
+  const { resolveDiscoveryRequestOptions, discoverModelsForRoute } =
+    await loadDiscoveryServiceModule()
+  delete process.env.OPENAI_API_KEY
+  delete process.env.OPENAI_API_KEYS
+  const authHeaders: Array<string | null> = []
+  setMockFetch(mock((_input, init) => {
+    authHeaders.push(new Headers(init?.headers).get('authorization'))
+    return Promise.resolve(Response.json({ data: [{ id: 'mlx-community/Qwen3.5-4B-MLX-4bit' }] }))
+  }) as unknown as typeof globalThis.fetch)
+
+  const resolved = await resolveDiscoveryRequestOptions('rapid-mlx', {
+    baseUrl: 'http://rapid-mlx-refresh.local:8000/v1',
+    apiKey: undefined,
+  })
+  // Simulate a keyed OpenAI profile activating while /model refresh awaits
+  // clearDiscoveryCache() before invoking discoverModelsForRoute().
+  process.env.OPENAI_API_KEY = 'sk-later-refresh-secret'
+
+  const result = await discoverModelsForRoute('rapid-mlx', {
+    ...resolved,
+    forceRefresh: true,
+  })
+  expect(result?.source).toBe('network')
+  expect(authHeaders).toEqual([null])
 })

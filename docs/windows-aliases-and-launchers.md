@@ -42,6 +42,20 @@ Open a new PowerShell window after setup, or dot-source the profile:
 . $PROFILE
 ~~~
 
+### Upgrading from `@gitlawb/openclaude`
+
+The setup above adds a line to `$PROFILE` that loads the helpers from the
+installed package folder. If you ran it while the package was still named
+`@gitlawb/openclaude`, that line points at a folder that no longer exists once
+you switch packages, and every new PowerShell window reports an error.
+
+After installing `@twigpine/openclaude`, remove the old line and run the
+one-time setup again:
+
+~~~powershell
+(Get-Content $PROFILE) | Where-Object { $_ -notmatch '@gitlawb[\\/]openclaude' } | Set-Content $PROFILE
+~~~
+
 ## Daily commands
 
 ### Launch OpenClaude using the installed CLI
@@ -66,7 +80,7 @@ oc-local
 By default, this uses local Ollama through the OpenAI-compatible API:
 
 ~~~text
-CLAUDE_CODE_USE_OPENAI=1
+OPENCLAUDE_USE_OPENAI=1
 OPENAI_BASE_URL=http://localhost:11434/v1
 OPENAI_MODEL=llama3.1:8b
 ~~~

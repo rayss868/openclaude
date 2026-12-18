@@ -9,11 +9,9 @@ import {
   type Mock,
   test,
 } from 'bun:test'
-import * as realAxios from 'axios'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import * as realExecFileNoThrow from '../execFileNoThrow.js'
 import {
   getFsImplementation,
   NodeFsOperations,
@@ -22,6 +20,14 @@ import {
 } from '../fsOperations.js'
 
 import type { MarketplaceSource } from './schemas.js'
+
+const nonce = `${Date.now()}-${Math.random()}`
+const realAxios = {
+  ...await import(`${import.meta.resolve('axios')}?real=${nonce}`),
+} as typeof import('axios')
+const realExecFileNoThrow = {
+  ...await import(`../execFileNoThrow.js?real=${nonce}`),
+} as typeof import('../execFileNoThrow.js')
 
 // @ts-expect-error -- query-string cache-buster: the import specifier ends with `?bust=...`
 // so TypeScript cannot resolve the bare path. The runtime import works under Bun (treats the
@@ -94,8 +100,8 @@ describe('loadAndCacheMarketplace — Windows cache finalization (#1500)', () =>
     tempDir = mkdtempSync(join(tmpdir(), 'mp-cache-'))
     // getPluginsDirectory() honours this env var, so getMarketplacesCacheDir()
     // resolves to <tempDir>/marketplaces.
-    originalCacheDir = process.env.CLAUDE_CODE_PLUGIN_CACHE_DIR
-    process.env.CLAUDE_CODE_PLUGIN_CACHE_DIR = tempDir
+    originalCacheDir = process.env.OPENCLAUDE_PLUGIN_CACHE_DIR
+    process.env.OPENCLAUDE_PLUGIN_CACHE_DIR = tempDir
 
     // Wrap the real filesystem so all operations actually happen, but rm and
     // rename are observable. The guard is a pure string comparison, so its
@@ -122,9 +128,9 @@ describe('loadAndCacheMarketplace — Windows cache finalization (#1500)', () =>
   afterEach(() => {
     setFsImplementation(originalFs)
     if (originalCacheDir === undefined) {
-      delete process.env.CLAUDE_CODE_PLUGIN_CACHE_DIR
+      delete process.env.OPENCLAUDE_PLUGIN_CACHE_DIR
     } else {
-      process.env.CLAUDE_CODE_PLUGIN_CACHE_DIR = originalCacheDir
+      process.env.OPENCLAUDE_PLUGIN_CACHE_DIR = originalCacheDir
     }
     if (originalPlatform) {
       Object.defineProperty(process, 'platform', originalPlatform)
@@ -339,8 +345,8 @@ describe('loadAndCacheMarketplace — rename failure fallback (EXDEV)', () => {
 
   beforeEach(() => {
     tempDir = mkdtempSync(join(tmpdir(), 'mp-cache-'))
-    originalCacheDir = process.env.CLAUDE_CODE_PLUGIN_CACHE_DIR
-    process.env.CLAUDE_CODE_PLUGIN_CACHE_DIR = tempDir
+    originalCacheDir = process.env.OPENCLAUDE_PLUGIN_CACHE_DIR
+    process.env.OPENCLAUDE_PLUGIN_CACHE_DIR = tempDir
 
     originalFs = getFsImplementation()
     rmCallCount = 0
@@ -373,9 +379,9 @@ describe('loadAndCacheMarketplace — rename failure fallback (EXDEV)', () => {
     clearMarketplacesCacheWithMockedAxios?.()
     setFsImplementation(originalFs)
     if (originalCacheDir === undefined) {
-      delete process.env.CLAUDE_CODE_PLUGIN_CACHE_DIR
+      delete process.env.OPENCLAUDE_PLUGIN_CACHE_DIR
     } else {
-      process.env.CLAUDE_CODE_PLUGIN_CACHE_DIR = originalCacheDir
+      process.env.OPENCLAUDE_PLUGIN_CACHE_DIR = originalCacheDir
     }
     rmSync(tempDir, { recursive: true, force: true })
   })

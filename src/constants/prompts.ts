@@ -427,7 +427,7 @@ export async function getSystemPrompt(
   additionalWorkingDirectories?: string[],
   mcpClients?: MCPServerConnection[],
 ): Promise<string[]> {
-  if (isEnvTruthy(process.env.CLAUDE_CODE_SIMPLE)) {
+  if (isEnvTruthy(process.env.OPENCLAUDE_SIMPLE)) {
     return [
       `You are OpenClaude, an open-source coding agent and CLI.\n\nCWD: ${getCwd()}\nDate: ${getSessionStartDate()}`,
     ]
@@ -690,6 +690,18 @@ export async function computeSimpleEnvInfo(
 function getKnowledgeCutoff(modelId: string): string | null {
   const canonical = getCanonicalName(modelId)
   if (
+    canonical === 'claude-fable-5-2' ||
+    canonical === 'claude-opus-5-5' ||
+    canonical === 'claude-sonnet-5-5'
+  ) {
+    return 'June 2026'
+  } else if (canonical === 'claude-opus-5') {
+    return 'May 2026'
+  } else if (canonical === 'claude-sonnet-5') {
+    return 'January 2026'
+  } else if (canonical === 'claude-haiku-5-5') {
+    return 'June 2026'
+  } else if (
     canonical.includes('claude-opus-4-8') ||
     canonical.includes('claude-opus-4-7')
   ) {

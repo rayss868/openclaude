@@ -23,6 +23,7 @@ type OllamaChatResponse = {
   message?: {
     role?: string
     content?: string
+    thinking?: string
     tool_calls?: Array<{
       function?: {
         name?: string
@@ -34,6 +35,7 @@ type OllamaChatResponse = {
   done_reason?: string
   prompt_eval_count?: number
   eval_count?: number
+  error?: string | { message?: string; type?: string; code?: string }
 }
 
 type OllamaChatMessage = Omit<OpenAIMessage, 'content' | 'tool_calls' | 'tool_call_id'> & {
@@ -184,9 +186,10 @@ function convertOllamaChatResponseToOpenAI(
   makeMessageId: () => string,
 ): Record<string, unknown> {
   const toolCalls = normalizeOllamaToolCalls(data.message?.tool_calls)
+  const thinking = data.message?.thinking
   return {
     id: makeMessageId(), object: 'chat.completion', created: Math.floor(Date.now() / 1000), model: data.model ?? fallbackModel,
-    choices: [{ index: 0, message: { role: 'assistant', content: data.message?.content ?? '', ...(toolCalls ? { tool_calls: toolCalls } : {}) }, finish_reason: toolCalls ? 'tool_calls' : mapOllamaDoneReason(data.done_reason) }],
+    choices: [{ index: 0, message: { role: 'assistant', content: data.message?.content ?? '', ...(thinking ? { reasoning_content: thinking } : {}), ...(toolCalls ? { tool_calls: toolCalls } : {}) }, finish_reason: toolCalls ? 'tool_calls' : mapOllamaDoneReason(data.done_reason) }],
     usage: buildOpenAIUsageFromOllama(data),
   }
 }
@@ -219,13 +222,20 @@ export function convertOllamaStreamingResponse(response: Response, fallbackModel
   let buffer = ''
   let hasEmittedRole = false
   let hasEmittedToolCall = false
+  let hasEmittedError = false
+  let nextToolCallIndex = 0
+  // Finish and usage chunks wait for upstream EOF: an error line can still follow done:true.
+  let terminalChunks: string[] = []
   const stream = new ReadableStream<Uint8Array>({
     async pull(controller) {
       while (true) {
         const { done, value } = await reader.read()
         if (done) {
           if (buffer.trim()) enqueue(buffer.trim(), controller)
-          controller.enqueue(encoder.encode('data: [DONE]\n\n'))
+          if (!hasEmittedError) {
+            for (const chunk of terminalChunks) controller.enqueue(encoder.encode(chunk))
+            controller.enqueue(encoder.encode('data: [DONE]\n\n'))
+          }
           controller.close()
           return
         }
@@ -246,16 +256,19 @@ export function convertOllamaStreamingResponse(response: Response, fallbackModel
     const chunks: string[] = []
     const delta: Record<string, unknown> = {}
     if (!hasEmittedRole) { delta.role = 'assistant'; hasEmittedRole = true }
+    if (data.message?.thinking) delta.reasoning_content = data.message.thinking
     if (data.message?.content) delta.content = data.message.content
     const toolCalls = normalizeOllamaToolCalls(data.message?.tool_calls)
     if (toolCalls) {
       hasEmittedToolCall = true
-      delta.tool_calls = toolCalls.map((toolCall, index) => ({ index, id: toolCall.id, type: toolCall.type, function: toolCall.function }))
+      delta.tool_calls = toolCalls.map(toolCall => ({ index: nextToolCallIndex++, id: toolCall.id, type: toolCall.type, function: toolCall.function }))
     }
     if (Object.keys(delta).length > 0) chunks.push(openAIStreamChunk(streamId, model, delta))
     if (data.done) {
-      chunks.push(openAIStreamChunk(streamId, model, {}, hasEmittedToolCall ? 'tool_calls' : mapOllamaDoneReason(data.done_reason)))
-      chunks.push(`data: ${JSON.stringify({ id: streamId, object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model, choices: [], usage: buildOpenAIUsageFromOllama(data) })}\n\n`)
+      terminalChunks = [
+        openAIStreamChunk(streamId, model, {}, hasEmittedToolCall ? 'tool_calls' : mapOllamaDoneReason(data.done_reason)),
+        `data: ${JSON.stringify({ id: streamId, object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model, choices: [], usage: buildOpenAIUsageFromOllama(data) })}\n\n`,
+      ]
     }
     for (const chunk of chunks) controller.enqueue(encoder.encode(chunk))
     return chunks.length > 0

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, mock, test } from 'bun:test'
+import { afterAll, afterEach, beforeEach, expect, mock, test } from 'bun:test'
 
 import { resetModelStringsForTestingOnly } from '../../bootstrap/state.js'
 import { acquireEnvMutex, releaseEnvMutex } from '../../entrypoints/sdk/shared.js'
@@ -6,6 +6,24 @@ import {
   resetSettingsCache,
   setSessionSettingsCache,
 } from '../settings/settingsCache.js'
+
+const nonce = `${Date.now()}-${Math.random()}`
+const realModel = {
+  ...await import(`./model.js?real=${nonce}`),
+} as typeof import('./model.js')
+
+const providerSpecifier = './providers.js'
+const realProvidersForCleanup = {
+  ...await import(
+    `${providerSpecifier}?real=${Date.now()}-${Math.random()}`
+  ),
+}
+
+afterAll(() => {
+  mock.restore()
+  mock.module('./model.js', () => realModel)
+  mock.module(providerSpecifier, () => realProvidersForCleanup)
+})
 
 // Picker recovery for persisted Codex models while a NON-Codex provider is
 // active (the curated Codex options are only appended for the openai/codex
@@ -31,7 +49,7 @@ async function importFreshModelOptionsModule(provider: string) {
 }
 
 const ENV_KEYS = [
-  'CLAUDE_CODE_USE_OPENAI',
+  'OPENCLAUDE_USE_OPENAI',
   'OPENAI_BASE_URL',
   'OPENAI_MODEL',
   'OPENAI_API_KEY',
@@ -69,7 +87,7 @@ afterEach(() => {
 })
 
 test('persisted [1m]-tagged Codex model surfaces its curated option under a non-Codex provider', async () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_MODEL = 'gpt-5.6-terra[1m]'
   const { getModelOptions } = await importFreshModelOptionsModule('xai')
 
@@ -91,7 +109,7 @@ test('persisted untagged Codex model never degrades to a "Custom model" entry', 
   // route catalog supplies its own labeled option) rather than the Codex
   // recovery branch — either way the user must see a real label, never the
   // generic custom-model fallback.
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_MODEL = 'gpt-5.6-luna'
   const { getModelOptions } = await importFreshModelOptionsModule('xai')
 

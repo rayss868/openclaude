@@ -509,6 +509,24 @@ function StatusLineInner({
     return () => clearInterval(timer);
   }, [active, refreshIntervalSeconds, scheduleUpdate]);
 
+  // Periodic refresh: re-run the command on a timer so the line reflects
+  // state that changes without TUI events (e.g. background workers).
+  // Ticks route through the same 300ms-debounced scheduleUpdate used by
+  // event changes; they skip while a run is in flight or scheduled.
+  useEffect(() => {
+    if (!active || refreshIntervalSeconds === undefined) return;
+    const timer = setInterval(() => {
+      if (!shouldStatusLineIntervalRefresh({
+        active: activeRef.current,
+        hasPendingUpdate: debounceTimerRef.current !== undefined || abortControllerRef.current !== undefined
+      })) {
+        return;
+      }
+      scheduleUpdate();
+    }, refreshIntervalSeconds * 1000);
+    return () => clearInterval(timer);
+  }, [active, refreshIntervalSeconds, scheduleUpdate]);
+
   // Separate effect for logging on mount
   useEffect(() => {
     const statusLine = settings?.statusLine;

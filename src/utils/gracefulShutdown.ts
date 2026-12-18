@@ -30,7 +30,11 @@ import {
   wrapForMultiplexer,
 } from '../ink/termio/osc.js'
 import { shutdownDatadog } from '../services/analytics/datadog.js'
-import { reportErrorToSentry } from './sentry.js'
+import {
+  flushSentry,
+  reportErrorToSentry,
+  SENTRY_FLUSH_TIMEOUT_MS,
+} from './sentry.js'
 import {
   type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
   logEvent,
@@ -132,9 +136,9 @@ function cleanupTerminalModes(skipUnmount: boolean = false): void {
     // Clear tab status (OSC 21337) so a stale dot doesn't linger
     if (supportsTabStatus()) writeSync(1, wrapForMultiplexer(CLEAR_TAB_STATUS))
     // Clear terminal title so the tab doesn't show stale session info.
-    // Respect CLAUDE_CODE_DISABLE_TERMINAL_TITLE — if the user opted out of
+    // Respect OPENCLAUDE_DISABLE_TERMINAL_TITLE — if the user opted out of
     // title changes, don't clear their existing title on exit either.
-    if (!isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_TERMINAL_TITLE)) {
+    if (!isEnvTruthy(process.env.OPENCLAUDE_DISABLE_TERMINAL_TITLE)) {
       if (process.platform === 'win32') {
         process.title = ''
       } else {
@@ -378,10 +382,11 @@ export function gracefulShutdownSync(
   process.exitCode = exitCode
 
   pendingShutdown = gracefulShutdown(exitCode, reason, options)
-    .catch(error => {
+    .catch(async error => {
       logForDebugging(`Graceful shutdown failed: ${error}`, { level: 'error' })
       cleanupTerminalModes()
       printResumeHint()
+      await flushSentry()
       forceExit(exitCode)
     })
     // Prevent unhandled rejection: forceExit re-throws in test mode,
@@ -449,14 +454,16 @@ export async function gracefulShutdown(
 
   // Failsafe: guarantee process exits even if cleanup hangs (e.g., MCP connections).
   // Runs cleanupTerminalModes first so a hung cleanup doesn't leave the terminal dirty.
-  // Budget = max(5s, hook budget + 3.5s headroom for cleanup + analytics flush).
+  // Budget = max(5s, hook budget + 3.5s cleanup/analytics headroom + Sentry drain).
+  // If cleanup hangs, the failsafe gives Sentry one bounded drain before exit.
   failsafeTimer = setTimeout(
-    code => {
+    async code => {
       cleanupTerminalModes(true)
       printResumeHint()
+      await flushSentry()
       forceExit(code)
     },
-    Math.max(5000, sessionEndTimeoutMs + 3500),
+    Math.max(5000, sessionEndTimeoutMs + 3500 + SENTRY_FLUSH_TIMEOUT_MS),
     exitCode,
   )
   failsafeTimer.unref()
@@ -503,7 +510,7 @@ export async function gracefulShutdown(
   }
 
   // Execute SessionEnd hooks. Bound both the per-hook default timeout and the
-  // overall execution via a single budget (CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS,
+  // overall execution via a single budget (OPENCLAUDE_SESSIONEND_HOOKS_TIMEOUT_MS,
   // default 1.5s). hook.timeout in settings is respected up to this cap.
   const { signal, cleanup } = createCombinedAbortSignal(undefined, {
     timeoutMs: sessionEndTimeoutMs,
@@ -566,6 +573,7 @@ export async function gracefulShutdown(
   flushInterruptionTrace('graceful_shutdown')
   await Promise.race([waitForInterruptionTraceFlush(), sleep(500)])
 
+  await flushSentry()
   forceExit(exitCode)
 }
 

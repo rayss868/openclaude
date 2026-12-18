@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, mock, test } from 'bun:test'
+import { afterAll, afterEach, beforeEach, expect, mock, test } from 'bun:test'
 
 import { resetModelStringsForTestingOnly } from '../../bootstrap/state.js'
 import { acquireEnvMutex, releaseEnvMutex } from '../../entrypoints/sdk/shared.js'
@@ -8,6 +8,24 @@ import {
   resetSettingsCache,
   setSessionSettingsCache,
 } from '../settings/settingsCache.js'
+
+const nonce = `${Date.now()}-${Math.random()}`
+const realModel = {
+  ...await import(`./model.js?real=${nonce}`),
+} as typeof import('./model.js')
+
+const providerSpecifier = './providers.js'
+const realProvidersForCleanup = {
+  ...await import(
+    `${providerSpecifier}?real=${Date.now()}-${Math.random()}`
+  ),
+}
+
+afterAll(() => {
+  mock.restore()
+  mock.module('./model.js', () => realModel)
+  mock.module(providerSpecifier, () => realProvidersForCleanup)
+})
 
 async function importFreshModelOptionsModule(
   provider = 'openai',
@@ -36,7 +54,7 @@ async function getOpenAIModelOptions() {
   return getModelOptions()
 }
 const originalEnv = {
-  CLAUDE_CODE_USE_OPENAI: process.env.CLAUDE_CODE_USE_OPENAI,
+  OPENCLAUDE_USE_OPENAI: process.env.OPENCLAUDE_USE_OPENAI,
   OPENAI_API_BASE: process.env.OPENAI_API_BASE,
   OPENAI_API_FORMAT: process.env.OPENAI_API_FORMAT,
   OPENAI_BASE_URL: process.env.OPENAI_BASE_URL,
@@ -51,10 +69,10 @@ const originalEnv = {
   CODEX_CREDENTIAL_SOURCE: process.env.CODEX_CREDENTIAL_SOURCE,
   CHATGPT_ACCOUNT_ID: process.env.CHATGPT_ACCOUNT_ID,
   CODEX_ACCOUNT_ID: process.env.CODEX_ACCOUNT_ID,
-  CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED:
-    process.env.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED,
-  CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED_ID:
-    process.env.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED_ID,
+  OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED:
+    process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED,
+  OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED_ID:
+    process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED_ID,
 }
 
 function restoreEnvValue(key: keyof typeof originalEnv): void {
@@ -98,20 +116,42 @@ afterEach(() => {
   }
 })
 
+test.each([
+  'https://api.openai.com/v1',
+  'https://eu.api.openai.com/v1',
+])('OpenAI lists GPT-6 models once alongside older API models on %s', async baseUrl => {
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
+  process.env.OPENAI_BASE_URL = baseUrl
+  process.env.OPENAI_MODEL = 'gpt-6.2-sol'
+  const options = await getOpenAIModelOptions()
+  for (const [id, label] of [
+    ['gpt-6.3-astra', 'GPT-6.3 Astra'],
+    ['gpt-6.2-sol', 'GPT-6.2 Sol'],
+    ['gpt-6.1-terra', 'GPT-6.1 Terra'],
+    ['gpt-6-luna', 'GPT-6 Luna'],
+    ['gpt-5.6-luna', 'GPT-5.6 Luna'],
+  ]) {
+    expect(options.filter(option => option.value === id)).toEqual([
+      expect.objectContaining({ label }),
+    ])
+  }
+})
+
 test('OpenRouter keeps static catalog entries and the active custom model', async () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_BASE_URL = 'https://openrouter.ai/api/v1'
   process.env.OPENAI_MODEL = 'deepseek/deepseek-chat'
   process.env.OPENROUTER_API_KEY = 'sk-openrouter-test'
 
   const values = (await getOpenAIModelOptions()).map(option => option.value)
 
+  expect(values).not.toContain('gpt-6.3-astra')
   expect(values).toContain('openai/gpt-5-mini')
   expect(values).toContain('deepseek/deepseek-chat')
 })
 
 test('Kimi Code keeps context variants distinct in the active route picker', async () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_BASE_URL = 'https://api.kimi.com/coding/v1'
   process.env.OPENAI_MODEL = 'k3-256k'
   process.env.OPENAI_API_KEY = 'sk-kimi-test'
@@ -122,7 +162,7 @@ test('Kimi Code keeps context variants distinct in the active route picker', asy
 })
 
 test('Z.AI surfaces GLM-5.3-Flash once ahead of GLM-5.3 without changing the default', async () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_BASE_URL = 'https://api.z.ai/api/coding/paas/v4'
   process.env.OPENAI_MODEL = 'glm-5.2'
   process.env.OPENAI_API_KEY = 'sk-zai-test'
@@ -144,11 +184,11 @@ test('Z.AI surfaces GLM-5.3-Flash once ahead of GLM-5.3 without changing the def
 test('saved Z.AI profile follows explicit runtime endpoints across the model picker lifecycle', async () => {
   const codingPlanUrl = 'https://api.z.ai/api/coding/paas/v4'
   const profileId = 'zai-coding-profile'
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_MODEL = 'glm-5.2'
   process.env.OPENAI_API_KEY = 'sk-zai-test'
-  process.env.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED = '1'
-  process.env.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED_ID = profileId
+  process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED = '1'
+  process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED_ID = profileId
 
   saveGlobalConfig(current => ({
     ...current,
@@ -217,7 +257,7 @@ test('custom Anthropic endpoints omit first-party pricing from every model optio
 })
 
 test('OpenRouter active profile cache merges with the static route catalog', async () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_BASE_URL = 'https://openrouter.ai/api/v1'
   process.env.OPENAI_MODEL = 'qwen/qwen3-32b'
   process.env.OPENROUTER_API_KEY = 'sk-openrouter-test'
@@ -254,7 +294,7 @@ test('OpenRouter active profile cache merges with the static route catalog', asy
 })
 
 test('Atlas Cloud canonicalizes static catalog aliases without hiding the catalog', async () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_BASE_URL = 'https://api.atlascloud.ai/v1'
   process.env.OPENAI_MODEL = 'claude-opus-4-8'
   process.env.ATLAS_CLOUD_API_KEY = 'sk-atlas-test'

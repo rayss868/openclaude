@@ -41,7 +41,7 @@ async function captureFirstProbeBody(
     }) as unknown as typeof globalThis.fetch
     globalThis.fetch = mockFetch
 
-    await call('', {} as any)
+    await call('', {} as Parameters<typeof call>[1])
     expect(sentBody).toBeDefined()
     return sentBody!
   } finally {
@@ -55,7 +55,7 @@ test('cache-probe retains cache extensions for supported Chat and Responses endp
   await acquireSharedMutationLock('commands/cache-probe/cache-probe.test.ts')
   try {
     const chatBody = await captureFirstProbeBody({
-      CLAUDE_CODE_USE_OPENAI: '1',
+      OPENCLAUDE_USE_OPENAI: '1',
       OPENAI_BASE_URL: 'https://api.openai.com/v1',
       OPENAI_MODEL: 'gpt-4o',
       OPENAI_API_KEY: 'test-key',
@@ -65,7 +65,7 @@ test('cache-probe retains cache extensions for supported Chat and Responses endp
     expect(chatBody).not.toHaveProperty('prompt_cache_retention')
 
     const responsesBody = await captureFirstProbeBody({
-      CLAUDE_CODE_USE_OPENAI: '1',
+      OPENCLAUDE_USE_OPENAI: '1',
       OPENAI_BASE_URL: 'https://resource.openai.azure.com/openai/v1',
       OPENAI_MODEL: 'gpt-5.4',
       OPENAI_API_FORMAT: 'responses',
@@ -78,7 +78,7 @@ test('cache-probe retains cache extensions for supported Chat and Responses endp
     expect(responsesBody).toHaveProperty('prompt_cache_key')
 
     const compatResponsesBody = await captureFirstProbeBody({
-      CLAUDE_CODE_USE_OPENAI: '1',
+      OPENCLAUDE_USE_OPENAI: '1',
       OPENAI_BASE_URL: 'https://api.openai.com/v1',
       OPENAI_MODEL: 'gpt-4o',
       OPENAI_API_FORMAT: 'responses_compat',
@@ -102,7 +102,7 @@ test('cache-probe omits cache extensions from NVIDIA NIM requests (#2042)', asyn
     for (const key of Object.keys(process.env)) {
       delete process.env[key]
     }
-    process.env.CLAUDE_CODE_USE_OPENAI = '1'
+    process.env.OPENCLAUDE_USE_OPENAI = '1'
     process.env.OPENAI_BASE_URL = 'https://integrate.api.nvidia.com/v1'
     process.env.OPENAI_MODEL = 'nvidia/llama-3.1-nemotron-70b-instruct'
     process.env.OPENAI_API_KEY = 'test-key'
@@ -114,7 +114,7 @@ test('cache-probe omits cache extensions from NVIDIA NIM requests (#2042)', asyn
     }) as unknown as typeof globalThis.fetch
     globalThis.fetch = mockFetch
 
-    const result = await call('', {} as any)
+    const result = await call('', {} as Parameters<typeof call>[1])
 
     expect(result.type).toBe('text')
     expect(sentBody).toBeDefined()
@@ -170,7 +170,7 @@ test('resolveCacheProbeRequestApiKey prefers GitHub credentials in GitHub mode',
   expect(
     resolveCacheProbeRequestApiKey(
       {
-        CLAUDE_CODE_USE_GITHUB: '1',
+        OPENCLAUDE_USE_GITHUB: '1',
         OPENAI_API_KEYS: 'openai-key-a,openai-key-b',
         GITHUB_TOKEN: 'github-token',
       } as NodeJS.ProcessEnv,
@@ -186,16 +186,98 @@ test('cache-probe no-key guidance mentions pooled OpenAI credentials', async () 
     for (const key of Object.keys(process.env)) {
       delete process.env[key]
     }
-    process.env.CLAUDE_CODE_USE_OPENAI = '1'
+    process.env.OPENCLAUDE_USE_OPENAI = '1'
     process.env.OPENAI_BASE_URL = 'https://api.openai.com/v1'
     process.env.OPENAI_MODEL = 'gpt-5.5'
 
-    const result = await call('', {} as any)
+    const result = await call('', {} as Parameters<typeof call>[1])
 
     expect(result.type).toBe('text')
     if (result.type !== 'text') throw new Error('expected text result')
     expect(result.value).toContain('OPENAI_API_KEYS or OPENAI_API_KEY')
   } finally {
+    for (const key of Object.keys(process.env)) {
+      delete process.env[key]
+    }
+    Object.assign(process.env, originalEnv)
+    releaseSharedMutationLock()
+  }
+})
+
+test('cache-probe parses SSE usage without a space after data: in Chat Completions responses', async () => {
+  await acquireSharedMutationLock('commands/cache-probe/cache-probe.test.ts')
+  const originalEnv = { ...process.env }
+  const originalFetch = globalThis.fetch
+  try {
+    for (const key of Object.keys(process.env)) {
+      delete process.env[key]
+    }
+    process.env.OPENCLAUDE_USE_OPENAI = '1'
+    process.env.OPENAI_BASE_URL = 'https://compatible.example.test/v1'
+    process.env.OPENAI_MODEL = 'gpt-4o'
+    process.env.OPENAI_API_KEY = 'test-key'
+
+    const sseBody = [
+      'data:{"id":"chatcmpl-123","choices":[],"usage":{"prompt_tokens":100,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":80}}}',
+      'data:[DONE]',
+      '',
+    ].join('\n\n')
+
+    globalThis.fetch = (async () =>
+      new Response(sseBody, {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      })) as unknown as typeof globalThis.fetch
+
+    const result = await call('', {} as Parameters<typeof call>[1])
+
+    expect(result.type).toBe('text')
+    if (result.type !== 'text') throw new Error('expected text result')
+    expect(result.value).toContain('input=100, cached=80')
+    expect(result.value).not.toContain('INCONCLUSIVE')
+  } finally {
+    globalThis.fetch = originalFetch
+    for (const key of Object.keys(process.env)) {
+      delete process.env[key]
+    }
+    Object.assign(process.env, originalEnv)
+    releaseSharedMutationLock()
+  }
+})
+
+test('cache-probe parses SSE usage without a space after event:/data: in Responses API streams', async () => {
+  await acquireSharedMutationLock('commands/cache-probe/cache-probe.test.ts')
+  const originalEnv = { ...process.env }
+  const originalFetch = globalThis.fetch
+  try {
+    for (const key of Object.keys(process.env)) {
+      delete process.env[key]
+    }
+    process.env.OPENCLAUDE_USE_OPENAI = '1'
+    process.env.OPENAI_BASE_URL = 'https://api.openai.com/v1'
+    process.env.OPENAI_MODEL = 'gpt-5.4'
+    process.env.OPENAI_API_FORMAT = 'responses'
+    process.env.OPENAI_API_KEY = 'test-key'
+
+    const sseBody = [
+      'event:response.completed\ndata:{"response":{"id":"resp-456","usage":{"input_tokens":200,"output_tokens":10,"input_tokens_details":{"cached_tokens":150}}}}',
+      '',
+    ].join('\n\n')
+
+    globalThis.fetch = (async () =>
+      new Response(sseBody, {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      })) as unknown as typeof globalThis.fetch
+
+    const result = await call('', {} as Parameters<typeof call>[1])
+
+    expect(result.type).toBe('text')
+    if (result.type !== 'text') throw new Error('expected text result')
+    expect(result.value).toContain('input=200, cached=150')
+    expect(result.value).not.toContain('INCONCLUSIVE')
+  } finally {
+    globalThis.fetch = originalFetch
     for (const key of Object.keys(process.env)) {
       delete process.env[key]
     }

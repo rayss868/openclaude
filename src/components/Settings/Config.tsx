@@ -44,6 +44,8 @@ import { SearchBox } from '../SearchBox.js';
 import { isSupportedTerminal, hasAccessToIDEExtensionDiffFeature } from '../../utils/ide.js';
 import { getInitialSettings, getSettingsForSource, updateSettingsForSource } from '../../utils/settings/settings.js';
 import { getUserMsgOptIn, setUserMsgOptIn } from '../../bootstrap/state.js';
+import { getSiblingSkillsHomeDisplayPath, resolveSiblingSkillsHomes, SIBLING_SKILL_HOMES, siblingSkillsSettingPatch } from '../../skills/siblingSkillHomes.js';
+import { skillChangeDetector } from '../../utils/skills/skillChangeDetector.js';
 import { DEFAULT_OUTPUT_STYLE_NAME } from 'src/constants/outputStyles.js';
 import { isEnvTruthy, isRunningOnHomespace } from 'src/utils/envUtils.js';
 import type { LocalJSXCommandContext, CommandResultDisplay } from '../../commands.js';
@@ -206,7 +208,7 @@ export function Config({
     onIsSearchModeChange?.(ownsEsc);
   }, [ownsEsc, onIsSearchModeChange]);
   const isConnectedToIde = hasAccessToIDEExtensionDiffFeature(context.options.mcpClients);
-  const isFileCheckpointingAvailable = !isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_FILE_CHECKPOINTING);
+  const isFileCheckpointingAvailable = !isEnvTruthy(process.env.OPENCLAUDE_DISABLE_FILE_CHECKPOINTING);
   const memoryFiles = React.use(getMemoryFiles(true)) as MemoryFileInfo[];
   function getPendingExternalIncludesScope(): 'User' | 'Project' | null {
     const cfg = getCurrentProjectConfig();
@@ -579,6 +581,24 @@ export function Config({
       });
     }
   },
+  // Skills read from other agents' homes (~/.agents/skills, ~/.claude/skills).
+  // Hidden when a source that outranks user settings (managed policy,
+  // --settings, local settings) pins the setting: this toggle writes user
+  // settings, so it could not change the effective value.
+  ...resolveSiblingSkillsHomes().filter(home => !home.pinnedBy).map(home => ({
+    id: home.settingKey,
+    label: home.configLabel,
+    value: home.enabled,
+    type: 'boolean' as const,
+    onChange(enabled: boolean) {
+      updateSettingsForSource('userSettings', siblingSkillsSettingPatch(home, enabled));
+      setSettingsData(prev_sibling => ({
+        ...prev_sibling,
+        ...siblingSkillsSettingPatch(home, enabled)
+      }));
+      void skillChangeDetector.reloadAfterSkillSourceSettingsChange();
+    }
+  })),
   // Fast mode toggle (internal-only, eliminated from external builds)
   ...(isFastModeEnabled() && isFastModeAvailable() ? [{
     id: 'fastMode',
@@ -1668,7 +1688,10 @@ export function Config({
       outputStyle: il?.outputStyle
     });
     const iu = initialUserSettings;
+    const siblingSkillsSettingsChanged = SIBLING_SKILL_HOMES.some(home => getSettingsForSource('userSettings')?.[home.settingKey] !== iu?.[home.settingKey]);
     updateSettingsForSource('userSettings', {
+      agentsSkillsEnabled: iu?.agentsSkillsEnabled,
+      claudeCodeSkillsEnabled: iu?.claudeCodeSkillsEnabled,
       alwaysThinkingEnabled: iu?.alwaysThinkingEnabled,
       fastMode: iu?.fastMode,
       promptSuggestionEnabled: iu?.promptSuggestionEnabled,
@@ -1702,6 +1725,9 @@ export function Config({
         delayMs: iu.apiRetry.delayMs
       }
     });
+    if (siblingSkillsSettingsChanged) {
+      void skillChangeDetector.reloadAfterSkillSourceSettingsChange();
+    }
     // AppState: batch-restore all possibly-touched fields.
     const ia = initialAppState;
     setAppState(prev_23 => ({

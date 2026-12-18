@@ -19,6 +19,7 @@ import {
   loadSameRepoMessageLogsProgressive,
   loadTranscriptFile,
   loadTranscriptFromFile,
+  reAppendSessionMetadata,
   recordGoalState,
   recordTranscript,
   flushSessionStorage,
@@ -50,6 +51,11 @@ import {
   setClaudeConfigHomeDirForTesting,
 } from './envUtils.js'
 import { resetSettingsCache } from './settings/settingsCache.js'
+import { resetGrowthBook } from '../services/analytics/growthbook.js'
+import { SKIP_PRECOMPACT_THRESHOLD } from './sessionStoragePortable.js'
+import {
+  setReplModeEnabledForSession,
+} from '../tools/REPLTool/constants.js'
 
 const tempDirs: string[] = []
 const sessionId = '00000000-0000-4000-8000-000000000999'
@@ -157,6 +163,26 @@ async function writeJsonl(entries: unknown[]): Promise<string> {
   return filePath
 }
 
+async function withLeafPruneEnabled<T>(fn: () => Promise<T>): Promise<T> {
+  const dir = await mkdtemp(join(tmpdir(), 'openclaude-feature-flags-'))
+  tempDirs.push(dir)
+  const flagsPath = join(dir, 'feature-flags.json')
+  await writeFile(flagsPath, JSON.stringify({ tengu_pebble_leaf_prune: true }))
+  const originalFlagsFile = process.env.OPENCLAUDE_FEATURE_FLAGS_FILE
+  process.env.OPENCLAUDE_FEATURE_FLAGS_FILE = flagsPath
+  resetGrowthBook()
+  try {
+    return await fn()
+  } finally {
+    if (originalFlagsFile === undefined) {
+      delete process.env.OPENCLAUDE_FEATURE_FLAGS_FILE
+    } else {
+      process.env.OPENCLAUDE_FEATURE_FLAGS_FILE = originalFlagsFile
+    }
+    resetGrowthBook()
+  }
+}
+
 function getToolResultContent(content: unknown): string | undefined {
   if (!Array.isArray(content)) return undefined
 
@@ -207,14 +233,14 @@ function readForkEntries(text: string): ForkMetadataEntry[] {
 async function withSessionPersistence<T>(fn: () => Promise<T>): Promise<T> {
   const originalPersistence = process.env.TEST_ENABLE_SESSION_PERSISTENCE
   const originalSessionPersistence = process.env.ENABLE_SESSION_PERSISTENCE
-  const originalSkipPromptHistory = process.env.CLAUDE_CODE_SKIP_PROMPT_HISTORY
+  const originalSkipPromptHistory = process.env.OPENCLAUDE_SKIP_PROMPT_HISTORY
   const originalNodeEnv = process.env.NODE_ENV
   const originalSessionId = getSessionId()
   const originalSessionPersistenceDisabled = isSessionPersistenceDisabled()
   process.env.NODE_ENV = 'development'
   process.env.TEST_ENABLE_SESSION_PERSISTENCE = 'true'
   process.env.ENABLE_SESSION_PERSISTENCE = 'true'
-  delete process.env.CLAUDE_CODE_SKIP_PROMPT_HISTORY
+  delete process.env.OPENCLAUDE_SKIP_PROMPT_HISTORY
   setSessionPersistenceDisabled(false)
   try {
     resetProjectForTesting()
@@ -231,9 +257,9 @@ async function withSessionPersistence<T>(fn: () => Promise<T>): Promise<T> {
       process.env.ENABLE_SESSION_PERSISTENCE = originalSessionPersistence
     }
     if (originalSkipPromptHistory === undefined) {
-      delete process.env.CLAUDE_CODE_SKIP_PROMPT_HISTORY
+      delete process.env.OPENCLAUDE_SKIP_PROMPT_HISTORY
     } else {
-      process.env.CLAUDE_CODE_SKIP_PROMPT_HISTORY = originalSkipPromptHistory
+      process.env.OPENCLAUDE_SKIP_PROMPT_HISTORY = originalSkipPromptHistory
     }
     if (originalNodeEnv === undefined) {
       delete process.env.NODE_ENV
@@ -259,6 +285,278 @@ afterEach(async () => {
   }
 })
 
+
+test('cleanMessagesForLogging preserves Code Mode outer script and inner provenance', () => {
+  setReplModeEnabledForSession(true)
+  try {
+    const outerUse = {
+      ...assistant(id(801), id(800), ''),
+      message: {
+        ...assistant(id(801), id(800), '').message,
+        content: [
+          {
+            type: 'tool_use',
+            id: 'repl-use-1',
+            name: 'REPL',
+            input: { code: 'await Read({file_path:"a.ts"})' },
+          },
+        ],
+      },
+    }
+    const innerUse = {
+      ...assistant(id(802), id(801), ''),
+      isVirtual: true,
+      message: {
+        ...assistant(id(802), id(801), '').message,
+        content: [
+          {
+            type: 'tool_use',
+            id: 'inner-use-1',
+            name: 'Read',
+            input: { file_path: 'a.ts' },
+          },
+        ],
+      },
+    }
+    const innerResult = {
+      ...user(id(803), id(802), [
+        {
+          type: 'tool_result',
+          tool_use_id: 'inner-use-1',
+          content: 'inner output',
+          is_error: false,
+        } as ToolResultBlockParam,
+      ]),
+      isVirtual: true,
+    }
+    const outerResult = user(id(804), id(803), [
+      {
+        type: 'tool_result',
+        tool_use_id: 'repl-use-1',
+        content: 'REPL completed',
+        is_error: false,
+      } as ToolResultBlockParam,
+    ])
+
+    const cleaned = cleanMessagesForLogging([
+      outerUse,
+      innerUse,
+      innerResult,
+      outerResult,
+    ] as never)
+
+    expect(cleaned).toHaveLength(4)
+    const cleanedOuterUse = cleaned[0] as typeof outerUse
+    const outerToolUse = cleanedOuterUse.message.content[0] as { input?: { code?: string } }
+    expect(outerToolUse.input?.code).toBe('await Read({file_path:"a.ts"})')
+    expect((cleaned[1] as { isVirtual?: boolean }).isVirtual).toBe(true)
+    expect((cleaned[2] as { isVirtual?: boolean }).isVirtual).toBe(true)
+    const cleanedOuterResult = cleaned[3] as typeof outerResult
+    const outerToolResult = cleanedOuterResult.message.content[0] as { content?: string }
+    expect(outerToolResult.content).toBe('REPL completed')
+  } finally {
+    setReplModeEnabledForSession(false)
+  }
+})
+
+
+test('virtual inner rows and unresolved REPL tool uses cannot anchor resume', async () => {
+  const prompt = user(id(830), null, 'run a script')
+  const replUse = {
+    ...assistant(id(831), id(830), ''),
+    message: {
+      ...assistant(id(831), id(830), '').message,
+      content: [
+        {
+          type: 'tool_use',
+          id: 'repl-use-unresolved',
+          name: 'REPL',
+          input: { code: 'await Read({file_path:"a.ts"})' },
+        },
+      ],
+    },
+  }
+  const innerUse = {
+    ...assistant(id(832), id(831), ''),
+    isVirtual: true,
+    message: {
+      ...assistant(id(832), id(831), '').message,
+      content: [
+        {
+          type: 'tool_use',
+          id: 'inner-use-unresolved',
+          name: 'Read',
+          input: { file_path: 'a.ts' },
+        },
+      ],
+    },
+  }
+  const innerResult = {
+    ...user(id(833), id(832), [
+      {
+        type: 'tool_result',
+        tool_use_id: 'inner-use-unresolved',
+        content: 'inner output',
+        is_error: false,
+      } as ToolResultBlockParam,
+    ]),
+    isVirtual: true,
+  }
+
+  const filePath = await writeJsonl([prompt, replUse, innerUse, innerResult])
+  const { leafUuids } = await loadTranscriptFile(filePath)
+
+  expect(leafUuids.has(id(832))).toBe(false)
+  expect(leafUuids.has(id(833))).toBe(false)
+  expect(leafUuids.has(id(831))).toBe(false)
+  expect(leafUuids.has(id(830))).toBe(true)
+})
+
+test('leaf pruning keeps ordinary mid-conversation branches pruned', async () => {
+  await withLeafPruneEnabled(async () => {
+    const prompt = user(id(840), null, 'start')
+    const midTurn = assistant(id(841), id(840), 'working')
+    const terminalNoise = {
+      ...base(id(842), id(841)),
+      type: 'system',
+      subtype: 'informational',
+      level: 'info',
+      isMeta: false,
+      content: 'noise',
+    }
+    const continuedPrompt = user(id(843), id(841), 'continue')
+    const finalAssistant = assistant(id(844), id(843), 'done')
+
+    const filePath = await writeJsonl([
+      prompt,
+      midTurn,
+      terminalNoise,
+      continuedPrompt,
+      finalAssistant,
+    ])
+    const { leafUuids } = await loadTranscriptFile(filePath)
+
+    expect(leafUuids.has(id(841))).toBe(false)
+    expect(leafUuids.has(id(844))).toBe(true)
+  })
+})
+
+test('leaf pruning retains a resume leaf behind rejected REPL descendants', async () => {
+  await withLeafPruneEnabled(async () => {
+    const prompt = user(id(850), null, 'run a script')
+    const replUse = {
+      ...assistant(id(851), id(850), ''),
+      message: {
+        ...assistant(id(851), id(850), '').message,
+        content: [
+          {
+            type: 'tool_use',
+            id: 'repl-use-pruned',
+            name: 'REPL',
+            input: { code: 'await Read({file_path:"a.ts"})' },
+          },
+        ],
+      },
+    }
+    const innerUse = {
+      ...assistant(id(852), id(851), ''),
+      isVirtual: true,
+      message: {
+        ...assistant(id(852), id(851), '').message,
+        content: [
+          {
+            type: 'tool_use',
+            id: 'inner-use-pruned',
+            name: 'Read',
+            input: { file_path: 'a.ts' },
+          },
+        ],
+      },
+    }
+    const innerResult = {
+      ...user(id(853), id(852), [
+        {
+          type: 'tool_result',
+          tool_use_id: 'inner-use-pruned',
+          content: 'inner output',
+          is_error: false,
+        } as ToolResultBlockParam,
+      ]),
+      isVirtual: true,
+    }
+
+    const filePath = await writeJsonl([prompt, replUse, innerUse, innerResult])
+    const { leafUuids } = await loadTranscriptFile(filePath)
+
+    expect(leafUuids.has(id(852))).toBe(false)
+    expect(leafUuids.has(id(853))).toBe(false)
+    expect(leafUuids.has(id(851))).toBe(false)
+    expect(leafUuids.has(id(850))).toBe(true)
+  })
+})
+
+test('session metadata persists and reloads the Code Mode contract', async () => {
+  await withSessionPersistence(async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'openclaude-session-storage-'))
+    tempDirs.push(dir)
+    const filePath = join(dir, `${sessionId}.jsonl`)
+    await writeFile(
+      filePath,
+      `${JSON.stringify(user(id(805), null, 'resume me'))}\n`,
+    )
+
+    switchSession(sessionId as never, dir)
+    await resetSessionFilePointer()
+    restoreSessionMetadata({ codeMode: true })
+    adoptResumedSessionFile()
+    reAppendSessionMetadata()
+
+    const text = await readFile(filePath, 'utf8')
+    expect(text).toContain('"type":"code-mode"')
+    expect(text).toContain('"codeMode":true')
+
+    const { codeModes } = await loadTranscriptFile(filePath)
+    expect(codeModes.get(sessionId as never)).toBe(true)
+    const lastLog = await getLastSessionLog(sessionId as never)
+    expect(lastLog?.codeMode).toBe(true)
+  })
+})
+
+
+test('loadTranscriptFile recovers Code Mode metadata written before compaction', async () => {
+  const filler = user(
+    id(810),
+    null,
+    'pre-compact filler '.padEnd(SKIP_PRECOMPACT_THRESHOLD + 100, 'x'),
+  )
+  const boundary = {
+    ...base(id(811), id(810)),
+    type: 'system',
+    subtype: 'compact_boundary',
+    level: 'info',
+    isMeta: false,
+    content: 'Conversation compacted',
+    compactMetadata: {
+      trigger: 'manual',
+      preTokens: 123,
+    },
+  }
+  const postCompactUser = user(id(812), id(811), 'post compact prompt')
+  const postCompactAssistant = assistant(id(813), id(812), 'post compact reply')
+
+  const filePath = await writeJsonl([
+    { type: 'code-mode', sessionId, codeMode: true },
+    filler,
+    boundary,
+    postCompactUser,
+    postCompactAssistant,
+  ])
+
+  const { codeModes } = await loadTranscriptFile(filePath)
+
+  expect(codeModes.get(sessionId as never)).toBe(true)
+})
+
 test('recordTranscript respects prompt-history opt-out for replay state', async () => {
   await withSessionPersistence(async () => {
     const configDir = await mkdtemp(
@@ -273,7 +571,7 @@ test('recordTranscript respects prompt-history opt-out for replay state', async 
     )
     resetSettingsCache()
     process.env.TEST_ENABLE_SESSION_PERSISTENCE = 'false'
-    process.env.CLAUDE_CODE_SKIP_PROMPT_HISTORY = 'true'
+    process.env.OPENCLAUDE_SKIP_PROMPT_HISTORY = 'true'
     resetProjectForTesting()
     resetAllReplayIndexBuilders()
 

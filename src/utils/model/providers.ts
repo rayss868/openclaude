@@ -17,6 +17,7 @@ export type LegacyAPIProvider =
   | 'foundry'
   | 'openai'
   | 'gemini'
+  | 'gemini-vertex'
   | 'github'
   | 'codex'
   | 'nvidia-nim'
@@ -30,7 +31,8 @@ export type LegacyAPIProvider =
 export type APIProvider = LegacyAPIProvider
 
 export function getAPIProvider(): LegacyAPIProvider {
-  if (isEnvTruthy(process.env.CLAUDE_CODE_USE_FOUNDRY)) {
+  if (isEnvTruthy(process.env.OPENCLAUDE_USE_GEMINI_VERTEX)) return 'gemini-vertex'
+  if (isEnvTruthy(process.env.OPENCLAUDE_USE_FOUNDRY)) {
     return 'foundry'
   }
 
@@ -39,6 +41,8 @@ export function getAPIProvider(): LegacyAPIProvider {
   switch (activeRouteId) {
     case 'gemini':
       return 'gemini'
+    case 'gemini-vertex':
+      return 'gemini-vertex'
     case 'mistral':
       return 'mistral'
     case 'github':
@@ -98,7 +102,7 @@ export function isCustomAnthropicProvider(): boolean {
  * Returns true when the GitHub provider should use Anthropic's native API
  * format instead of the OpenAI-compatible shim.
  *
- * Enabled when CLAUDE_CODE_USE_GITHUB=1 and the model string contains "claude-"
+ * Enabled when OPENCLAUDE_USE_GITHUB=1 and the model string contains "claude-"
  * anywhere (handles bare names like "claude-sonnet-4" and compound formats like
  * "github:copilot:claude-sonnet-4" or any future provider-prefixed variants).
  *
@@ -107,7 +111,7 @@ export function isCustomAnthropicProvider(): boolean {
  * per-turn token costs by caching the system prompt and tool definitions.
  */
 export function isGithubNativeAnthropicMode(resolvedModel?: string): boolean {
-  if (!isEnvTruthy(process.env.CLAUDE_CODE_USE_GITHUB)) return false
+  if (!isEnvTruthy(process.env.OPENCLAUDE_USE_GITHUB)) return false
   const model = resolvedModel?.trim() || process.env.OPENAI_MODEL?.trim() || ''
   return model.toLowerCase().includes('claude-')
 }

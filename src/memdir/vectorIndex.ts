@@ -10,7 +10,14 @@ import { create, insert, search, type Orama as OramaDb } from '@orama/orama'
 import { persist, restore } from '@orama/plugin-data-persistence'
 import { parseFrontmatter } from '../utils/frontmatterParser.js'
 import { isMemoryWriteApprovalRequired } from '../utils/governancePolicy.js'
+import { classifyMemoryEntry } from './memoryTraversal.js'
 import { isAutoMemoryEnabled } from './paths.js'
+
+// Bump whenever ORAMA_SCHEMA or the way documents are derived from memory
+// files changes (e.g. which frontmatter field becomes the title). A persisted index whose
+// metadata carries a different version is rebuilt instead of restored, so it
+// cannot keep serving documents produced by an older derivation.
+export const INDEX_FORMAT_VERSION = 2
 
 const ORAMA_SCHEMA = {
   filename: 'string',
@@ -59,7 +66,6 @@ interface FileInfo {
 function getSortedMdFiles(memoryDir: string): FileInfo[] {
   const files: FileInfo[] = []
   function walk(dir: string, depth: number) {
-    if (depth > 4) return
     let entries: Dirent[]
     try {
       entries = readdirSync(dir, { withFileTypes: true })
@@ -72,13 +78,11 @@ function getSortedMdFiles(memoryDir: string): FileInfo[] {
     for (const entry of entries) {
       const fullPath = join(dir, entry.name)
 
-      if (entry.isSymbolicLink()) continue
+      const kind = classifyMemoryEntry(entry, depth)
 
-      if (entry.isDirectory()) {
-        if (!entry.name.startsWith('.') || entry.name === '.facts') {
-          walk(fullPath, depth + 1)
-        }
-      } else if (entry.name.endsWith('.md') && entry.name !== 'MEMORY.md' && !entry.name.startsWith('.')) {
+      if (kind === 'directory') {
+        walk(fullPath, depth + 1)
+      } else if (kind === 'memory-file') {
         try {
           const st = statSync(fullPath)
           files.push({
@@ -132,6 +136,20 @@ function getMdStats(memoryDir: string): MdStats {
   return { count, totalSize, latestMtime, fileFingerprint, contentHash }
 }
 
+// Memory files are written with a `name` frontmatter field (see
+// MEMORY_FRONTMATTER_EXAMPLE); auto-extracted facts use `title`. Accept both
+// so model-written memories are not indexed under their filename.
+function getMemoryTitle(
+  frontmatter: Record<string, unknown> | undefined,
+  filename: string,
+): string {
+  for (const key of ['name', 'title'] as const) {
+    const value = frontmatter?.[key]
+    if (typeof value === 'string' && value.trim()) return value.trim()
+  }
+  return filename.replace(/\.md$/, '')
+}
+
 async function scanMdFiles(
   memoryDir: string,
 ): Promise<Array<{ filename: string; path: string; title: string; type: string; description: string; content: string }>> {
@@ -145,7 +163,7 @@ async function scanMdFiles(
       results.push({
         filename: f.name,
         path: f.relPath,
-        title: typeof fm?.title === 'string' ? fm.title : f.name.replace(/\.md$/, ''),
+        title: getMemoryTitle(fm, f.name),
         type: typeof fm?.type === 'string' ? fm.type : 'reference',
         description: typeof fm?.description === 'string' ? fm.description : '',
         content: parsed?.content ?? '',
@@ -185,6 +203,7 @@ export async function initMemdirIndex(memoryDir: string): Promise<void> {
       let storedFileFingerprint = ''
       let storedContentHash = ''
       let storedIndexHash = ''
+      let storedFormatVersion = -1
       try {
         const meta = JSON.parse(readFileSync(metaPath, 'utf-8'))
         storedFileCount = typeof meta.fileCount === 'number' ? meta.fileCount : -1
@@ -192,31 +211,23 @@ export async function initMemdirIndex(memoryDir: string): Promise<void> {
         storedFileFingerprint = typeof meta.fileFingerprint === 'string' ? meta.fileFingerprint : (typeof meta.contentHash === 'string' ? meta.contentHash : '')
         storedContentHash = typeof meta.contentHash === 'string' ? meta.contentHash : ''
         storedIndexHash = typeof meta.indexHash === 'string' ? meta.indexHash : ''
+        storedFormatVersion = typeof meta.formatVersion === 'number' ? meta.formatVersion : -1
       } catch { /* missing or corrupt meta — rebuild */ }
 
-      if (stats.latestMtime <= indexMtime && stats.count === storedFileCount && stats.totalSize === storedTotalSize && stats.fileFingerprint === storedFileFingerprint && stats.contentHash === storedContentHash) {
+      if (storedFormatVersion === INDEX_FORMAT_VERSION && stats.latestMtime <= indexMtime && stats.count === storedFileCount && stats.totalSize === storedTotalSize && stats.fileFingerprint === storedFileFingerprint && stats.contentHash === storedContentHash) {
         try {
           const data = readFileSync(indexPath)
           if (!storedIndexHash || createHash('sha256').update(data).digest('hex') !== storedIndexHash) {
             throw new Error('persisted vector index checksum mismatch')
           }
-          const restored = await restore('binary', data) as OramaDb<typeof ORAMA_SCHEMA>
-          const schema = restored.schema
-          const expectedFields = Object.keys(ORAMA_SCHEMA) as Array<keyof typeof ORAMA_SCHEMA>
-          let isCompatible = !!schema
-          if (schema) {
-            for (const key of expectedFields) {
-              if (schema[key] !== ORAMA_SCHEMA[key]) {
-                isCompatible = false
-                break
-              }
-            }
-          }
-          if (isCompatible) {
-            state.db = restored
-            state.lastBuiltStats = stats
-            return
-          }
+          // Orama's restore() rehydrates into a database created with a
+          // placeholder schema, so the restored schema can never be compared
+          // against ORAMA_SCHEMA. Compatibility is carried by the metadata
+          // instead: INDEX_FORMAT_VERSION covers the schema and document
+          // derivation, and indexHash covers the bytes.
+          state.db = await restore('binary', data) as OramaDb<typeof ORAMA_SCHEMA>
+          state.lastBuiltStats = stats
+          return
         } catch {
           // Corrupted index — rebuild
         }
@@ -273,7 +284,8 @@ export async function rebuildIndex(memoryDir: string): Promise<void> {
   try {
     await rebuild
   } finally {
-    if (state.pending === rebuild) {
+    // Compare the in-flight operations themselves, not their resolved values.
+    if (Object.is(state.pending, rebuild)) {
       state.pending = null
     }
   }
@@ -363,6 +375,7 @@ async function saveIndexWithStats(memoryDir: string, knownStats?: MdStats): Prom
     writeFileSync(indexPath, indexData)
     const stats = knownStats ?? getMdStats(memoryDir)
     const meta = {
+      formatVersion: INDEX_FORMAT_VERSION,
       fileCount: stats.count,
       totalSize: stats.totalSize,
       fileFingerprint: stats.fileFingerprint,

@@ -1,19 +1,35 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
-import * as realAxios from 'axios'
-import * as realOauthConstants from 'src/constants/oauth.js'
-import * as realGrowthbook from 'src/services/analytics/growthbook.js'
+import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
 import {
   acquireSharedMutationLock,
   releaseSharedMutationLock,
 } from '../test/sharedMutationLock.js'
-import * as realAuth from './auth.js'
-import * as realModel from './model/model.js'
 type ProvidersModule = typeof import('./model/providers.js')
 type AxiosModule = typeof import('axios')
 
+const nonce = `${Date.now()}-${Math.random()}`
+const realAxios = {
+  ...await import(`${import.meta.resolve('axios')}?real=${nonce}`),
+} as typeof import('axios')
+const realOauthConstants = {
+  ...await import(`../constants/oauth.js?real=${nonce}`),
+} as typeof import('src/constants/oauth.js')
+const realGrowthbook = {
+  ...await import(`../services/analytics/growthbook.js?real=${nonce}`),
+} as typeof import('src/services/analytics/growthbook.js')
+const realModel = {
+  ...await import(`./model/model.js?real=${nonce}`),
+} as typeof import('./model/model.js')
+const realProviders = {
+  ...await import(`./model/providers.js?real=${nonce}`),
+} as typeof import('./model/providers.js')
+
+const realAuth = {
+  ...await import(`./auth.js?real=${nonce}`),
+}
+
 const originalEnv = { ...process.env }
-let originalProvidersModule: ProvidersModule | undefined
-let originalAxiosModule: AxiosModule | undefined
+let originalProvidersModule: ProvidersModule | undefined = realProviders
+let originalAxiosModule: AxiosModule | undefined = realAxios
 
 async function importFreshFastModeModule() {
   return import(`./fastMode.ts?ts=${Date.now()}-${Math.random()}`)
@@ -192,7 +208,12 @@ async function importActualProviders(): Promise<ProvidersModule> {
 }
 
 async function prepareFastModeTestState(): Promise<void> {
-  const { setIsInteractive } = await import('../bootstrap/state.js')
+  const { resetModelStringsForTestingOnly, setIsInteractive } = await import(
+    '../bootstrap/state.js'
+  )
+  // Model strings are cached process-wide. An earlier suite may have cached
+  // them for another provider (OpenAI's map turns "opus" into gpt-4o).
+  resetModelStringsForTestingOnly()
   setIsInteractive(true)
   const { DEFAULT_GLOBAL_CONFIG, _setGlobalConfigCacheForTesting } =
     await import('./config.js')
@@ -203,13 +224,13 @@ async function prepareFastModeTestState(): Promise<void> {
 }
 
 function forceFirstPartyProviderEnv(): void {
-  delete process.env.CLAUDE_CODE_USE_OPENAI
-  delete process.env.CLAUDE_CODE_USE_GITHUB
-  delete process.env.CLAUDE_CODE_USE_GEMINI
-  delete process.env.CLAUDE_CODE_USE_BEDROCK
-  delete process.env.CLAUDE_CODE_USE_VERTEX
-  delete process.env.CLAUDE_CODE_USE_FOUNDRY
-  delete process.env.CLAUDE_CODE_USE_MISTRAL
+  delete process.env.OPENCLAUDE_USE_OPENAI
+  delete process.env.OPENCLAUDE_USE_GITHUB
+  delete process.env.OPENCLAUDE_USE_GEMINI
+  delete process.env.OPENCLAUDE_USE_BEDROCK
+  delete process.env.OPENCLAUDE_USE_VERTEX
+  delete process.env.OPENCLAUDE_USE_FOUNDRY
+  delete process.env.OPENCLAUDE_USE_MISTRAL
   delete process.env.NVIDIA_NIM
   delete process.env.MINIMAX_API_KEY
   delete process.env.XAI_API_KEY
@@ -241,6 +262,10 @@ afterEach(async () => {
   } finally {
     releaseSharedMutationLock()
   }
+})
+
+afterAll(() => {
+  mock.module('./auth.js', () => realAuth)
 })
 
 describe('isFastModeSupportedByModel — Opus model gate (#1769)', () => {

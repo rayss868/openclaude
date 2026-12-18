@@ -13,7 +13,7 @@ import { type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS, type A
 import { buildPostCompactMessages } from '../../services/compact/compact.js';
 import { resetMicrocompactState } from '../../services/compact/microCompact.js';
 import type { Progress as AgentProgress } from '../../tools/AgentTool/AgentTool.js';
-import { runAgent } from '../../tools/AgentTool/runAgent.js';
+import { getForkedCommandToolPool, runAgent } from '../../tools/AgentTool/runAgent.js';
 import { renderToolUseProgressMessage } from '../../tools/AgentTool/UI.js';
 import type { CommandResultDisplay } from '../../types/command.js';
 import { createAbortController } from '../abortController.js';
@@ -92,7 +92,7 @@ async function executeForkedSlashCommand(command: CommandBase & PromptCommand, a
   // agent turn) cycles blocking user input. With this, N subagents run in
   // parallel and results trickle into the queue as they finish.
   //
-  // Gated on kairosEnabled (not CLAUDE_CODE_BRIEF) because the closed loop
+  // Gated on kairosEnabled (not OPENCLAUDE_BRIEF) because the closed loop
   // depends on assistant-mode invariants: scheduled_tasks.json exists,
   // the main agent knows to pipe results through SendUserMessage, and
   // isMeta prompts are hidden. Outside assistant mode, context:fork commands
@@ -143,7 +143,7 @@ async function executeForkedSlashCommand(command: CommandBase & PromptCommand, a
         if (!s.mcp.clients.some(c => c.type === 'pending')) break;
         await sleep(MCP_SETTLE_POLL_MS);
       }
-      const freshTools = context.options.refreshTools?.() ?? context.options.tools;
+      const freshTools = context.options.refreshTools?.({ forceDirectToolInventory: true }).tools ?? context.options.tools;
       const agentMessages: Message[] = [];
       for await (const message of runAgent({
         agentDefinition,
@@ -241,7 +241,7 @@ async function executeForkedSlashCommand(command: CommandBase & PromptCommand, a
       isAsync: false,
       querySource: 'agent:custom',
       model: command.model as ModelAlias | undefined,
-      availableTools: context.options.tools
+      ...getForkedCommandToolPool(agentDefinition, context)
     })) {
       agentMessages.push(message);
       const normalizedNew = normalizeMessages([message]);
@@ -541,6 +541,9 @@ async function getMessagesForSlashCommand(commandName: string, args: string, set
     switch (command.type) {
       case 'local-jsx':
         {
+          // Same redaction as 'local' below: isSensitive args (API keys,
+          // earn codes) must not reach the transcript or the model.
+          const displayArgs = command.isSensitive && args.trim() ? '***' : args;
           return new Promise<SlashCommandResult>(resolve => {
             let doneWasCalled = false;
             const onDone = (result?: string, options?: {
@@ -581,9 +584,9 @@ async function getMessagesForSlashCommand(commandName: string, args: string, set
               // output that must reach the transcript.
               const skipTranscript = isFullscreenEnvEnabled() && typeof result === 'string' && result.endsWith(' dismissed');
               void resolve({
-                messages: options?.display === 'system' ? skipTranscript ? metaMessages : [createCommandInputMessage(formatCommandInput(command, args)), createCommandInputMessage(`<local-command-stdout>${result}</local-command-stdout>`), ...metaMessages] : [createUserMessage({
+                messages: options?.display === 'system' ? skipTranscript ? metaMessages : [createCommandInputMessage(formatCommandInput(command, displayArgs)), createCommandInputMessage(`<local-command-stdout>${result}</local-command-stdout>`), ...metaMessages] : [createUserMessage({
                   content: prepareUserContent({
-                    inputString: formatCommandInput(command, args),
+                    inputString: formatCommandInput(command, displayArgs),
                     precedingInputBlocks
                   })
                 }), result ? createUserMessage({
@@ -865,11 +868,11 @@ async function getMessagesForPromptSlashCommand(command: CommandBase & PromptCom
   // skill content and allowedTools are useless. Instead, send a brief summary
   // telling the coordinator how to delegate this skill to a worker.
   //
-  // Workers run in-process and inherit CLAUDE_CODE_COORDINATOR_MODE from the
+  // Workers run in-process and inherit OPENCLAUDE_COORDINATOR_MODE from the
   // parent env, so we also check !context.agentId: agentId is only set for
   // subagents, letting workers fall through to getPromptForCommand and receive
   // the real skill content when they invoke the Skill tool.
-  if (feature('COORDINATOR_MODE') && isEnvTruthy(process.env.CLAUDE_CODE_COORDINATOR_MODE) && !context.agentId) {
+  if (feature('COORDINATOR_MODE') && isEnvTruthy(process.env.OPENCLAUDE_COORDINATOR_MODE) && !context.agentId) {
     const metadata = formatCommandLoadingMetadata(command, args);
     const parts: string[] = [`Skill "/${command.name}" is available for workers.`];
     if (command.description) {

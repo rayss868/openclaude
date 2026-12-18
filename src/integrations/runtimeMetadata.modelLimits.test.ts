@@ -157,7 +157,7 @@ test('resolveModelRuntimeLimits lets an env override win over settings modelLimi
   const limits = resolveModelRuntimeLimits({
     model: 'my-custom-deployment',
     processEnv: {
-      CLAUDE_CODE_OPENAI_CONTEXT_WINDOWS: JSON.stringify({
+      OPENCLAUDE_OPENAI_CONTEXT_WINDOWS: JSON.stringify({
         'my-custom-deployment': 111_111,
       }),
     },
@@ -181,10 +181,10 @@ test('resolveModelRuntimeLimits lets a broad env-prefix override win over an exa
   const limits = resolveModelRuntimeLimits({
     model: 'my-custom-deployment',
     processEnv: {
-      CLAUDE_CODE_OPENAI_CONTEXT_WINDOWS: JSON.stringify({
+      OPENCLAUDE_OPENAI_CONTEXT_WINDOWS: JSON.stringify({
         'my-custom': 111_111,
       }),
-      CLAUDE_CODE_OPENAI_MAX_OUTPUT_TOKENS: JSON.stringify({
+      OPENCLAUDE_OPENAI_MAX_OUTPUT_TOKENS: JSON.stringify({
         'my-custom': 4_096,
       }),
     },
@@ -232,12 +232,12 @@ test('resolveModelRuntimeLimits lets settings modelLimits beat discovery cache',
       },
     )
 
-    const { resolveModelRuntimeLimits } = await importFresh()
+    const { resolveModelRuntimeLimitsWithSource } = await importFresh()
     const resolveWithDiscovery = () =>
-      resolveModelRuntimeLimits({
+      resolveModelRuntimeLimitsWithSource({
         model: 'my-codex-combo',
         processEnv: {
-          CLAUDE_CODE_USE_OPENAI: '1',
+          OPENCLAUDE_USE_OPENAI: '1',
           OPENAI_BASE_URL: baseUrl,
         },
       })
@@ -248,6 +248,8 @@ test('resolveModelRuntimeLimits lets settings modelLimits beat discovery cache',
     const discovered = resolveWithDiscovery()
     expect(discovered.contextWindow).toBe(128_000)
     expect(discovered.maxOutputTokens).toBe(8_192)
+    // A discovered 128k window must not be mistaken for the 128k fallback.
+    expect(discovered.contextWindowSource).toBe('discovery')
 
     mockSettings = {
       modelLimits: {
@@ -258,6 +260,7 @@ test('resolveModelRuntimeLimits lets settings modelLimits beat discovery cache',
 
     expect(overridden.contextWindow).toBe(1_000_000)
     expect(overridden.maxOutputTokens).toBe(32_768)
+    expect(overridden.contextWindowSource).toBe('model-limits')
   } finally {
     // Clears the module-level sync snapshot as well, so the fixture cannot leak
     // into a later suite once the temp dir is removed.

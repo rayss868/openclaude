@@ -21,6 +21,7 @@ import {
   getSettings_DEPRECATED,
   updateSettingsForSource,
 } from '../settings/settings.js'
+import type { SettingsJson } from '../settings/types.js'
 import {
   type UserConfigSchema,
   type UserConfigValues,
@@ -54,27 +55,30 @@ export function getPluginStorageId(plugin: LoadedPlugin): string {
  * `clearPluginOptionsCache` when settings change or plugins reload.
  */
 export const loadPluginOptions = memoize(
-  (pluginId: string): PluginOptionValues => {
-    const settings = getSettings_DEPRECATED()
-    const nonSensitive =
-      settings.pluginConfigs?.[pluginId]?.options ?? ({} as PluginOptionValues)
-
-    // NOTE: storage.read() spawns `security find-generic-password` on macOS
-    // (~50-100ms, synchronous). Mitigated by the memoize above (per-pluginId,
-    // session-lifetime) + keychain's own 30s TTL cache — so one blocking spawn
-    // per session per plugin-with-options. /reload-plugins clears the memoize
-    // and the next hook/MCP-load after that eats a fresh spawn.
-    const storage = getSecureStorage()
-    const sensitive =
-      storage.read()?.pluginSecrets?.[pluginId] ??
-      ({} as Record<string, string>)
-
-    // secureStorage wins on collision — schema determines destination so
-    // collision shouldn't happen, but if a user hand-edits settings.json we
-    // trust the more secure source.
-    return { ...nonSensitive, ...sensitive }
-  },
+  (pluginId: string): PluginOptionValues =>
+    loadPluginOptionsFromSettings(pluginId, getSettings_DEPRECATED()),
 )
+
+/** Resolve options for a supplied workspace without using the session memo. */
+export function loadPluginOptionsFromSettings(
+  pluginId: string,
+  settings: SettingsJson,
+): PluginOptionValues {
+  const nonSensitive = settings.pluginConfigs?.[pluginId]?.options
+  const sensitive = getSecureStorage().read()?.pluginSecrets?.[pluginId]
+  return { ...nonSensitive, ...sensitive }
+}
+
+/** Keep manifest defaults out of the saved-value cache, which is keyed only by ID. */
+export function getPluginOptionDefaults(
+  schema: PluginOptionSchema = {},
+): PluginOptionValues {
+  return Object.fromEntries(
+    Object.entries(schema).flatMap(([key, field]) =>
+      field.default === undefined ? [] : [[key, field.default]],
+    ),
+  )
+}
 
 export function clearPluginOptionsCache(): void {
   loadPluginOptions.cache?.clear?.()
@@ -273,7 +277,7 @@ export function deletePluginOptions(pluginId: string): void {
 }
 
 /**
- * Find option keys whose saved values don't satisfy the schema — i.e., what to
+ * Find option keys whose effective values don't satisfy the schema — i.e., what to
  * prompt for. Returns the schema slice for those keys, or empty if everything
  * validates. Empty manifest.userConfig → empty result.
  *
@@ -287,8 +291,11 @@ export function getUnconfiguredOptions(
     return {}
   }
 
-  const saved = loadPluginOptions(getPluginStorageId(plugin))
-  const validation = validateUserConfig(saved, manifestSchema)
+  const values = {
+    ...getPluginOptionDefaults(manifestSchema),
+    ...loadPluginOptions(getPluginStorageId(plugin)),
+  }
+  const validation = validateUserConfig(values, manifestSchema)
   if (validation.valid) {
     return {}
   }
@@ -299,7 +306,7 @@ export function getUnconfiguredOptions(
   const unconfigured: PluginOptionSchema = {}
   for (const [key, fieldSchema] of Object.entries(manifestSchema)) {
     const single = validateUserConfig(
-      { [key]: saved[key] } as PluginOptionValues,
+      { [key]: values[key] } as PluginOptionValues,
       { [key]: fieldSchema },
     )
     if (!single.valid) {
@@ -391,7 +398,7 @@ export function substituteUserConfigInContent(
     if (schema[key]?.sensitive === true) {
       return `[sensitive option '${key}' not available in skill content]`
     }
-    const value = options[key]
+    const value = options[key] ?? schema[key]?.default
     if (value === undefined) {
       return match
     }

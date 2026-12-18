@@ -1,7 +1,6 @@
 import { c as _c } from "react-compiler-runtime";
 import chalk from 'chalk';
 import figures from 'figures';
-import Fuse from 'fuse.js';
 import React from 'react';
 import { getOriginalCwd, getSessionId } from '../bootstrap/state.js';
 import { useExitOnCtrlCDWithKeybindings } from '../hooks/useExitOnCtrlCDWithKeybindings.js';
@@ -12,7 +11,7 @@ import type { Color } from '../ink/styles.js';
 import { Box, Text, useInput, useTerminalFocus, useTheme } from '../ink.js';
 import { useKeybinding } from '../keybindings/useKeybinding.js';
 import { logEvent } from '../services/analytics/index.js';
-import type { LogOption, SerializedMessage } from '../types/logs.js';
+import type { LogOption } from '../types/logs.js';
 import { formatLogMetadata, truncateToWidth } from '../utils/format.js';
 import { getWorktreePaths } from '../utils/getWorktreePaths.js';
 import { getBranch } from '../utils/git.js';
@@ -317,7 +316,7 @@ export function LogSelector(t0: LogSelectorProps) {
   const [viewMode, setViewMode] = React.useState<ViewMode>("list");
   const [previewLog, setPreviewLog] = React.useState<LogOption | null>(null);
   const prevFocusedIdRef = React.useRef<string | null>(null);
-  const [selectedTagIndex, setSelectedTagIndex] = React.useState(0);
+  const [selectedTag, setSelectedTag] = React.useState("All");
   let t8: AgenticSearchState;
   if ($[7] === Symbol.for("react.memo_cache_sentinel")) {
     t8 = {
@@ -420,7 +419,6 @@ export function LogSelector(t0: LogSelectorProps) {
     t18 = $[18];
   }
   React.useEffect(t17, t18);
-  const searchableTextByLog = new Map<LogOption, string>(logs.map(_temp));
   let t19;
   t19 = null;
   let t20;
@@ -443,7 +441,7 @@ export function LogSelector(t0: LogSelectorProps) {
     t21 = $[23];
   }
   const tagTabs = t21;
-  const effectiveTagIndex = tagTabs.length > 0 && selectedTagIndex < tagTabs.length ? selectedTagIndex : 0;
+  const effectiveTagIndex = Math.max(0, tagTabs.indexOf(selectedTag));
   const selectedTab = tagTabs[effectiveTagIndex];
   const tagFilter = selectedTab === "All" ? undefined : selectedTab;
   const tagTabsLines = hasTags ? 1 : 0;
@@ -518,6 +516,23 @@ export function LogSelector(t0: LogSelectorProps) {
     filtered = t22;
   }
   const baseFilteredLogs = filtered;
+  const branchScope = branchFilterEnabled ? currentBranch : null;
+  const currentWorktreeOnly = hasMultipleWorktrees && !showAllWorktrees;
+  React.useEffect(() => {
+    agenticSearchAbortRef.current?.abort();
+    setAgenticSearchState({ status: "idle" });
+  }, [tagFilter, branchScope, currentWorktreeOnly, showAllProjects, searchQuery]);
+  const previousLogsRef = React.useRef(logs);
+  React.useEffect(() => {
+    const previousLogs = previousLogsRef.current;
+    previousLogsRef.current = logs;
+    // Progressive loading appends candidates without changing the search snapshot.
+    if (logs.length >= previousLogs.length && previousLogs.every((log, index) => logs[index] === log)) {
+      return;
+    }
+    agenticSearchAbortRef.current?.abort();
+    setAgenticSearchState({ status: "idle" });
+  }, [logs]);
   let t22;
   bb0: {
     if (!searchQuery) {
@@ -886,7 +901,7 @@ export function LogSelector(t0: LogSelectorProps) {
   }
   const enterSearchMode = t34;
   let t35;
-  if ($[94] !== logs || $[95] !== onAgenticSearch || $[96] !== searchQuery) {
+  if ($[94] !== baseFilteredLogs || $[95] !== onAgenticSearch || $[96] !== searchQuery) {
     t35 = async () => {
       const runAgenticSearch = onAgenticSearch;
       if (!searchQuery.trim() || !runAgenticSearch || !isAgenticSearchEnabled) {
@@ -903,7 +918,7 @@ export function LogSelector(t0: LogSelectorProps) {
       });
       ;
       try {
-        const results_0 = await runAgenticSearch(searchQuery, logs, abortController.signal);
+        const results_0 = await runAgenticSearch(searchQuery, baseFilteredLogs, abortController.signal);
         if (abortController.signal.aborted) {
           return;
         }
@@ -925,12 +940,13 @@ export function LogSelector(t0: LogSelectorProps) {
           status: "error",
           message
         });
+        setIsAgenticSearchOptionFocused(true);
         logEvent("tengu_agentic_search_error", {
           query_length: searchQuery.length
         });
       }
     };
-    $[94] = logs;
+    $[94] = baseFilteredLogs;
     $[95] = onAgenticSearch;
     $[96] = searchQuery;
     $[97] = t35;
@@ -942,7 +958,7 @@ export function LogSelector(t0: LogSelectorProps) {
   if ($[98] !== agenticResultsQuery || $[99] !== agenticSearchState.status || $[100] !== searchQuery) {
     t36 = () => {
       if (agenticSearchState.status !== "idle" && agenticSearchState.status !== "searching") {
-        if (agenticSearchState.status === "results" && agenticSearchState.query !== searchQuery || agenticSearchState.status === "error") {
+        if (agenticSearchState.status === "results" && agenticSearchState.query !== searchQuery) {
           setAgenticSearchState({
             status: "idle"
           });
@@ -1196,15 +1212,15 @@ export function LogSelector(t0: LogSelectorProps) {
           }
           if (hasTags && key.tab) {
             const offset = key.shift ? -1 : 1;
-            setSelectedTagIndex(prev => {
-              const current = prev < tagTabs.length ? prev : 0;
+            setSelectedTag(prev => {
+              const current = Math.max(0, tagTabs.indexOf(prev));
               const newIndex = (current + tagTabs.length + offset) % tagTabs.length;
               const newTab = tagTabs[newIndex];
               logEvent("tengu_session_tag_filter_changed", {
                 is_all: newTab === "All",
                 tag_count: uniqueTags.length
               });
-              return newIndex;
+              return newTab!;
             });
             return;
           }
@@ -1433,7 +1449,7 @@ export function LogSelector(t0: LogSelectorProps) {
   }
   let t66;
   if ($[187] !== agenticResults || $[188] !== agenticSearchState.status) {
-    t66 = agenticSearchState.status === "results" && agenticResults.length > 0 && <Box paddingLeft={1} marginBottom={1} flexShrink={0}><Text dimColor={true} italic={true}>Claude found these results:</Text></Box>;
+    t66 = agenticSearchState.status === "results" && agenticResults.length > 0 && <Box paddingLeft={1} marginBottom={1} flexShrink={0}><Text dimColor={true} italic={true}>Matching sessions:</Text></Box>;
     $[187] = agenticResults;
     $[188] = agenticSearchState.status;
     $[189] = t66;
@@ -1452,7 +1468,7 @@ export function LogSelector(t0: LogSelectorProps) {
   }
   let t68;
   if ($[194] !== agenticSearchState.status || $[195] !== filteredLogs) {
-    t68 = agenticSearchState.status === "error" && filteredLogs.length === 0 && <Box paddingLeft={1} marginBottom={1} flexShrink={0}><Text dimColor={true} italic={true}>No matching sessions found.</Text></Box>;
+    t68 = agenticSearchState.status === "error" && <Box paddingLeft={1} marginBottom={1} flexShrink={0}><Text dimColor={true} italic={true}>Search failed. Please try again.</Text></Box>;
     $[194] = agenticSearchState.status;
     $[195] = filteredLogs;
     $[196] = t68;
@@ -1582,31 +1598,6 @@ function _temp7(r_0: DeepSearchResult): LogOption {
 }
 function _temp6(log_6: LogOption): string | undefined {
   return getSessionIdFromLog(log_6);
-}
-function _temp5(fuseIndex_0, debouncedDeepSearchQuery_0, setDeepSearchResults_0, setIsSearching_0) {
-  const results = fuseIndex_0.search(debouncedDeepSearchQuery_0);
-  results.sort(_temp3);
-  setDeepSearchResults_0({
-    results: results.map(_temp4),
-    query: debouncedDeepSearchQuery_0
-  });
-  setIsSearching_0(false);
-}
-function _temp4(r) {
-  return {
-    log: r.item.log,
-    score: r.score,
-    searchableText: r.item.searchableText
-  };
-}
-function _temp3(a, b) {
-  const aTime = new Date(a.item.log.modified).getTime();
-  const bTime = new Date(b.item.log.modified).getTime();
-  const timeDiff = bTime - aTime;
-  if (Math.abs(timeDiff) > DATE_TIE_THRESHOLD_MS) {
-    return timeDiff;
-  }
-  return (a.score ?? 1) - (b.score ?? 1);
 }
 function _temp2(log_1: LogOption): boolean {
   const currentSessionId = getSessionId();

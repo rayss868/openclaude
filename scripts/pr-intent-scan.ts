@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process'
+import { captureSync } from './subprocess.ts'
 
 export type FindingSeverity = 'high' | 'medium'
 
@@ -390,7 +390,7 @@ export function getGitDiff(baseRef: string, headRef = 'HEAD'): string {
   }
 
   const base = mergeBase.stdout.trim()
-  const diff = spawnSync(
+  const diff = captureSync(
     'git',
     ['diff', '--unified=0', '--no-ext-diff', `${base}...${headRef}`],
     { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },

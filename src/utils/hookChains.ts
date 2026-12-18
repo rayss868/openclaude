@@ -22,8 +22,8 @@ import { z } from 'zod/v4'
 
 type HookEvent = (typeof HOOK_EVENTS)[number]
 
-const HOOK_CHAINS_CONFIG_ENV_PATH = 'CLAUDE_CODE_HOOK_CHAINS_CONFIG_PATH'
-const HOOK_CHAINS_ENABLED_ENV = 'CLAUDE_CODE_ENABLE_HOOK_CHAINS'
+const HOOK_CHAINS_CONFIG_ENV_PATH = 'OPENCLAUDE_HOOK_CHAINS_CONFIG_PATH'
+const HOOK_CHAINS_ENABLED_ENV = 'OPENCLAUDE_ENABLE_HOOK_CHAINS'
 const DEFAULT_HOOK_CHAINS_RELATIVE_PATH = join('.openclaude', 'hook-chains.json')
 const DEFAULT_MAX_CHAIN_DEPTH = 2
 const DEFAULT_RULE_COOLDOWN_MS = 30_000
@@ -256,21 +256,6 @@ let configCache: ConfigCacheState | null = null
 const ruleCooldownUntil = new Map<string, number>()
 const dedupKeyUntil = new Map<string, number>()
 
-function getHookChainScopeKey(
-  runtime?: { dedupScope?: string | null } | null,
-  event?: { payload?: { session_id?: string | null } | null } | null,
-): string {
-  const scope = runtime?.dedupScope ?? event?.payload?.session_id
-  return scope && scope.length > 0 ? scope : '__global__'
-}
-
-function getRuleCooldownKey(
-  ruleId: string,
-  runtime?: { dedupScope?: string | null } | null,
-  event?: { payload?: { session_id?: string | null } | null } | null,
-): string {
-  return `${getHookChainScopeKey(runtime, event)}:${ruleId}`
-}
 function asAnalyticsString(
   value: string,
 ): AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS {

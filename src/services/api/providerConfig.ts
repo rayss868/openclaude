@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs'
-import { createHash } from 'node:crypto'
+import { createHmac } from 'node:crypto'
 import { isIP } from 'node:net'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -11,6 +11,7 @@ import {
 } from '../../utils/codexCredentials.js'
 import { logForDebugging } from '../../utils/debug.js'
 import { isEnvTruthy } from '../../utils/envUtils.js'
+import { PROVIDER_SELECTION_FLAGS } from '../../utils/providerSelectionFlags.js'
 import {
   asTrimmedString,
   parseChatgptAccountId,
@@ -25,15 +26,26 @@ import {
 import { getCatalogEntriesForRoute } from '../../integrations/registry.js'
 import {
   getRouteDefaultBaseUrl,
+  isAzureStyleBaseUrl,
+  isChatGPTPlanRoute,
   getRouteDefaultModel,
   isApismartBaseUrl,
   isClinePassBaseUrl,
+  resolveEnvOnlyProviderRouteId,
 } from '../../integrations/routeMetadata.js'
 import { hasUsableOpenAICredential } from './credentialPool.js'
+import {
+  getGeminiVertexLocation,
+  getGeminiVertexModel,
+  getGeminiVertexProjectId,
+  DEFAULT_GEMINI_VERTEX_MODEL,
+} from '../../utils/geminiAuth.js'
 import {
   openAIShimSupportsApiFormatForModel,
   resolveOpenAIShimRuntimeContext,
 } from '../../integrations/runtimeMetadata.js'
+import { getOpenAIFallbackModel, isDefaultOrDirectOpenAIBaseUrl } from '../../utils/model/openaiDefaults.js'
+import { isClaude5ModelId } from '../../utils/model/modelIdMatch.js'
 
 export const DEFAULT_OPENAI_BASE_URL = 'https://api.openai.com/v1'
 export const DEFAULT_CODEX_BASE_URL = 'https://chatgpt.com/backend-api/codex'
@@ -53,12 +65,22 @@ function asGithubEnterpriseEnvUrl(value: string | undefined): string | undefined
   return trimmed
 }
 
+/**
+ * Collapse a legacy per-vendor OpenGateway path (`/v1/xiaomi-mimo`,
+ * `/v1/gmi-cloud`) to the shared `/v1` base on any gateway host (the public
+ * api.twigpine.com address and the legacy opengateway.gitlawb.com /
+ * opengateway.fly.dev hosts). Other hosts and paths are returned unchanged.
+ */
 function normalizeGitlawbOpengatewayBaseUrl(baseUrl: string | undefined): string | undefined {
   if (!baseUrl) return undefined
   try {
     const parsed = new URL(baseUrl)
     const hostname = parsed.hostname.toLowerCase()
-    if (hostname !== 'opengateway.gitlawb.com' && hostname !== 'opengateway.fly.dev') {
+    if (
+      hostname !== 'api.twigpine.com' &&
+      hostname !== 'opengateway.gitlawb.com' &&
+      hostname !== 'opengateway.fly.dev'
+    ) {
       return baseUrl
     }
     const path = parsed.pathname.replace(/\/+$/, '').toLowerCase()
@@ -159,7 +181,7 @@ const KIMI_K3_REASONING_ALIASES: Record<ReasoningEffort, ReasoningEffort> = {
   max: 'max',
 }
 
-export type ProviderTransport = 'chat_completions' | 'responses' | 'responses_compat' | 'codex_responses'
+export type ProviderTransport = 'chatgpt_plan' | 'chat_completions' | 'responses' | 'responses_compat' | 'codex_responses'
 export type OpenAICompatibleApiFormat = 'chat_completions' | 'responses' | 'responses_compat'
 
 export type ResolvedProviderRequest = {
@@ -167,6 +189,8 @@ export type ResolvedProviderRequest = {
   requestedModel: string
   resolvedModel: string
   baseUrl: string
+  vertexProject?: string
+  vertexLocation?: string
   reasoning?: {
     effort: ReasoningEffort
   }
@@ -206,8 +230,10 @@ type ModelDescriptor = {
 const LOCALHOST_HOSTNAMES = new Set(['localhost', '127.0.0.1', '::1'])
 
 function hashCacheScopePartition(value: unknown): string {
-  return createHash('sha256')
-    .update(JSON.stringify(value))
+  // Credential-keyed fingerprint, not a password hash. Keep it deterministic
+  // because model discovery scopes are persisted across CLI runs.
+  return createHmac('sha256', JSON.stringify(value))
+    .update('openclaude:additional-model-options:v1')
     .digest('hex')
     .slice(0, 16)
 }
@@ -387,7 +413,11 @@ export function parseOpenAICompatibleApiFormat(
   return undefined
 }
 
-function parseModelDescriptor(model: string): ModelDescriptor {
+function parseModelIdentity(model: string): {
+  raw: string
+  baseModel: string
+  query: string | undefined
+} {
   // A trailing [1m] suffix is the client-side 1M-context opt-in (see
   // has1mContext) — never part of the wire model id or the ?query syntax.
   // Strip it before parsing so tagged aliases keep their mapping and effort
@@ -396,14 +426,25 @@ function parseModelDescriptor(model: string): ModelDescriptor {
   // on the base id (`gpt-5.5[1m]`); both forms are handled.
   const trimmed = model.trim().replace(/\[1m]$/i, '').trim()
   const queryIndex = trimmed.indexOf('?')
-  if (queryIndex === -1) {
-    const alias = trimmed.toLowerCase() as CodexAlias
+  return {
+    raw: trimmed,
+    baseModel: (queryIndex === -1 ? trimmed : trimmed.slice(0, queryIndex))
+      .trim()
+      .replace(/\[1m]$/i, ''),
+    query: queryIndex === -1 ? undefined : trimmed.slice(queryIndex + 1),
+  }
+}
+
+function parseModelDescriptor(model: string): ModelDescriptor {
+  const { raw, baseModel, query } = parseModelIdentity(model)
+  if (query === undefined) {
+    const alias = baseModel.toLowerCase() as CodexAlias
     const aliasConfig = Object.hasOwn(CODEX_ALIAS_MODELS, alias)
       ? CODEX_ALIAS_MODELS[alias]
       : undefined
     if (aliasConfig) {
       return {
-        raw: trimmed,
+        raw,
         baseModel: aliasConfig.model,
         reasoning: aliasConfig.reasoningEffort
           ? { effort: aliasConfig.reasoningEffort }
@@ -412,16 +453,12 @@ function parseModelDescriptor(model: string): ModelDescriptor {
       }
     }
     return {
-      raw: trimmed,
-      baseModel: trimmed,
+      raw,
+      baseModel,
     }
   }
 
-  const baseModel = trimmed
-    .slice(0, queryIndex)
-    .trim()
-    .replace(/\[1m]$/i, '')
-  const params = new URLSearchParams(trimmed.slice(queryIndex + 1))
+  const params = new URLSearchParams(query)
   const alias = baseModel.toLowerCase() as CodexAlias
   const aliasConfig = Object.hasOwn(CODEX_ALIAS_MODELS, alias)
     ? CODEX_ALIAS_MODELS[alias]
@@ -436,7 +473,7 @@ function parseModelDescriptor(model: string): ModelDescriptor {
   const thinking = parseThinkingType(params.get('thinking') ?? undefined)
 
   return {
-    raw: trimmed,
+    raw,
     baseModel: resolvedBaseModel,
     reasoning: typeof reasoning === 'string' ? { effort: reasoning } : reasoning,
     reasoningFromAlias:
@@ -446,15 +483,13 @@ function parseModelDescriptor(model: string): ModelDescriptor {
 }
 
 export function isCodexAlias(model: string): boolean {
-  const normalized = model.trim().toLowerCase()
-  const base = normalized.split('?', 1)[0] ?? normalized
-  return Object.hasOwn(CODEX_ALIAS_MODELS, base)
+  const { baseModel } = parseModelIdentity(model)
+  return Object.hasOwn(CODEX_ALIAS_MODELS, baseModel.toLowerCase())
 }
 
 function isOpenAICodexShortcutAlias(model: string): boolean {
-  const normalized = model.trim().toLowerCase()
-  const base = normalized.split('?', 1)[0] ?? normalized
-  return OPENAI_CODEX_SHORTCUT_ALIASES.has(base)
+  const { baseModel } = parseModelIdentity(model)
+  return OPENAI_CODEX_SHORTCUT_ALIASES.has(baseModel.toLowerCase())
 }
 
 export function shouldUseCodexTransport(
@@ -527,44 +562,26 @@ export function isCodexEligibleGpt5Model(model: string): boolean {
   return GPT5_FAMILY_RE.test(base) && !GPT5_MINI_NANO_RE.test(base)
 }
 
+export function getConfiguredOpenAIModel(gatewayModel = 'gpt-4o'): string {
+  if (process.env.OPENAI_MODEL) return process.env.OPENAI_MODEL
+
+  const baseUrl = asEnvUrl(process.env.OPENAI_BASE_URL) ?? asEnvUrl(process.env.OPENAI_API_BASE)
+  // resolveProviderRequest also accepts ClinePass credentials with OPENCLAUDE_USE_OPENAI set,
+  // whereas env-only route detection treats that flag as an explicit provider choice.
+  if (!baseUrl && (process.env.CLINE_API_KEY?.trim() || resolveEnvOnlyProviderRouteId())) {
+    return gatewayModel
+  }
+  return getOpenAIFallbackModel(baseUrl, gatewayModel)
+}
+
+export { isAzureStyleBaseUrl }
+
 // The responses auto-route only fires for the OpenAI first-party surface
 // (the default base, api.openai.com, and its OpenAI-controlled subdomains
 // like the eu./us. regional endpoints) and Azure OpenAI hosts, where
 // /v1/responses is known to exist. Arbitrary OpenAI-compatible gateways
 // (OpenRouter-style proxies) often lack it, so those keep chat/completions
 // unless the user opts in via OPENAI_API_FORMAT / apiFormat.
-function isDefaultOrDirectOpenAIBaseUrl(baseUrl: string | undefined): boolean {
-  if (!baseUrl || baseUrl === DEFAULT_OPENAI_BASE_URL) return true
-  try {
-    const hostname = new URL(baseUrl).hostname.toLowerCase()
-    return hostname === 'api.openai.com' || hostname.endsWith('.api.openai.com')
-  } catch {
-    return false
-  }
-}
-
-// Azure-style endpoint detection shared by the responses auto-route gate and
-// the shim's URL/auth handling. OPENAI_AZURE_STYLE=1 forces Azure handling
-// for endpoints whose hostname would not otherwise match (APIM-fronted,
-// private link); hostname-based otherwise (not raw URL) to prevent bypass
-// via path segments like https://evil.com/cognitiveservices.azure.com/.
-export function isAzureStyleBaseUrl(
-  baseUrl: string | undefined,
-  processEnv: NodeJS.ProcessEnv = process.env,
-): boolean {
-  if (isEnvTruthy(processEnv.OPENAI_AZURE_STYLE)) return true
-  if (!baseUrl) return false
-  try {
-    const hostname = new URL(baseUrl).hostname
-    return hostname.endsWith('.openai.azure.com') ||
-      hostname.endsWith('.cognitiveservices.azure.com') ||
-      hostname.endsWith('.services.ai.azure.com') ||
-      hostname.endsWith('.inference.ml.azure.com')
-  } catch {
-    return false
-  }
-}
-
 export function baseUrlSupportsResponsesAutoRoute(
   baseUrl: string | undefined,
   processEnv: NodeJS.ProcessEnv,
@@ -961,11 +978,29 @@ export function resolveProviderRequest(options?: {
   reasoningEffortOverride?: ReasoningEffort
   apiFormat?: OpenAICompatibleApiFormat | string
   processEnv?: NodeJS.ProcessEnv
+  preferBaseUrlRoute?: boolean
 }): ResolvedProviderRequest {
   const processEnv = options?.processEnv ?? process.env
-  const isGithubMode = isEnvTruthy(processEnv.CLAUDE_CODE_USE_GITHUB)
-  const isMistralMode = isEnvTruthy(processEnv.CLAUDE_CODE_USE_MISTRAL)
-  const isGeminiMode = isEnvTruthy(processEnv.CLAUDE_CODE_USE_GEMINI)
+  if (!options?.preferBaseUrlRoute && isChatGPTPlanRoute(processEnv)) {
+    const model = options?.model?.trim() || processEnv.OPENAI_MODEL?.trim() ||
+      getRouteDefaultModel('chatgpt-plan')!
+    // Plan catalog slugs are literal IDs, independent of Codex aliases.
+    const { baseModel, query } = parseModelIdentity(model)
+    const effort = options?.reasoningEffortOverride ??
+      parseReasoningEffort(new URLSearchParams(query).get('reasoning') ?? undefined)
+    return {
+      transport: 'chatgpt_plan',
+      requestedModel: model,
+      resolvedModel: baseModel,
+      baseUrl: DEFAULT_OPENAI_BASE_URL,
+      reasoning: effort ? { effort } : undefined,
+    }
+  }
+  const isGithubMode = isEnvTruthy(processEnv.OPENCLAUDE_USE_GITHUB)
+  const isMistralMode = isEnvTruthy(processEnv.OPENCLAUDE_USE_MISTRAL)
+  const isGeminiVertexMode = isEnvTruthy(processEnv.OPENCLAUDE_USE_GEMINI_VERTEX)
+  const isGeminiMode = isGeminiVertexMode || isEnvTruthy(processEnv.OPENCLAUDE_USE_GEMINI)
+  const geminiVertexModel = getGeminiVertexModel(processEnv)
   const isClinePassMode = Boolean(processEnv.CLINE_API_KEY?.trim())
   const isApismartMode = hasUsableOpenAICredential(processEnv.APISMART_API_KEY)
   const explicitBaseUrl = asEnvUrl(options?.baseUrl)
@@ -1041,7 +1076,7 @@ export function resolveProviderRequest(options?: {
     (isMistralMode
       ? processEnv.MISTRAL_MODEL?.trim()
       : isGeminiMode
-        ? processEnv.GEMINI_MODEL?.trim()
+        ? (isGeminiVertexMode ? geminiVertexModel : processEnv.GEMINI_MODEL?.trim())
         : effectiveClinePassMode
           ? processEnv.CLINE_API_MODEL?.trim() ||
             processEnv.OPENAI_MODEL?.trim()
@@ -1050,6 +1085,7 @@ export function resolveProviderRequest(options?: {
               asUsableModelEnvValue(processEnv.OPENAI_MODEL)
             : processEnv.OPENAI_MODEL?.trim()) ||
     options?.fallbackModel?.trim() ||
+    (isGeminiVertexMode ? DEFAULT_GEMINI_VERTEX_MODEL : undefined) ||
     (isGeminiMode ? DEFAULT_GEMINI_MODEL : undefined) ||
     clinePassDefaultModel ||
     apismartDefaultModel ||
@@ -1091,9 +1127,19 @@ export function resolveProviderRequest(options?: {
     descriptor.baseModel === envResolvedCodexModel
   const isCodexAliasModel =
     isOpenAICodexShortcutAlias(requestedModel) || requestedMatchesEnvCodexShortcut
+  // A non-shortcut Codex alias launched with no endpoint identity anywhere
+  // still selects the codex_responses transport (shouldUseCodexTransport
+  // treats every alias as Codex once the base URL is absent), leaving it
+  // paired with the public OpenAI fallback URL (#2066). Promote bare-alias
+  // launches to the Codex backend so transport and baseUrl describe one
+  // route. An explicit base URL — even set to the literal default value —
+  // still pins the direct OpenAI route.
+  const isBareCodexAliasLaunch =
+    !isGithubMode && !isCodexAliasModel && !rawBaseUrl && isCodexAlias(requestedModel)
   const hasUserSetBaseUrl = rawBaseUrl && rawBaseUrl !== DEFAULT_OPENAI_BASE_URL
   const finalBaseUrlRaw =
-    !isGithubMode && isCodexAliasModel && !hasUserSetBaseUrl
+    !isGithubMode &&
+    ((isCodexAliasModel && !hasUserSetBaseUrl) || isBareCodexAliasLaunch)
       ? DEFAULT_CODEX_BASE_URL
       : rawBaseUrl
   const finalBaseUrl = normalizeGitlawbOpengatewayBaseUrl(finalBaseUrlRaw)
@@ -1212,8 +1258,9 @@ export function resolveProviderRequest(options?: {
       ? undefined
       : descriptor.reasoning
   const catalogReasoningLevels =
-    explicitBaseUrlRuntimeContext?.catalogEntry?.modelDescriptorId === 'k3' &&
-    explicitBaseUrlRuntimeContext.catalogEntry.reasoning?.wireFormat === 'reasoning_effort'
+    (explicitBaseUrlRuntimeContext?.catalogEntry?.modelDescriptorId === 'k3' ||
+      explicitBaseUrlRuntimeContext?.routeId === 'openai') &&
+    explicitBaseUrlRuntimeContext.catalogEntry?.reasoning?.wireFormat === 'reasoning_effort'
       ? explicitBaseUrlRuntimeContext.catalogEntry.reasoning.levels
       : undefined
   const isK3 = catalogReasoningLevels?.includes('max') &&
@@ -1230,12 +1277,14 @@ export function resolveProviderRequest(options?: {
   const supportsMaxReasoning = catalogReasoningLevels === undefined
     || catalogReasoningLevels.includes('max')
   const reasoning =
-    (normalizedReasoning?.effort === 'max' && !supportsMaxReasoning) ||
-      (catalogReasoningLevels !== undefined &&
-        normalizedReasoning?.effort !== undefined &&
-        !catalogReasoningLevels.includes(normalizedReasoning.effort))
-      ? undefined
-      : normalizedReasoning
+    claude5Max
+      ? normalizedReasoning
+      : (normalizedReasoning?.effort === 'max' && !supportsMaxReasoning) ||
+          (catalogReasoningLevels !== undefined &&
+            normalizedReasoning?.effort !== undefined &&
+            !catalogReasoningLevels.includes(normalizedReasoning.effort))
+        ? undefined
+        : normalizedReasoning
 
   return {
     transport,
@@ -1253,6 +1302,8 @@ export function resolveProviderRequest(options?: {
               ? GITHUB_COPILOT_BASE_URL
               : DEFAULT_OPENAI_BASE_URL))))
       ).replace(/\/+$/, ''),
+    vertexProject: isGeminiVertexMode ? getGeminiVertexProjectId(processEnv) : undefined,
+    vertexLocation: isGeminiVertexMode ? getGeminiVertexLocation(processEnv) : undefined,
     reasoning,
     reasoningExplicit:
       options?.reasoningEffortOverride !== undefined ||
@@ -1263,13 +1314,12 @@ export function resolveProviderRequest(options?: {
 }
 
 export function getAdditionalModelOptionsCacheScope(): string | null {
-  if (!isEnvTruthy(process.env.CLAUDE_CODE_USE_OPENAI)) {
-    if (!isEnvTruthy(process.env.CLAUDE_CODE_USE_GEMINI) &&
-        !isEnvTruthy(process.env.CLAUDE_CODE_USE_MISTRAL) &&
-        !isEnvTruthy(process.env.CLAUDE_CODE_USE_GITHUB) &&
-        !isEnvTruthy(process.env.CLAUDE_CODE_USE_BEDROCK) &&
-        !isEnvTruthy(process.env.CLAUDE_CODE_USE_VERTEX) &&
-        !isEnvTruthy(process.env.CLAUDE_CODE_USE_FOUNDRY)) {
+  if (!isEnvTruthy(process.env.OPENCLAUDE_USE_OPENAI)) {
+    const anotherProviderSelected = PROVIDER_SELECTION_FLAGS.some(
+      flag =>
+        flag !== 'OPENCLAUDE_USE_OPENAI' && isEnvTruthy(process.env[flag]),
+    )
+    if (!anotherProviderSelected) {
       return 'firstParty'
     }
     return null

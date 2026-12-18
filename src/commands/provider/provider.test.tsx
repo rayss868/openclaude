@@ -7,7 +7,6 @@ import { stripVTControlCharacters as stripAnsi } from 'node:util'
 import { type Instance, createRoot, render, useApp } from '../../ink.js'
 import { AppStateProvider } from '../../state/AppState.js'
 import {
-  applySavedProfileToCurrentSession,
   buildCodexOAuthProfileEnv,
   buildCurrentProviderSummary,
   buildProfileSaveMessage,
@@ -23,9 +22,14 @@ import {
 } from '../../test/sharedMutationLock.js'
 import { createProfileFile } from '../../utils/providerProfile.js'
 
+const nonce = `${Date.now()}-${Math.random()}`
+const realProviderConfig = {
+  ...await import(`../../services/api/providerConfig.js?real=${nonce}`),
+} as typeof import('../../services/api/providerConfig.js')
+
 const SYNC_START = '\x1B[?2026h'
 const SYNC_END = '\x1B[?2026l'
-const ORIGINAL_SIMPLE_ENV = process.env.CLAUDE_CODE_SIMPLE
+const ORIGINAL_SIMPLE_ENV = process.env.OPENCLAUDE_SIMPLE
 const ORIGINAL_CODEX_API_KEY = process.env.CODEX_API_KEY
 const ORIGINAL_CHATGPT_ACCOUNT_ID = process.env.CHATGPT_ACCOUNT_ID
 const ORIGINAL_CODEX_ACCOUNT_ID = process.env.CODEX_ACCOUNT_ID
@@ -169,11 +173,12 @@ beforeEach(async () => {
 afterEach(() => {
   try {
     mock.restore()
+    mock.module('../../services/api/providerConfig.js', () => realProviderConfig)
 
     if (ORIGINAL_SIMPLE_ENV === undefined) {
-      delete process.env.CLAUDE_CODE_SIMPLE
+      delete process.env.OPENCLAUDE_SIMPLE
     } else {
-      process.env.CLAUDE_CODE_SIMPLE = ORIGINAL_SIMPLE_ENV
+      process.env.OPENCLAUDE_SIMPLE = ORIGINAL_SIMPLE_ENV
     }
 
     if (ORIGINAL_CODEX_API_KEY === undefined) {
@@ -391,6 +396,27 @@ test('buildProfileSaveMessage labels local openai-compatible profiles consistent
   expect(message).toContain('Saved Local OpenAI-compatible profile.')
   expect(message).toContain('Model: gpt-5.4')
   expect(message).toContain('Endpoint: http://127.0.0.1:8080/v1')
+
+  const genericPort8000 = buildProfileSaveMessage(
+    'openai',
+    {
+      OPENAI_MODEL: 'Qwen/Qwen3-8B',
+      OPENAI_BASE_URL: 'http://localhost:8000/v1',
+    },
+    'D:/codings/Opensource/openclaude/.openclaude-profile.json',
+  )
+  expect(genericPort8000).toContain('Saved Local OpenAI-compatible profile.')
+
+  const explicitRapidMlx = buildProfileSaveMessage(
+    'openai',
+    {
+      OPENCLAUDE_PROVIDER_ROUTE_ID: 'rapid-mlx',
+      OPENAI_MODEL: 'mlx-community/Qwen3.5-4B-MLX-4bit',
+      OPENAI_BASE_URL: 'http://localhost:8000/v1',
+    },
+    'D:/codings/Opensource/openclaude/.openclaude-profile.json',
+  )
+  expect(explicitRapidMlx).toContain('Saved Rapid-MLX profile.')
 })
 
 test('buildProfileSaveMessage labels descriptor-backed gateway profiles consistently', () => {
@@ -565,14 +591,14 @@ test('explicitly declared env takes precedence over applySavedProfileToCurrentSe
       'apply-saved-profile-codex',
     )
   const processEnv: NodeJS.ProcessEnv = {
-    CLAUDE_CODE_USE_OPENAI: '1',
+    OPENCLAUDE_USE_OPENAI: '1',
     OPENAI_MODEL: 'gpt-4o',
     OPENAI_BASE_URL: 'https://api.openai.com/v1',
     OPENAI_API_KEY: 'sk-openai',
     CODEX_API_KEY: 'codex-live',
     CHATGPT_ACCOUNT_ID: 'acct_codex',
-    CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED: '1',
-    CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED_ID: 'provider_old',
+    OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED: '1',
+    OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED_ID: 'provider_old',
   }
   const profileFile = createProfileFile('codex', {
     OPENAI_MODEL: 'codexplan',
@@ -587,7 +613,7 @@ test('explicitly declared env takes precedence over applySavedProfileToCurrentSe
   })
 
   expect(warning).toBeNull()
-  expect(processEnv.CLAUDE_CODE_USE_OPENAI).toBe('1')
+  expect(processEnv.OPENCLAUDE_USE_OPENAI).toBe('1')
   expect(processEnv.OPENAI_MODEL).toBe('gpt-4o')
   expect(processEnv.OPENAI_BASE_URL).toBe(
     "https://api.openai.com/v1",
@@ -595,8 +621,8 @@ test('explicitly declared env takes precedence over applySavedProfileToCurrentSe
   expect(processEnv.CODEX_API_KEY).toBeUndefined()
   expect(processEnv.CHATGPT_ACCOUNT_ID).toBeUndefined()
   expect(processEnv.OPENAI_API_KEY).toBe("sk-openai")
-  expect(processEnv.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED).toBeUndefined()
-  expect(processEnv.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED_ID).toBeUndefined()
+  expect(processEnv.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED).toBeUndefined()
+  expect(processEnv.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED_ID).toBeUndefined()
 })
 
 test('explicitly declared env takes precedence over applySavedProfileToCurrentSession for oauth codex profiles', async () => {
@@ -605,7 +631,7 @@ test('explicitly declared env takes precedence over applySavedProfileToCurrentSe
       'apply-saved-profile-codex-oauth',
     )
   const processEnv: NodeJS.ProcessEnv = {
-    CLAUDE_CODE_USE_OPENAI: '1',
+    OPENCLAUDE_USE_OPENAI: '1',
     OPENAI_MODEL: 'gpt-4o',
     OPENAI_BASE_URL: 'https://api.openai.com/v1',
     CODEX_API_KEY: 'stale-codex-key',
@@ -636,7 +662,7 @@ test('explicitly declared env takes precedence over applySavedProfileToCurrentSe
 test('buildCurrentProviderSummary redacts poisoned model and endpoint values', () => {
   const summary = buildCurrentProviderSummary({
     processEnv: {
-      CLAUDE_CODE_USE_OPENAI: '1',
+      OPENCLAUDE_USE_OPENAI: '1',
       OPENAI_API_KEY: 'sk-secret-12345678',
       OPENAI_MODEL: 'sk-secret-12345678',
       OPENAI_BASE_URL: 'sk-secret-12345678',
@@ -652,7 +678,7 @@ test('buildCurrentProviderSummary redacts poisoned model and endpoint values', (
 test('buildCurrentProviderSummary labels generic local openai-compatible providers', () => {
   const summary = buildCurrentProviderSummary({
     processEnv: {
-      CLAUDE_CODE_USE_OPENAI: '1',
+      OPENCLAUDE_USE_OPENAI: '1',
       OPENAI_MODEL: 'qwen2.5-coder-7b-instruct',
       OPENAI_BASE_URL: 'http://127.0.0.1:8080/v1',
     },
@@ -662,12 +688,33 @@ test('buildCurrentProviderSummary labels generic local openai-compatible provide
   expect(summary.providerLabel).toBe('Local OpenAI-compatible')
   expect(summary.modelLabel).toBe('qwen2.5-coder-7b-instruct')
   expect(summary.endpointLabel).toBe('http://127.0.0.1:8080/v1')
+
+  const genericPort8000 = buildCurrentProviderSummary({
+    processEnv: {
+      OPENCLAUDE_USE_OPENAI: '1',
+      OPENAI_MODEL: 'Qwen/Qwen3-8B',
+      OPENAI_BASE_URL: 'http://localhost:8000/v1',
+    },
+    persisted: null,
+  })
+  expect(genericPort8000.providerLabel).toBe('Local OpenAI-compatible')
+
+  const explicitRapidMlx = buildCurrentProviderSummary({
+    processEnv: {
+      OPENCLAUDE_USE_OPENAI: '1',
+      OPENCLAUDE_PROVIDER_ROUTE_ID: 'rapid-mlx',
+      OPENAI_MODEL: 'mlx-community/Qwen3.5-4B-MLX-4bit',
+      OPENAI_BASE_URL: 'http://localhost:8000/v1',
+    },
+    persisted: null,
+  })
+  expect(explicitRapidMlx.providerLabel).toBe('Rapid-MLX')
 })
 
 test('buildCurrentProviderSummary recognizes descriptor-backed openai-compatible routes', () => {
   const summary = buildCurrentProviderSummary({
     processEnv: {
-      CLAUDE_CODE_USE_OPENAI: '1',
+      OPENCLAUDE_USE_OPENAI: '1',
       OPENAI_MODEL: 'openai/gpt-5-mini',
       OPENAI_BASE_URL: 'https://openrouter.ai/api/v1',
     },
@@ -682,7 +729,7 @@ test('buildCurrentProviderSummary recognizes descriptor-backed openai-compatible
 test('buildCurrentProviderSummary recognizes Venice routes', () => {
   const summary = buildCurrentProviderSummary({
     processEnv: {
-      CLAUDE_CODE_USE_OPENAI: '1',
+      OPENCLAUDE_USE_OPENAI: '1',
       OPENAI_MODEL: 'venice-uncensored',
       OPENAI_BASE_URL: 'https://api.venice.ai/api/v1',
       VENICE_API_KEY: 'sk-venice-secret',
@@ -698,7 +745,7 @@ test('buildCurrentProviderSummary recognizes Venice routes', () => {
 test('buildCurrentProviderSummary does not relabel local gpt-5.4 providers as Codex when custom base URL is set', () => {
   const summary = buildCurrentProviderSummary({
     processEnv: {
-      CLAUDE_CODE_USE_OPENAI: '1',
+      OPENCLAUDE_USE_OPENAI: '1',
       OPENAI_MODEL: 'gpt-5.4',
       OPENAI_BASE_URL: 'http://127.0.0.1:8080/v1',
     },
@@ -713,7 +760,7 @@ test('buildCurrentProviderSummary does not relabel local gpt-5.4 providers as Co
 test('buildCurrentProviderSummary recognizes Gemini mode', () => {
   const summary = buildCurrentProviderSummary({
     processEnv: {
-      CLAUDE_CODE_USE_GEMINI: '1',
+      OPENCLAUDE_USE_GEMINI: '1',
       GEMINI_MODEL: 'gemini-2.5-pro',
       GEMINI_BASE_URL:
         'https://generativelanguage.googleapis.com/v1beta/openai',
@@ -731,7 +778,7 @@ test('buildCurrentProviderSummary recognizes Gemini mode', () => {
 test('buildCurrentProviderSummary recognizes Mistral mode', () => {
   const summary = buildCurrentProviderSummary({
     processEnv: {
-      CLAUDE_CODE_USE_MISTRAL: '1',
+      OPENCLAUDE_USE_MISTRAL: '1',
       MISTRAL_MODEL: 'mistral-medium-latest',
       MISTRAL_BASE_URL: 'https://api.mistral.ai/v1',
     },
@@ -746,7 +793,7 @@ test('buildCurrentProviderSummary recognizes Mistral mode', () => {
 test('buildCurrentProviderSummary recognizes GitHub Models mode', () => {
   const summary = buildCurrentProviderSummary({
     processEnv: {
-      CLAUDE_CODE_USE_GITHUB: '1',
+      OPENCLAUDE_USE_GITHUB: '1',
       OPENAI_MODEL: 'github:copilot',
       OPENAI_BASE_URL: 'https://models.github.ai/inference',
     },
@@ -767,7 +814,7 @@ test('getProviderWizardDefaults ignores poisoned current provider values', () =>
     GEMINI_MODEL: 'AIzaSecret12345678',
   })
 
-  expect(defaults.openAIModel).toBe('gpt-4o')
+  expect(defaults.openAIModel).toBeUndefined()
   expect(defaults.openAIBaseUrl).toBe('https://api.openai.com/v1')
   expect(defaults.geminiModel).toBe('gemini-3-flash-preview')
 })
@@ -802,10 +849,23 @@ test('CodexCredentialStep renders the codexplan Sol description', async () => {
 })
 
 test('ProviderWizard hides Codex OAuth while running in bare mode', async () => {
-  process.env.CLAUDE_CODE_SIMPLE = '1'
+  process.env.OPENCLAUDE_SIMPLE = '1'
 
   const output = await renderProviderWizardFrame()
 
   expect(output).toContain('Set up a provider profile')
   expect(output).not.toContain('Codex OAuth')
+})
+
+test('buildCurrentProviderSummary recognizes the env-only native Vertex route', () => {
+  const summary = buildCurrentProviderSummary({
+    processEnv: {
+      OPENCLAUDE_USE_GEMINI_VERTEX: '1', GEMINI_VERTEX_PROJECT: 'my-project',
+      GEMINI_VERTEX_LOCATION: 'europe-west4', GEMINI_VERTEX_MODEL: 'gemini-2.5-pro',
+    },
+    persisted: null,
+  })
+  expect(summary.providerLabel).toBe('Google Vertex AI Gemini')
+  expect(summary.modelLabel).toBe('gemini-2.5-pro')
+  expect(summary.endpointLabel).toBe('https://aiplatform.googleapis.com/v1/projects/my-project/locations/europe-west4')
 })

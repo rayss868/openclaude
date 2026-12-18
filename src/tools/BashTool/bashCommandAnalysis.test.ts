@@ -7,8 +7,12 @@ import {
 import { parseForSecurityFromAst } from '../../utils/bash/ast.js'
 import { getParserModule } from '../../utils/bash/bashParser.js'
 import { PARSE_ABORTED } from '../../utils/bash/parser.js'
-import * as realDebug from '../../utils/debug.js'
 import { analyzeBashCommand } from './bashCommandAnalysis.js'
+
+const nonce = `${Date.now()}-${Math.random()}`
+const realDebug = {
+  ...await import(`../../utils/debug.js?real=${nonce}`),
+}
 
 let importCounter = 0
 
@@ -40,15 +44,15 @@ afterEach(() => {
 
 async function withLegacyParserFallback<T>(fn: () => Promise<T>): Promise<T> {
   const originalInjectionFlag =
-    process.env.CLAUDE_CODE_DISABLE_COMMAND_INJECTION_CHECK
-  process.env.CLAUDE_CODE_DISABLE_COMMAND_INJECTION_CHECK = '1'
+    process.env.OPENCLAUDE_DISABLE_COMMAND_INJECTION_CHECK
+  process.env.OPENCLAUDE_DISABLE_COMMAND_INJECTION_CHECK = '1'
   try {
     return await fn()
   } finally {
     if (originalInjectionFlag === undefined) {
-      delete process.env.CLAUDE_CODE_DISABLE_COMMAND_INJECTION_CHECK
+      delete process.env.OPENCLAUDE_DISABLE_COMMAND_INJECTION_CHECK
     } else {
-      process.env.CLAUDE_CODE_DISABLE_COMMAND_INJECTION_CHECK =
+      process.env.OPENCLAUDE_DISABLE_COMMAND_INJECTION_CHECK =
         originalInjectionFlag
     }
   }
@@ -196,8 +200,8 @@ test('a var introduced by a && RHS with a literal value fails closed', () => {
 
 test('logs one sanitized debug event for an expected legacy parser limitation', async () => {
   const originalInjectionFlag =
-    process.env.CLAUDE_CODE_DISABLE_COMMAND_INJECTION_CHECK
-  process.env.CLAUDE_CODE_DISABLE_COMMAND_INJECTION_CHECK = '1'
+    process.env.OPENCLAUDE_DISABLE_COMMAND_INJECTION_CHECK
+  process.env.OPENCLAUDE_DISABLE_COMMAND_INJECTION_CHECK = '1'
   try {
     const debugSpy = mock((_message: string, _options?: { level?: string }) => {})
     const { analyzeBashCommand, logLegacyParserLimitationOnce } =
@@ -220,9 +224,9 @@ test('logs one sanitized debug event for an expected legacy parser limitation', 
     expect(debugSpy.mock.calls[0]?.[1]).toEqual({ level: 'debug' })
   } finally {
     if (originalInjectionFlag === undefined) {
-      delete process.env.CLAUDE_CODE_DISABLE_COMMAND_INJECTION_CHECK
+      delete process.env.OPENCLAUDE_DISABLE_COMMAND_INJECTION_CHECK
     } else {
-      process.env.CLAUDE_CODE_DISABLE_COMMAND_INJECTION_CHECK =
+      process.env.OPENCLAUDE_DISABLE_COMMAND_INJECTION_CHECK =
         originalInjectionFlag
     }
   }

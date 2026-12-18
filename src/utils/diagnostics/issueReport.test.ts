@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { marked } from "marked";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,7 +13,7 @@ import {
 const baseEnv = {
   HOME: "/home/alice",
   PATH: "/usr/bin",
-  CLAUDE_CODE_USE_OPENAI: "1",
+  OPENCLAUDE_USE_OPENAI: "1",
   OPENAI_API_KEY: "sk-openai-secret",
   OPENAI_BASE_URL:
     "https://user:pass@api.openai.com/v1?api_key=secret&mode=test",
@@ -113,7 +114,14 @@ describe("diagnostic issue report", () => {
       errors: [],
     });
 
+    report.checks = [{
+      label: "Path",
+      ok: true,
+      detail: String.raw`C:\tools\bin | next\|cell`,
+    }];
     const markdown = formatIssueReportAsMarkdown(report);
+    const html = marked.parse(markdown) as string;
+    expect(html).toContain(String.raw`<td>C:\tools\bin | next\|cell</td>`);
 
     expect(markdown).toContain("# OpenClaude diagnostic report");
     expect(markdown).toContain("## Summary");
@@ -224,7 +232,7 @@ describe("diagnostic issue report", () => {
       env: {
         HOME: "/home/alice",
         PATH: "/usr/bin",
-        CLAUDE_CODE_USE_GITHUB: "1",
+        OPENCLAUDE_USE_GITHUB: "1",
         GITHUB_TOKEN: "ghp_abcdefghijklmnopqrstuvwxyz",
         MY_PRIVATE_TOKEN: "private-token-value",
       },
@@ -257,7 +265,7 @@ describe("diagnostic issue report", () => {
       env: {
         HOME: "/home/alice",
         PATH: "/usr/bin",
-        CLAUDE_CODE_USE_OPENAI: "1",
+        OPENCLAUDE_USE_OPENAI: "1",
         OPENAI_MODEL: "codexplan",
         CODEX_API_KEY: "codex-secret-token",
         CHATGPT_ACCOUNT_ID: "acct_codex",
@@ -299,7 +307,7 @@ describe("diagnostic issue report", () => {
       env: {
         HOME: "/home/alice",
         PATH: "/usr/bin",
-        CLAUDE_CODE_USE_OPENAI: "1",
+        OPENCLAUDE_USE_OPENAI: "1",
         OPENAI_MODEL: "codexspark",
         OPENAI_BASE_URL: "https://chatgpt.com/backend-api/codex",
         CODEX_API_KEY: "codex-secret-token",
@@ -346,3 +354,45 @@ describe("diagnostic issue report", () => {
     }
   });
 });
+
+test.each(['GEMINI_VERTEX_PROJECT', 'GOOGLE_CLOUD_PROJECT', 'GCLOUD_PROJECT', 'GOOGLE_PROJECT_ID'])(
+  'native report uses its own model and %s instead of stale OpenAI fields',
+  async projectKey => {
+    const report = await buildIssueReport({
+      env: {
+        OPENCLAUDE_USE_GEMINI_VERTEX: '1', [projectKey]: 'native-project',
+        GEMINI_VERTEX_LOCATION: 'europe-west4', GEMINI_VERTEX_MODEL: 'gemini-2.5-pro',
+        OPENAI_MODEL: 'gpt-5.5', OPENAI_BASE_URL: 'https://api.openai.com/v1',
+      },
+      cwd: process.cwd(), packageInfo: { version: 'test' },
+      checks: { buildArtifactsPresent: true, ripgrep: { available: true, detail: 'fixture' } },
+      settings: { sourcesPresent: [], validationErrors: [] }, mcpServers: {}, errors: [],
+    })
+    expect(report.provider.routeId).toBe('gemini-vertex')
+    expect(report.provider.model).toBe('gemini-2.5-pro')
+    expect(report.provider.baseUrl).toBe('https://europe-west4-aiplatform.googleapis.com/v1/projects/native-project/locations/europe-west4/publishers/google')
+    expect(report.model.contextWindow).toBe(1_048_576)
+    const markdown = formatIssueReportAsMarkdown(report)
+    expect(markdown).toContain('gemini-2.5-pro')
+    expect(markdown).toContain('native-project')
+    expect(markdown).not.toContain('gpt-5.5')
+    expect(markdown).not.toContain('api.openai.com')
+  },
+)
+
+test.each([
+  ['GEMINI_VERTEX_LOCATION', 'evil.example/x#'],
+  ['GEMINI_VERTEX_PROJECT', 'project/other'],
+] as const)('native report with unsafe %s does not publish a false endpoint', async (key, value) => {
+  const report = await buildIssueReport({
+    env: { OPENCLAUDE_USE_GEMINI_VERTEX: '1', GEMINI_VERTEX_PROJECT: 'native-project',
+      GEMINI_VERTEX_LOCATION: 'global', GEMINI_VERTEX_MODEL: 'gemini-2.5-flash',
+      OPENAI_BASE_URL: 'https://api.openai.com/v1', [key]: value },
+    cwd: process.cwd(), packageInfo: { version: 'test' },
+    checks: { buildArtifactsPresent: true, ripgrep: { available: true, detail: 'fixture' } },
+    settings: { sourcesPresent: [], validationErrors: [] }, mcpServers: {}, errors: [],
+  })
+  expect(report.provider.baseUrl).toBeUndefined()
+  expect(formatIssueReportAsMarkdown(report)).not.toContain('Base URL: https://evil.example')
+  expect(formatIssueReportAsMarkdown(report)).not.toContain('Base URL: https://api.openai.com')
+})

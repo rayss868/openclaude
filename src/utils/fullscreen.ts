@@ -111,8 +111,8 @@ export function _resetTmuxControlModeProbeForTesting(): void {
  * Users can enable via `/config` instead of setting the env.
  *
  * Priority order:
- *   CLAUDE_CODE_NO_FLICKER=0  → always off
- *   CLAUDE_CODE_NO_FLICKER=1  → always on (overrides tmux -CC guard too)
+ *   OPENCLAUDE_NO_FLICKER=0  → always off
+ *   OPENCLAUDE_NO_FLICKER=1  → always on (overrides tmux -CC guard too)
  *   tmux -CC detected         → off (corrupts terminal state)
  *   config flickerFreeMode    → on/off per user preference
  *   default                   → off
@@ -128,16 +128,16 @@ export function _resetTmuxControlModeProbeForTesting(): void {
  */
 export function isFullscreenEnvEnabled(): boolean {
   // Explicit env opt-out always wins.
-  if (isEnvDefinedFalsy(process.env.CLAUDE_CODE_NO_FLICKER)) return false
+  if (isEnvDefinedFalsy(process.env.OPENCLAUDE_NO_FLICKER)) return false
   // Explicit env opt-in overrides everything including tmux -CC.
-  if (isEnvTruthy(process.env.CLAUDE_CODE_NO_FLICKER)) return true
+  if (isEnvTruthy(process.env.OPENCLAUDE_NO_FLICKER)) return true
   // Auto-disable under tmux -CC: alt-screen + mouse tracking corrupts
   // terminal state on double-click and mouse wheel is dead.
   if (isTmuxControlMode()) {
     if (!loggedTmuxCcDisable) {
       loggedTmuxCcDisable = true
       logForDebugging(
-        'fullscreen disabled: tmux -CC (iTerm2 integration mode) detected · set CLAUDE_CODE_NO_FLICKER=1 to override',
+        'fullscreen disabled: tmux -CC (iTerm2 integration mode) detected · set OPENCLAUDE_NO_FLICKER=1 to override',
       )
     }
     return false
@@ -163,13 +163,13 @@ export function isMouseTrackingEnabled(): boolean {
 
 /**
  * Whether mouse click handling is disabled (clicks/drags ignored, wheel still
- * works). Set CLAUDE_CODE_DISABLE_MOUSE_CLICKS=1 to prevent accidental clicks
+ * works). Set OPENCLAUDE_DISABLE_MOUSE_CLICKS=1 to prevent accidental clicks
  * from triggering cursor positioning, text selection, or message expansion.
  *
- * Fullscreen-specific — only reachable when CLAUDE_CODE_NO_FLICKER is active.
+ * Fullscreen-specific — only reachable when OPENCLAUDE_NO_FLICKER is active.
  */
 export function isMouseClicksDisabled(): boolean {
-  return isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_MOUSE_CLICKS)
+  return isEnvTruthy(process.env.OPENCLAUDE_DISABLE_MOUSE_CLICKS)
 }
 
 /**

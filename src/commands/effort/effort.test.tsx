@@ -1,6 +1,6 @@
 import { PassThrough } from 'node:stream'
 
-import { afterEach, beforeEach, expect, mock, test } from 'bun:test'
+import { afterAll, afterEach, beforeEach, expect, mock, test } from 'bun:test'
 import React from 'react'
 
 import { render } from '../../ink.js'
@@ -9,27 +9,62 @@ import {
   acquireSharedMutationLock,
   releaseSharedMutationLock,
 } from '../../test/sharedMutationLock.js'
-import * as actualAuth from '../../utils/auth.js'
-import * as actualModelSupportOverrides from '../../utils/model/modelSupportOverrides.js'
-import * as actualProviders from '../../utils/model/providers.js'
-import * as actualSettings from '../../utils/settings/settings.js'
-import * as actualThinking from '../../utils/thinking.js'
-import * as actualGrowthbook from '../../services/analytics/growthbook.js'
 
-const originalEffortEnv = process.env.CLAUDE_CODE_EFFORT_LEVEL
+const nonce = `${Date.now()}-${Math.random()}`
+const actualAuth = {
+  ...await import(`../../utils/auth.js?real=${nonce}`),
+} as typeof import('../../utils/auth.js')
+const actualModelSupportOverrides = {
+  ...await import(`../../utils/model/modelSupportOverrides.js?real=${nonce}`),
+} as typeof import('../../utils/model/modelSupportOverrides.js')
+const actualSettings = {
+  ...await import(`../../utils/settings/settings.js?real=${nonce}`),
+} as typeof import('../../utils/settings/settings.js')
+const actualThinking = {
+  ...await import(`../../utils/thinking.js?real=${nonce}`),
+} as typeof import('../../utils/thinking.js')
+const actualGrowthbook = {
+  ...await import(`../../services/analytics/growthbook.js?real=${nonce}`),
+} as typeof import('../../services/analytics/growthbook.js')
+const realEffortPicker = {
+  ...await import(`../../components/EffortPicker.js?real=${nonce}`),
+} as typeof import('../../components/EffortPicker.js')
+
+const providerSpecifier = '../../utils/model/providers.js'
+const realProvidersForCleanup = {
+  ...await import(
+    `${providerSpecifier}?real=${Date.now()}-${Math.random()}`
+  ),
+}
+
+afterAll(() => {
+  mock.restore()
+  mock.module(providerSpecifier, () => realProvidersForCleanup)
+})
+
+const actualProviders = realProvidersForCleanup
+
+const originalEffortEnv = process.env.OPENCLAUDE_EFFORT_LEVEL
 
 beforeEach(async () => {
   await acquireSharedMutationLock('commands/effort/effort.test.tsx')
-  delete process.env.CLAUDE_CODE_EFFORT_LEVEL
+  delete process.env.OPENCLAUDE_EFFORT_LEVEL
 })
 
 afterEach(() => {
   try {
     mock.restore()
+    mock.module('../../utils/auth.js', () => actualAuth)
+    mock.module('../../utils/model/modelSupportOverrides.js', () => actualModelSupportOverrides)
+    mock.module('../../utils/settings/settings.js', () => actualSettings)
+    mock.module('../../utils/thinking.js', () => actualThinking)
+    mock.module('../../services/analytics/growthbook.js', () => actualGrowthbook)
+    mock.module('../../utils/model/providers.js', () => realProvidersForCleanup)
+    mock.module('../../components/EffortPicker.js', () => realEffortPicker)
     if (originalEffortEnv === undefined) {
-      delete process.env.CLAUDE_CODE_EFFORT_LEVEL
+      delete process.env.OPENCLAUDE_EFFORT_LEVEL
     } else {
-      process.env.CLAUDE_CODE_EFFORT_LEVEL = originalEffortEnv
+      process.env.OPENCLAUDE_EFFORT_LEVEL = originalEffortEnv
     }
   } finally {
     releaseSharedMutationLock()
@@ -206,7 +241,7 @@ test('/effort picker reports env override when selecting ultracode', async () =>
     messages.push(result)
   }
 
-  process.env.CLAUDE_CODE_EFFORT_LEVEL = 'high'
+  process.env.OPENCLAUDE_EFFORT_LEVEL = 'high'
   const element = await call(onDone, {}, '')
   const { stdout, stdin } = createTestStreams()
 
@@ -236,7 +271,7 @@ test('/effort picker reports env override when selecting ultracode', async () =>
   stdout.end()
 
   expect(messages).toEqual([
-    'Not applied: CLAUDE_CODE_EFFORT_LEVEL=high overrides effort this session, and ultracode is session-only (nothing saved)',
+    'Not applied: OPENCLAUDE_EFFORT_LEVEL=high overrides effort this session, and ultracode is session-only (nothing saved)',
   ])
   expect(finalEffortValue).toBe('ultracode')
 })

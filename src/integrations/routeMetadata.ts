@@ -26,6 +26,7 @@ const TRANSPORT_KIND_PROVIDER_TYPE_LABELS: Partial<
 > = {
   'anthropic-native': 'Anthropic native API',
   'gemini-native': 'Gemini API',
+  'gemini-vertex': 'Google Vertex AI Gemini API',
   bedrock: 'AWS Bedrock Claude API',
   vertex: 'Google Vertex Claude API',
   'anthropic-proxy': 'Anthropic-compatible API',
@@ -90,6 +91,28 @@ export function isCanonicalZaiCodingPlanBaseUrl(
     normalizeComparableBaseUrl(value) ===
     normalizeComparableBaseUrl(ZAI_CODING_PLAN_BASE_URL)
   )
+}
+
+// Azure-style endpoint detection shared by the responses auto-route gate and
+// the shim's URL/auth handling. OPENAI_AZURE_STYLE=1 forces Azure handling
+// for endpoints whose hostname would not otherwise match (APIM-fronted,
+// private link); hostname-based otherwise (not raw URL) to prevent bypass
+// via path segments like https://evil.com/cognitiveservices.azure.com/.
+export function isAzureStyleBaseUrl(
+  baseUrl: string | undefined,
+  processEnv: NodeJS.ProcessEnv = process.env,
+): boolean {
+  if (isEnvTruthy(processEnv.OPENAI_AZURE_STYLE)) return true
+  if (!baseUrl) return false
+  try {
+    const hostname = new URL(baseUrl).hostname
+    return hostname.endsWith('.openai.azure.com') ||
+      hostname.endsWith('.cognitiveservices.azure.com') ||
+      hostname.endsWith('.services.ai.azure.com') ||
+      hostname.endsWith('.inference.ml.azure.com')
+  } catch {
+    return false
+  }
 }
 
 function normalizeHost(
@@ -244,9 +267,11 @@ function hasUsableEnvCredentialValue(
     envVar === 'APISMART_API_KEY' ||
     envVar === 'CONCENTRATE_API_KEY' ||
     envVar === 'LLMTR_API_KEY' ||
+    envVar === 'MERGE_GATEWAY_API_KEY' ||
     envVar === 'CMD_API_KEY' ||
     envVar === 'COMMANDCODE_API_KEY' ||
-    envVar === 'COMMAND_CODE_API_KEY'
+    envVar === 'COMMAND_CODE_API_KEY' ||
+    envVar === 'API_ROUTE_API_KEY'
   ) {
     return hasUsableOpenAICredential(value)
   }
@@ -273,9 +298,30 @@ export function isMiniMaxBaseUrl(value: string | undefined): boolean {
 
   try {
     const hostname = new URL(trimmed).hostname.toLowerCase()
-    return hostname === 'api.minimax.io' || hostname === 'api.minimax.chat'
+    const descriptor = getRouteDescriptor('minimax')
+    return descriptor !== null && matchHostnameAgainstRouteHosts(
+      hostname,
+      getValidationRoutingHosts(descriptor),
+    )
   } catch {
     return false
+  }
+}
+
+export function getMiniMaxBaseUrlValidationError(
+  baseUrl: string | undefined,
+): string | null {
+  if (!baseUrl) return null
+  try {
+    const url = new URL(baseUrl)
+    // A terminal DNS root dot names the same host. Normalize only for the
+    // transport check; keep provider selection and the configured URL intact.
+    url.hostname = url.hostname.replace(/\.$/, '')
+    return isMiniMaxBaseUrl(url.href) && url.protocol !== 'https:'
+      ? 'MiniMax base URL must use HTTPS'
+      : null
+  } catch {
+    return null
   }
 }
 
@@ -400,6 +446,32 @@ export function isFireworksBaseUrl(value: string | undefined): boolean {
   }
 }
 
+/**
+ * Checks whether the given URL value targets the GMI Cloud inference API:
+ * HTTPS on the default port, host `api.gmi-serving.com`, path `/v1` or below.
+ * The same host's root serves GMI's Anthropic-compatible API, which is not
+ * this route.
+ */
+export function isGmiCloudBaseUrl(value: string | undefined): boolean {
+  const trimmed = value?.trim()
+  if (!trimmed) {
+    return false
+  }
+
+  try {
+    const url = new URL(trimmed)
+    const path = url.pathname.replace(/\/+$/, '')
+    return (
+      url.protocol === 'https:' &&
+      url.port === '' &&
+      url.hostname.toLowerCase() === 'api.gmi-serving.com' &&
+      (path === '/v1' || path.startsWith('/v1/'))
+    )
+  } catch {
+    return false
+  }
+}
+
 export function isLongcatBaseUrl(value: string | undefined): boolean {
   const trimmed = value?.trim()
   if (!trimmed) {
@@ -510,6 +582,105 @@ export function isCanonicalLlmtrInferenceBaseUrl(
   }
 }
 
+const REQUESTY_INFERENCE_HOSTS = new Set([
+  'router.requesty.ai',
+  'router.eu.requesty.ai',
+  'router.us.requesty.ai',
+  'router.ap.requesty.ai',
+])
+
+/**
+ * Requesty serves the same OpenAI-compatible /v1 API from a global host and
+ * regional hosts (EU, US, AP) that accept the same key. Only those exact https
+ * origins with the /v1 path may receive REQUESTY_API_KEY.
+ */
+export function isCanonicalRequestyInferenceBaseUrl(
+  value: string | undefined,
+): boolean {
+  const trimmed = value?.trim()
+  if (!trimmed) {
+    return false
+  }
+
+  try {
+    const candidate = new URL(trimmed)
+    return (
+      candidate.protocol === 'https:' &&
+      !candidate.port &&
+      !candidate.username &&
+      !candidate.password &&
+      !candidate.search &&
+      !candidate.hash &&
+      REQUESTY_INFERENCE_HOSTS.has(candidate.hostname.toLowerCase()) &&
+      candidate.pathname.replace(/\/+$/, '') === '/v1'
+    )
+  } catch {
+    return false
+  }
+}
+
+const STRAITLY_CANONICAL_INFERENCE_BASE_URL = 'https://api.straitly.ai/v1'
+
+/**
+ * Straitly serves its OpenAI-compatible /v1 API at https://api.straitly.ai/v1.
+ * Only that exact https origin with the /v1 path may receive STRAITLY_API_KEY.
+ */
+export function isCanonicalStraitlyInferenceBaseUrl(
+  value: string | undefined,
+): boolean {
+  const trimmed = value?.trim()
+  if (!trimmed) {
+    return false
+  }
+
+  try {
+    const canonical = new URL(STRAITLY_CANONICAL_INFERENCE_BASE_URL)
+    const candidate = new URL(trimmed)
+    return (
+      candidate.protocol === 'https:' &&
+      !candidate.port &&
+      !candidate.username &&
+      !candidate.password &&
+      !candidate.search &&
+      !candidate.hash &&
+      candidate.hostname.toLowerCase() === canonical.hostname.toLowerCase() &&
+      candidate.pathname.replace(/\/+$/, '') === '/v1'
+    )
+  } catch {
+    return false
+  }
+}
+
+const MERGE_GATEWAY_CANONICAL_INFERENCE_BASE_URL = 'https://api-gateway.merge.dev/v1/openai'
+
+export function isCanonicalMergeGatewayInferenceBaseUrl(
+  value: string | undefined,
+): boolean {
+  const trimmed = value?.trim()
+  if (!trimmed) {
+    return false
+  }
+
+  try {
+    const canonical = new URL(MERGE_GATEWAY_CANONICAL_INFERENCE_BASE_URL)
+    const candidate = new URL(trimmed)
+    const normalizePath = (pathname: string): string =>
+      pathname.replace(/\/+$/, '') || '/'
+    return (
+      candidate.protocol === 'https:' &&
+      !candidate.port &&
+      !candidate.username &&
+      !candidate.password &&
+      !candidate.search &&
+      !candidate.hash &&
+      candidate.hostname.toLowerCase() === canonical.hostname.toLowerCase() &&
+      normalizePath(candidate.pathname) === normalizePath(canonical.pathname)
+    )
+  } catch {
+    return false
+  }
+}
+
 const COMMANDCODE_CANONICAL_INFERENCE_BASE_URL =
   'https://api.commandcode.ai/provider/v1'
 
@@ -533,6 +704,54 @@ export function isCanonicalCommandcodeInferenceBaseUrl(
       !candidate.hash &&
       candidate.hostname.toLowerCase() === canonical.hostname.toLowerCase() &&
       normalizePath(candidate.pathname) === normalizePath(canonical.pathname)
+    )
+  } catch {
+    return false
+  }
+}
+
+const API_ROUTE_CANONICAL_INFERENCE_BASE_URL =
+  'https://global.api-route.com/v1'
+
+export function isCanonicalApiRouteInferenceBaseUrl(
+  value: string | undefined,
+): boolean {
+  const trimmed = value?.trim()
+  if (!trimmed) {
+    return false
+  }
+
+  try {
+    const canonical = new URL(API_ROUTE_CANONICAL_INFERENCE_BASE_URL)
+    const candidate = new URL(trimmed)
+    const normalizePath = (pathname: string): string =>
+      pathname.replace(/\/+$/, '') || '/'
+    return (
+      candidate.protocol === 'https:' &&
+      !candidate.port &&
+      !candidate.search &&
+      !candidate.hash &&
+      candidate.hostname.toLowerCase() === canonical.hostname.toLowerCase() &&
+      normalizePath(candidate.pathname) === normalizePath(canonical.pathname)
+    )
+  } catch {
+    return false
+  }
+}
+
+export function isApiRouteBaseUrl(value: string | undefined): boolean {
+  const trimmed = value?.trim()
+  if (!trimmed) {
+    return false
+  }
+
+  try {
+    const parsed = new URL(trimmed)
+    return (
+      parsed.protocol === 'https:' &&
+      !parsed.port &&
+      (parsed.hostname.toLowerCase() === 'global.api-route.com' ||
+        parsed.hostname.toLowerCase() === 'api-route.com')
     )
   } catch {
     return false
@@ -835,13 +1054,14 @@ function hasNoExplicitNonOpenAICompatibleProvider(
   processEnv: NodeJS.ProcessEnv,
 ): boolean {
   return (
-    !isEnvTruthy(processEnv.CLAUDE_CODE_USE_OPENAI) &&
-    !isEnvTruthy(processEnv.CLAUDE_CODE_USE_GITHUB) &&
-    !isEnvTruthy(processEnv.CLAUDE_CODE_USE_GEMINI) &&
-    !isEnvTruthy(processEnv.CLAUDE_CODE_USE_MISTRAL) &&
-    !isEnvTruthy(processEnv.CLAUDE_CODE_USE_BEDROCK) &&
-    !isEnvTruthy(processEnv.CLAUDE_CODE_USE_VERTEX) &&
-    !isEnvTruthy(processEnv.CLAUDE_CODE_USE_FOUNDRY)
+    !isEnvTruthy(processEnv.OPENCLAUDE_USE_OPENAI) &&
+    !isEnvTruthy(processEnv.OPENCLAUDE_USE_GITHUB) &&
+    !isEnvTruthy(processEnv.OPENCLAUDE_USE_GEMINI_VERTEX) &&
+    !isEnvTruthy(processEnv.OPENCLAUDE_USE_GEMINI) &&
+    !isEnvTruthy(processEnv.OPENCLAUDE_USE_MISTRAL) &&
+    !isEnvTruthy(processEnv.OPENCLAUDE_USE_BEDROCK) &&
+    !isEnvTruthy(processEnv.OPENCLAUDE_USE_VERTEX) &&
+    !isEnvTruthy(processEnv.OPENCLAUDE_USE_FOUNDRY)
   )
 }
 
@@ -849,12 +1069,12 @@ function hasNoExplicitNonOpenAIProvider(
   processEnv: NodeJS.ProcessEnv,
 ): boolean {
   return (
-    !isEnvTruthy(processEnv.CLAUDE_CODE_USE_GITHUB) &&
-    !isEnvTruthy(processEnv.CLAUDE_CODE_USE_GEMINI) &&
-    !isEnvTruthy(processEnv.CLAUDE_CODE_USE_MISTRAL) &&
-    !isEnvTruthy(processEnv.CLAUDE_CODE_USE_BEDROCK) &&
-    !isEnvTruthy(processEnv.CLAUDE_CODE_USE_VERTEX) &&
-    !isEnvTruthy(processEnv.CLAUDE_CODE_USE_FOUNDRY)
+    !isEnvTruthy(processEnv.OPENCLAUDE_USE_GITHUB) &&
+    !isEnvTruthy(processEnv.OPENCLAUDE_USE_GEMINI) &&
+    !isEnvTruthy(processEnv.OPENCLAUDE_USE_MISTRAL) &&
+    !isEnvTruthy(processEnv.OPENCLAUDE_USE_BEDROCK) &&
+    !isEnvTruthy(processEnv.OPENCLAUDE_USE_VERTEX) &&
+    !isEnvTruthy(processEnv.OPENCLAUDE_USE_FOUNDRY)
   )
 }
 
@@ -892,7 +1112,9 @@ export function hasMiniMaxEnvOnlyProviderIntent(
 
   return (
     hasMiniMaxCredential &&
-    !hasConflictingOpenAIBaseUrlForRoute(processEnv, isMiniMaxBaseUrl) &&
+    ((isMiniMaxBaseUrl(processEnv.ANTHROPIC_BASE_URL) &&
+      hasNoExplicitNonOpenAICompatibleProvider(processEnv)) ||
+      !hasConflictingOpenAIBaseUrlForRoute(processEnv, isMiniMaxBaseUrl)) &&
     (hasExplicitMiniMaxIntent ||
       (!hasAnyUsableOpenAICredential(processEnv) &&
         !hasNonEmptyEnvValue(processEnv.XAI_API_KEY) &&
@@ -1013,7 +1235,7 @@ export function hasApismartEnvOnlyProviderIntent(
   processEnv: NodeJS.ProcessEnv = process.env,
 ): boolean {
   // Match AIMLAPI: ApiSmart is an OpenAI-compatible dedicated-key route, so a
-  // lingering CLAUDE_CODE_USE_OPENAI=1 from a prior OpenAI session must not
+  // lingering OPENCLAUDE_USE_OPENAI=1 from a prior OpenAI session must not
   // suppress env-only ApiSmart identity. Only true non-OpenAI providers
   // (Gemini/GitHub/Bedrock/...) block this intent.
   return (
@@ -1033,8 +1255,20 @@ export function hasConcentrateEnvOnlyProviderIntent(
   return (
     hasUsableOpenAICredential(processEnv.CONCENTRATE_API_KEY) &&
     !hasConflictingOpenAIBaseUrlForRoute(processEnv, isConcentrateBaseUrl) &&
-    !(processEnv.CLAUDE_CODE_USE_OPENAI !== undefined &&
-      !isEnvTruthy(processEnv.CLAUDE_CODE_USE_OPENAI)) &&
+    !(processEnv.OPENCLAUDE_USE_OPENAI !== undefined &&
+      !isEnvTruthy(processEnv.OPENCLAUDE_USE_OPENAI)) &&
+    hasNoExplicitNonOpenAIProvider(processEnv)
+  )
+}
+
+export function hasApiRouteEnvOnlyProviderIntent(
+  processEnv: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return (
+    hasUsableOpenAICredential(processEnv.API_ROUTE_API_KEY) &&
+    !hasConflictingOpenAIBaseUrlForRoute(processEnv, isApiRouteBaseUrl) &&
+    !(processEnv.OPENCLAUDE_USE_OPENAI !== undefined &&
+      !isEnvTruthy(processEnv.OPENCLAUDE_USE_OPENAI)) &&
     hasNoExplicitNonOpenAIProvider(processEnv)
   )
 }
@@ -1053,6 +1287,7 @@ export function resolveEnvOnlyProviderRouteId(
   | 'clinepass'
   | 'apismart'
   | 'concentrate'
+  | 'api-route'
   | null {
   if (
     hasMiniMaxRouteIntent(processEnv) &&
@@ -1103,6 +1338,10 @@ export function resolveEnvOnlyProviderRouteId(
 
   if (hasConcentrateEnvOnlyProviderIntent(processEnv)) {
     return 'concentrate'
+  }
+
+  if (hasApiRouteEnvOnlyProviderIntent(processEnv)) {
+    return 'api-route'
   }
 
   return null
@@ -1169,6 +1408,14 @@ export function resolveRouteCredentialValue(
     return undefined
   }
 
+  // Check transport before releasing a dedicated MiniMax credential to the shim.
+  if (
+    routeId === 'minimax' &&
+    getMiniMaxBaseUrlValidationError(options?.baseUrl)
+  ) {
+    return undefined
+  }
+
   // ApiSmart's host is intentionally sufficient for route identity, but its
   // dedicated credential is valid only for the documented inference base.
   // Keep those concerns separate so discovery, versioned, or custom paths on
@@ -1197,9 +1444,37 @@ export function resolveRouteCredentialValue(
     return undefined
   }
   if (
+    routeId === 'merge-gateway' &&
+    options?.baseUrl !== undefined &&
+    !isCanonicalMergeGatewayInferenceBaseUrl(options.baseUrl)
+  ) {
+    return undefined
+  }
+  if (
     routeId === 'commandcode' &&
     options?.baseUrl !== undefined &&
     !isCanonicalCommandcodeInferenceBaseUrl(options.baseUrl)
+  ) {
+    return undefined
+  }
+  if (
+    routeId === 'api-route' &&
+    options?.baseUrl !== undefined &&
+    !isCanonicalApiRouteInferenceBaseUrl(options.baseUrl)
+  ) {
+    return undefined
+  }
+  if (
+    routeId === 'requesty' &&
+    options?.baseUrl !== undefined &&
+    !isCanonicalRequestyInferenceBaseUrl(options.baseUrl)
+  ) {
+    return undefined
+  }
+  if (
+    routeId === 'straitly' &&
+    options?.baseUrl !== undefined &&
+    !isCanonicalStraitlyInferenceBaseUrl(options.baseUrl)
   ) {
     return undefined
   }
@@ -1299,8 +1574,9 @@ export function resolveRouteIdFromBaseUrl(
     return null
   }
 
+  // The public OpenAI URL alone never selects ChatGPT plan billing.
   const routes = getAllRoutes().filter(route =>
-    options?.requireDiscovery ? Boolean(route.catalog?.discovery) : true,
+    route.id !== 'chatgpt-plan' && (!options?.requireDiscovery || route.catalog?.discovery),
   )
 
   for (const route of routes) {
@@ -1322,9 +1598,28 @@ export function resolveRouteIdFromBaseUrl(
         continue
       }
       if (
+        route.id === 'merge-gateway' &&
+        !isCanonicalMergeGatewayInferenceBaseUrl(baseUrl)
+      ) {
+        continue
+      }
+      if (
         route.id === 'commandcode' &&
         !isCanonicalCommandcodeInferenceBaseUrl(baseUrl)
       ) {
+        continue
+      }
+      if (
+        route.id === 'api-route' &&
+        !isCanonicalApiRouteInferenceBaseUrl(baseUrl)
+      ) {
+        continue
+      }
+      // Rapid-MLX defaults to http://localhost:8000/v1, which is also vLLM's
+      // default and a common local OpenAI-compatible port. Keep URL-only
+      // resolution neutral so generic/vLLM setups on port 8000 stay `custom`;
+      // Rapid-MLX is selected only via its explicit preset, flag, or route id.
+      if (route.id === 'rapid-mlx') {
         continue
       }
       return route.id
@@ -1346,8 +1641,12 @@ export function resolveRouteIdFromBaseUrl(
             !isCanonicalConcentrateInferenceBaseUrl(baseUrl)) ||
           (route.id === 'llmtr' &&
             !isCanonicalLlmtrInferenceBaseUrl(baseUrl)) ||
+          (route.id === 'merge-gateway' &&
+            !isCanonicalMergeGatewayInferenceBaseUrl(baseUrl)) ||
           (route.id === 'commandcode' &&
-            !isCanonicalCommandcodeInferenceBaseUrl(baseUrl))
+            !isCanonicalCommandcodeInferenceBaseUrl(baseUrl)) ||
+          (route.id === 'api-route' &&
+            !isApiRouteBaseUrl(baseUrl))
         ) {
           continue
         }
@@ -1390,13 +1689,24 @@ function profileRouteHonorsBaseUrlBoundary(
   if (routeId === 'llmtr') {
     return isCanonicalLlmtrInferenceBaseUrl(baseUrl)
   }
+  if (routeId === 'merge-gateway') {
+    return isCanonicalMergeGatewayInferenceBaseUrl(baseUrl)
+  }
   if (routeId === 'commandcode') {
     return isCanonicalCommandcodeInferenceBaseUrl(baseUrl)
+  }
+  if (routeId === 'api-route') {
+    return isCanonicalApiRouteInferenceBaseUrl(baseUrl)
   }
   if (routeId === 'zai') {
     return !baseUrl || isCanonicalZaiCodingPlanBaseUrl(baseUrl)
   }
   return true
+}
+
+export function isChatGPTPlanRoute(env: NodeJS.ProcessEnv): boolean {
+  return isEnvTruthy(env.OPENCLAUDE_USE_OPENAI) &&
+    env.OPENCLAUDE_PROVIDER_ROUTE_ID === 'chatgpt-plan'
 }
 
 export function resolveActiveRouteIdFromEnv(
@@ -1406,19 +1716,22 @@ export function resolveActiveRouteIdFromEnv(
     activeProfileBaseUrl?: string
   },
 ): string | null {
-  if (isEnvTruthy(processEnv.CLAUDE_CODE_USE_GEMINI)) {
+  if (isEnvTruthy(processEnv.OPENCLAUDE_USE_GEMINI_VERTEX)) {
+    return 'gemini-vertex'
+  }
+  if (isEnvTruthy(processEnv.OPENCLAUDE_USE_GEMINI)) {
     return 'gemini'
   }
-  if (isEnvTruthy(processEnv.CLAUDE_CODE_USE_MISTRAL)) {
+  if (isEnvTruthy(processEnv.OPENCLAUDE_USE_MISTRAL)) {
     return 'mistral'
   }
-  if (isEnvTruthy(processEnv.CLAUDE_CODE_USE_GITHUB)) {
+  if (isEnvTruthy(processEnv.OPENCLAUDE_USE_GITHUB)) {
     return 'github'
   }
-  if (isEnvTruthy(processEnv.CLAUDE_CODE_USE_BEDROCK)) {
+  if (isEnvTruthy(processEnv.OPENCLAUDE_USE_BEDROCK)) {
     return 'bedrock'
   }
-  if (isEnvTruthy(processEnv.CLAUDE_CODE_USE_VERTEX)) {
+  if (isEnvTruthy(processEnv.OPENCLAUDE_USE_VERTEX)) {
     return 'vertex'
   }
 
@@ -1430,7 +1743,7 @@ export function resolveActiveRouteIdFromEnv(
     : undefined
   const knownAnthropicRoute = resolveRouteIdFromBaseUrl(anthropicBaseUrl)
   if (
-    !isEnvTruthy(processEnv.CLAUDE_CODE_USE_OPENAI) &&
+    !isEnvTruthy(processEnv.OPENCLAUDE_USE_OPENAI) &&
     anthropicBaseUrl &&
     hasNonEmptyEnvValue(processEnv.ANTHROPIC_MODEL) &&
     (hasNonEmptyEnvValue(processEnv.ANTHROPIC_AUTH_TOKEN) ||
@@ -1443,10 +1756,12 @@ export function resolveActiveRouteIdFromEnv(
     return 'custom-anthropic'
   }
 
+  if (isChatGPTPlanRoute(processEnv)) return 'chatgpt-plan'
+
   const envOnlyRouteId = resolveEnvOnlyProviderRouteId(processEnv)
   if (envOnlyRouteId) return envOnlyRouteId
 
-  if (isEnvTruthy(processEnv.CLAUDE_CODE_USE_OPENAI)) {
+  if (isEnvTruthy(processEnv.OPENCLAUDE_USE_OPENAI)) {
     const baseUrl = hasNonEmptyEnvValue(processEnv.OPENAI_BASE_URL)
       ? processEnv.OPENAI_BASE_URL
       : hasNonEmptyEnvValue(processEnv.OPENAI_API_BASE)
@@ -1459,10 +1774,31 @@ export function resolveActiveRouteIdFromEnv(
       return matchedRoute
     }
 
+    // Rapid-MLX deliberately does not claim http://localhost:8000/v1 globally,
+    // so honor explicit Rapid-MLX selection via its stamped route id or an
+    // active Rapid-MLX profile whose saved endpoint matches the current URL.
+    if (processEnv.OPENCLAUDE_PROVIDER_ROUTE_ID?.trim() === 'rapid-mlx') {
+      return 'rapid-mlx'
+    }
+
+    if (options?.activeProfileProvider) {
+      const profileRoute = resolveProfileRoute(options.activeProfileProvider)
+      if (
+        profileRoute.routeId === 'rapid-mlx' &&
+        (!hasExplicitBaseUrl ||
+          (options.activeProfileBaseUrl !== undefined &&
+            normalizeComparableBaseUrl(baseUrl) ===
+              normalizeComparableBaseUrl(options.activeProfileBaseUrl)))
+      ) {
+        return 'rapid-mlx'
+      }
+    }
+
     if (!hasExplicitBaseUrl && options?.activeProfileProvider) {
       const route = resolveProfileRoute(options.activeProfileProvider)
       if (
         route.routeId !== 'unknown-fallback' &&
+      route.routeId !== 'gemini-vertex' &&
         route.routeId !== 'openai' &&
         route.routeId !== 'custom' &&
         profileRouteHonorsBaseUrlBoundary(
@@ -1498,6 +1834,7 @@ export function resolveActiveRouteIdFromEnv(
     const route = resolveProfileRoute(options.activeProfileProvider)
     if (
       route.routeId !== 'unknown-fallback' &&
+      route.routeId !== 'gemini-vertex' &&
       route.routeId !== 'openai' &&
       route.routeId !== 'custom' &&
       profileRouteHonorsBaseUrlBoundary(

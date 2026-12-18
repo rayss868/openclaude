@@ -3,31 +3,35 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import { getCwdState, setCwdState } from '../../bootstrap/state.js'
 import {
   acquireSharedMutationLock,
   releaseSharedMutationLock,
 } from '../../test/sharedMutationLock.js'
 import { setClaudeConfigHomeDirForTesting } from '../../utils/envUtils.js'
 
-// CLAUDE_CODE_SIMPLE puts utils that touch secure storage into a no-op
+// OPENCLAUDE_SIMPLE puts utils that touch secure storage into a no-op
 // "bare" mode — clearXaiCredentials() succeeds without touching the
 // keychain, so the test can assert the rest of the cleanup independently.
 const SAVED_ENV = {
   CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR,
-  CLAUDE_CODE_SIMPLE: process.env.CLAUDE_CODE_SIMPLE,
+  OPENCLAUDE_SIMPLE: process.env.OPENCLAUDE_SIMPLE,
 }
 
 let tempConfigDir = ''
 let tempCwd = ''
+let originalSessionCwd: string
 const originalCwd = process.cwd()
 
 beforeEach(async () => {
   await acquireSharedMutationLock('cli/handlers/xaiAuth.test.ts')
+  // Initialize session state before lazy handler imports see the temporary cwd.
+  originalSessionCwd = getCwdState()
   tempConfigDir = mkdtempSync(join(tmpdir(), 'openclaude-xai-cli-config-'))
   tempCwd = mkdtempSync(join(tmpdir(), 'openclaude-xai-cli-cwd-'))
   process.chdir(tempCwd)
   process.env.CLAUDE_CONFIG_DIR = tempConfigDir
-  process.env.CLAUDE_CODE_SIMPLE = '1'
+  process.env.OPENCLAUDE_SIMPLE = '1'
   // Other test files (knowledgeGraph, …) call
   // setClaudeConfigHomeDirForTesting and may leak the override. Pin it
   // to our temp dir so clearPersistedXaiOAuthProfile's path resolution
@@ -39,6 +43,7 @@ afterEach(() => {
   try {
     setClaudeConfigHomeDirForTesting(undefined)
     process.chdir(originalCwd)
+    setCwdState(originalSessionCwd)
     rmSync(tempConfigDir, { recursive: true, force: true })
     rmSync(tempCwd, { recursive: true, force: true })
     if (SAVED_ENV.CLAUDE_CONFIG_DIR === undefined) {
@@ -46,10 +51,10 @@ afterEach(() => {
     } else {
       process.env.CLAUDE_CONFIG_DIR = SAVED_ENV.CLAUDE_CONFIG_DIR
     }
-    if (SAVED_ENV.CLAUDE_CODE_SIMPLE === undefined) {
-      delete process.env.CLAUDE_CODE_SIMPLE
+    if (SAVED_ENV.OPENCLAUDE_SIMPLE === undefined) {
+      delete process.env.OPENCLAUDE_SIMPLE
     } else {
-      process.env.CLAUDE_CODE_SIMPLE = SAVED_ENV.CLAUDE_CODE_SIMPLE
+      process.env.OPENCLAUDE_SIMPLE = SAVED_ENV.OPENCLAUDE_SIMPLE
     }
   } finally {
     releaseSharedMutationLock()

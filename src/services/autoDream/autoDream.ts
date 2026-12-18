@@ -37,9 +37,11 @@ import {
 import { createAutoMemCanUseTool } from '../extractMemories/extractMemories.js'
 import { buildConsolidationPrompt } from './consolidationPrompt.js'
 import {
+  DREAM_GUARD_LOST,
   readLastConsolidatedAt,
   listSessionsTouchedSince,
   tryAcquireConsolidationLock,
+  tryAcquireDreamGuard,
   rollbackConsolidationLock,
 } from './consolidationLock.js'
 import {
@@ -55,6 +57,11 @@ import { FILE_WRITE_TOOL_NAME } from '../../tools/FileWriteTool/prompt.js'
 // Scan throttle: when time-gate passes but session-gate doesn't, the lock
 // mtime doesn't advance, so the time-gate keeps passing every turn.
 const SESSION_SCAN_INTERVAL_MS = 10 * 60 * 1000
+
+// Hard cap on API round-trips for the background dream. A consolidation pass
+// (orient, gather, consolidate, prune) fits well inside this; the cap stops a
+// fork that keeps exploring from running unattended without bound.
+export const AUTO_DREAM_MAX_TURNS = 30
 
 type AutoDreamConfig = {
   minHours: number
@@ -173,6 +180,13 @@ export function initAutoDream(): void {
     }
 
     // --- Lock ---
+    const abortController = new AbortController()
+    await using guard = await tryAcquireDreamGuard(abortController)
+    if (!guard) return
+    // A manual run may have finished while we were scanning sessions.
+    if (!force && (await readLastConsolidatedAt()) !== lastAt) return
+    if (abortController.signal.aborted) return
+
     // Under force, skip acquire entirely — use the existing mtime so
     // kill's rollback is a no-op (rewinds to where it already is).
     // The lock file stays untouched; next non-force turn sees it as-is.
@@ -191,6 +205,8 @@ export function initAutoDream(): void {
       if (priorMtime === null) return
     }
 
+    if (abortController.signal.aborted) return
+
     logForDebugging(
       `[autoDream] firing — ${hoursSince.toFixed(1)}h since last, ${sessionIds.length} sessions to review`,
     )
@@ -202,7 +218,6 @@ export function initAutoDream(): void {
     const setAppState =
       context.toolUseContext.setAppStateForTasks ??
       context.toolUseContext.setAppState
-    const abortController = new AbortController()
     const taskId = registerDreamTask(setAppState, {
       sessionsReviewing: sessionIds.length,
       priorMtime,
@@ -230,9 +245,27 @@ ${sessionIds.map(id => `- ${id}`).join('\n')}`
         querySource: 'auto_dream',
         forkLabel: 'auto_dream',
         skipTranscript: true,
+        maxTurns: AUTO_DREAM_MAX_TURNS,
         overrides: { abortController },
         onMessage: makeDreamProgressWatcher(taskId, setAppState),
       })
+
+      // A fork can return normally after cancellation.
+      abortController.signal.throwIfAborted()
+
+      // Hitting the cap is not an error: runForkedAgent returns normally with
+      // a max_turns_reached attachment. Treat it as a completed run and keep
+      // the lock stamp. Rolling back would reopen the time gate, so every
+      // scan interval would fire another capped fork over the same sessions.
+      const hitTurnCap = result.messages.some(
+        m =>
+          m.type === 'attachment' && m.attachment.type === 'max_turns_reached',
+      )
+      if (hitTurnCap) {
+        logForDebugging(
+          `[autoDream] stopped at the ${AUTO_DREAM_MAX_TURNS}-turn cap — keeping partial consolidation`,
+        )
+      }
 
       completeDreamTask(taskId, setAppState)
       // Inline completion summary in the main transcript (same surface as
@@ -256,8 +289,14 @@ ${sessionIds.map(id => `- ${id}`).join('\n')}`
         cache_created: result.totalUsage.cache_creation_input_tokens,
         output: result.totalUsage.output_tokens,
         sessions_reviewed: sessionIds.length,
+        hit_turn_cap: hitTurnCap,
       })
     } catch (e: unknown) {
+      if (abortController.signal.reason === DREAM_GUARD_LOST) {
+        // Another owner may already have stamped the clock. Never rewind it.
+        failDreamTask(taskId, setAppState)
+        return
+      }
       // If the user killed from the bg-tasks dialog, DreamTask.kill already
       // aborted, rolled back the lock, and set status=killed. Don't overwrite
       // or double-rollback.

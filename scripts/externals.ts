@@ -79,7 +79,7 @@ export const OPTIONAL_RUNTIME_EXTERNALS: string[] = [
   // not shipped; Bedrock users install it on demand (it pulls @aws-sdk itself).
   '@anthropic-ai/bedrock-sdk',
   // Anthropic Foundry client — also loaded only via the runtime importer in
-  // services/api/client.ts (CLAUDE_CODE_USE_FOUNDRY). The Function indirection
+  // services/api/client.ts (OPENCLAUDE_USE_FOUNDRY). The Function indirection
   // means esbuild never sees it, so it is not bundled; Foundry users install it
   // on demand. (It is NOT in COMMON_EXTERNALS for the same reason as bedrock.)
   '@anthropic-ai/foundry-sdk',
@@ -141,7 +141,7 @@ export const INTENTIONALLY_BUNDLED: string[] = [
   'bidi-js',
   'chalk',
   'cli-boxes',
-  'cli-highlight',
+  'highlight.js',
   'commander',
   'emoji-regex',
   'env-paths',
@@ -205,4 +205,6 @@ export const INTENTIONALLY_BUNDLED: string[] = [
   'graphology-metrics',
   // Tokenizer for repo map token budgeting
   'js-tiktoken',
+  'quickjs-emscripten-core',
+  '@jitl/quickjs-singlefile-mjs-release-sync',
 ]

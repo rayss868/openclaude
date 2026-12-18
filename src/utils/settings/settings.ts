@@ -12,6 +12,7 @@ import { getRemoteManagedSettingsSyncFromCache } from '../../services/remoteMana
 import { uniq } from '../array.js'
 import { logForDebugging } from '../debug.js'
 import { logForDiagnosticsNoPII } from '../diagLogs.js'
+import { toCanonicalEnvName } from '../envRebrand.js'
 import { getClaudeConfigHomeDir, isEnvTruthy } from '../envUtils.js'
 import { getErrnoCode, isENOENT } from '../errors.js'
 import { writeFileSyncAndFlush_DEPRECATED } from '../file.js'
@@ -50,6 +51,7 @@ import { type SettingsJson, SettingsSchema } from './types.js'
 import {
   filterInvalidModelPricing,
   filterInvalidPermissionRules,
+  filterUnsupportedCommandHookArgs,
   formatZodError,
   type SettingsWithErrors,
   type ValidationError,
@@ -87,7 +89,7 @@ export function loadManagedFileSettings(): {
   )
   errors.push(...baseErrors)
   if (settings && Object.keys(settings).length > 0) {
-    merged = mergeWith(merged, settings, settingsMergeCustomizer)
+    merged = mergeSettings(merged, settings)
     found = true
   }
 
@@ -109,7 +111,7 @@ export function loadManagedFileSettings(): {
       )
       errors.push(...fileErrors)
       if (settings && Object.keys(settings).length > 0) {
-        merged = mergeWith(merged, settings, settingsMergeCustomizer)
+        merged = mergeSettings(merged, settings)
         found = true
       }
     }
@@ -201,7 +203,10 @@ export function parseSettingsFile(path: string): {
   }
 }
 
-function parseSettingsFileUncached(path: string): {
+function parseSettingsFileUncached(
+  path: string,
+  { keepUnsupportedHooks = false }: { keepUnsupportedHooks?: boolean } = {},
+): {
   settings: SettingsJson | null
   errors: ValidationError[]
 } {
@@ -213,11 +218,19 @@ function parseSettingsFileUncached(path: string): {
       return { settings: {}, errors: [] }
     }
 
-    const data = safeParseJSON(content, false)
+    // safeParseJSON memoizes by content and returns the shared object. The
+    // filters below edit it in place, so work on a copy. Otherwise a later
+    // parse of the same content would see an already filtered object,
+    // losing both the warnings and the write-back copy of a skipped hook.
+    const data = clone(safeParseJSON(content, false))
 
-    // Filter invalid permission rules before schema validation so one bad
-    // rule doesn't cause the entire settings file to be rejected.
+    // Filter invalid permission rules and unsupported hook fields before
+    // schema validation so one bad entry doesn't cause the entire settings
+    // file to be rejected.
     const ruleWarnings = filterInvalidPermissionRules(data, path)
+    const hookWarnings = keepUnsupportedHooks
+      ? []
+      : filterUnsupportedCommandHookArgs(data, path)
     const modelPricingWarnings = filterInvalidModelPricing(data, path)
 
     const result = SettingsSchema().safeParse(data)
@@ -226,13 +239,18 @@ function parseSettingsFileUncached(path: string): {
       const errors = formatZodError(result.error, path)
       return {
         settings: null,
-        errors: [...ruleWarnings, ...modelPricingWarnings, ...errors],
+        errors: [
+          ...ruleWarnings,
+          ...hookWarnings,
+          ...modelPricingWarnings,
+          ...errors,
+        ],
       }
     }
 
     return {
       settings: result.data,
-      errors: [...ruleWarnings, ...modelPricingWarnings],
+      errors: [...ruleWarnings, ...hookWarnings, ...modelPricingWarnings],
     }
   } catch (error) {
     handleFileSystemError(error, path)
@@ -268,13 +286,13 @@ export function getSettingsRootPathForSource(source: SettingSource): string {
  *
  * Priority:
  * 1. Session state (set by CLI flag --cowork)
- * 2. Environment variable CLAUDE_CODE_USE_COWORK_PLUGINS
+ * 2. Environment variable OPENCLAUDE_USE_COWORK_PLUGINS
  * 3. Default: 'settings.json'
  */
 function getUserSettingsFilePath(): string {
   if (
     getUseCoworkPlugins() ||
-    isEnvTruthy(process.env.CLAUDE_CODE_USE_COWORK_PLUGINS)
+    isEnvTruthy(process.env.OPENCLAUDE_USE_COWORK_PLUGINS)
   ) {
     return 'cowork_settings.json'
   }
@@ -283,6 +301,7 @@ function getUserSettingsFilePath(): string {
 
 export function getSettingsFilePathForSource(
   source: SettingSource,
+  projectDirectory?: string,
 ): string | undefined {
   switch (source) {
     case 'userSettings':
@@ -293,7 +312,7 @@ export function getSettingsFilePathForSource(
     case 'projectSettings':
     case 'localSettings': {
       return join(
-        getSettingsRootPathForSource(source),
+        projectDirectory ?? getSettingsRootPathForSource(source),
         getRelativeSettingsFilePathForSource(source),
       )
     }
@@ -318,7 +337,11 @@ export function getRelativeSettingsFilePathForSource(
 
 export function getSettingsForSource(
   source: SettingSource,
+  projectDirectory?: string,
 ): SettingsJson | null {
+  if (projectDirectory !== undefined && (source === 'projectSettings' || source === 'localSettings')) {
+    return getSettingsForSourceUncached(source, projectDirectory)
+  }
   const cached = getCachedSettingsForSource(source)
   if (cached !== undefined) return cached
   const result = getSettingsForSourceUncached(source)
@@ -328,6 +351,7 @@ export function getSettingsForSource(
 
 function getSettingsForSourceUncached(
   source: SettingSource,
+  projectDirectory?: string,
 ): SettingsJson | null {
   // For policySettings: first source wins (remote > HKLM/plist > file > HKCU)
   if (source === 'policySettings') {
@@ -354,7 +378,7 @@ function getSettingsForSourceUncached(
     return null
   }
 
-  const settingsFilePath = getSettingsFilePathForSource(source)
+  const settingsFilePath = getSettingsFilePathForSource(source, projectDirectory)
   const { settings: fileSettings } = settingsFilePath
     ? parseSettingsFile(settingsFilePath)
     : { settings: null }
@@ -365,11 +389,7 @@ function getSettingsForSourceUncached(
     if (inlineSettings) {
       const parsed = SettingsSchema().safeParse(inlineSettings)
       if (parsed.success) {
-        return mergeWith(
-          fileSettings || {},
-          parsed.data,
-          settingsMergeCustomizer,
-        ) as SettingsJson
+        return mergeSettings(fileSettings || {}, parsed.data)
       }
     }
   }
@@ -446,7 +466,12 @@ export function updateSettingsForSource(
       targetPath => {
         // The transaction merge base must bypass both process-local settings
         // caches so a peer's completed update cannot be overwritten.
-        let existingSettings = parseSettingsFileUncached(targetPath).settings
+        // Skipping a command hook with `args` is a runtime decision. Keeping
+        // it here sends the file through the raw fallback below, so an
+        // unrelated update writes that hook back unchanged.
+        let existingSettings = parseSettingsFileUncached(targetPath, {
+          keepUnsupportedHooks: true,
+        }).settings
 
         // If validation failed, distinguish syntax errors from schema-invalid
         // objects whose unknown fields still need to survive the merge.
@@ -537,6 +562,24 @@ export function updateSettingsForSource(
   }
 
   return { error: null }
+}
+
+// Resolve picker aliases while the source is still distinct. Otherwise a
+// lower-priority TWIGPINE_ key can mask a later ANTHROPIC_ override.
+function mergeSettings(target: SettingsJson, source: SettingsJson): SettingsJson {
+  let env: Record<string, string> | undefined
+  for (const [name, value] of Object.entries(source.env ?? {})) {
+    const canonical = toCanonicalEnvName(name.toUpperCase())
+    if (!canonical?.startsWith('TWIGPINE_CUSTOM_MODEL_OPTION')) continue
+    env ??= { ...source.env }
+    env[canonical] ??= value
+    delete env[name]
+  }
+  return mergeWith(
+    target,
+    env ? { ...source, env } : source,
+    settingsMergeCustomizer,
+  )
 }
 
 /**
@@ -699,7 +742,15 @@ function setSettingsLoadInProgress(value: boolean): void {
  * Load settings from disk without using cache
  * This is the original implementation that actually reads from files
  */
-function loadSettingsFromDisk(): SettingsWithErrors {
+type WorkspaceSettingsFilter = (
+  settings: SettingsJson,
+  source: 'projectSettings' | 'localSettings',
+) => SettingsJson
+
+function loadSettingsFromDisk(
+  projectDirectory?: string,
+  filterWorkspaceSettings?: WorkspaceSettingsFilter,
+): SettingsWithErrors {
   // Prevent recursive calls to loadSettingsFromDisk
   if (isSettingsLoadInProgress()) {
     return { settings: {}, errors: [] }
@@ -717,11 +768,7 @@ function loadSettingsFromDisk(): SettingsWithErrors {
     const pluginSettings = getPluginSettingsBase()
     let mergedSettings: SettingsJson = {}
     if (pluginSettings) {
-      mergedSettings = mergeWith(
-        mergedSettings,
-        pluginSettings,
-        settingsMergeCustomizer,
-      )
+      mergedSettings = mergeSettings(mergedSettings, pluginSettings)
     }
     const allErrors: ValidationError[] = []
     const seenErrors = new Set<string>()
@@ -778,11 +825,7 @@ function loadSettingsFromDisk(): SettingsWithErrors {
 
         // Merge the winning policy source into the settings chain
         if (policySettings) {
-          mergedSettings = mergeWith(
-            mergedSettings,
-            policySettings,
-            settingsMergeCustomizer,
-          )
+          mergedSettings = mergeSettings(mergedSettings, policySettings)
         }
         for (const error of policyErrors) {
           const errorKey = `${error.file}:${error.path}:${error.message}`
@@ -795,7 +838,7 @@ function loadSettingsFromDisk(): SettingsWithErrors {
         continue
       }
 
-      const filePath = getSettingsFilePathForSource(source)
+      const filePath = getSettingsFilePathForSource(source, projectDirectory)
       if (filePath) {
         const resolvedPath = resolve(filePath)
 
@@ -815,11 +858,11 @@ function loadSettingsFromDisk(): SettingsWithErrors {
           }
 
           if (settings) {
-            mergedSettings = mergeWith(
-              mergedSettings,
-              settings,
-              settingsMergeCustomizer,
-            )
+            const sourceSettings = filterWorkspaceSettings &&
+              (source === 'projectSettings' || source === 'localSettings')
+              ? filterWorkspaceSettings(settings, source)
+              : settings
+            mergedSettings = mergeSettings(mergedSettings, sourceSettings)
           }
         }
       }
@@ -830,11 +873,7 @@ function loadSettingsFromDisk(): SettingsWithErrors {
         if (inlineSettings) {
           const parsed = SettingsSchema().safeParse(inlineSettings)
           if (parsed.success) {
-            mergedSettings = mergeWith(
-              mergedSettings,
-              parsed.data,
-              settingsMergeCustomizer,
-            )
+            mergedSettings = mergeSettings(mergedSettings, parsed.data)
           }
         }
       }
@@ -869,6 +908,14 @@ function loadSettingsFromDisk(): SettingsWithErrors {
 export function getInitialSettings(): SettingsJson {
   const { settings } = getSettingsWithErrors()
   return settings || {}
+}
+
+/** Resolve another project's settings without reusing or replacing the session's merged settings. */
+export function getSettingsForProject(
+  projectDirectory: string,
+  filterWorkspaceSettings?: WorkspaceSettingsFilter,
+): SettingsJson {
+  return loadSettingsFromDisk(projectDirectory, filterWorkspaceSettings).settings ?? {}
 }
 
 /**

@@ -34,9 +34,11 @@ afterEach(() => {
 })
 
 async function importActualProviders(): Promise<ProvidersModule> {
-  return import(
-    `../../utils/model/providers.ts?officialRegistryActual=${Date.now()}-${Math.random()}`
-  )
+  return {
+    ...await import(
+      `../../utils/model/providers.ts?officialRegistryActual=${Date.now()}-${Math.random()}`
+    ),
+  }
 }
 
 async function mockApiProvider(provider: string): Promise<void> {
@@ -49,7 +51,7 @@ async function mockApiProvider(provider: string): Promise<void> {
 
 describe('prefetchOfficialMcpUrls', () => {
   test('does not fetch registry when using OpenAI mode', async () => {
-    process.env.CLAUDE_CODE_USE_OPENAI = '1'
+    process.env.OPENCLAUDE_USE_OPENAI = '1'
     await mockApiProvider('openai')
     const getSpy = mock(() => Promise.resolve({ data: { servers: [] } }))
     axios.get = getSpy as typeof axios.get
@@ -61,7 +63,7 @@ describe('prefetchOfficialMcpUrls', () => {
   })
 
   test('does not fetch registry when using Gemini mode', async () => {
-    process.env.CLAUDE_CODE_USE_GEMINI = '1'
+    process.env.OPENCLAUDE_USE_GEMINI = '1'
     await mockApiProvider('gemini')
     const getSpy = mock(() => Promise.resolve({ data: { servers: [] } }))
     axios.get = getSpy as typeof axios.get
@@ -73,9 +75,9 @@ describe('prefetchOfficialMcpUrls', () => {
   })
 
   test('fetches registry in first-party mode', async () => {
-    delete process.env.CLAUDE_CODE_USE_OPENAI
-    delete process.env.CLAUDE_CODE_USE_GEMINI
-    delete process.env.CLAUDE_CODE_USE_GITHUB
+    delete process.env.OPENCLAUDE_USE_OPENAI
+    delete process.env.OPENCLAUDE_USE_GEMINI
+    delete process.env.OPENCLAUDE_USE_GITHUB
 
     await mockApiProvider('firstParty')
     const getSpy = mock(() =>

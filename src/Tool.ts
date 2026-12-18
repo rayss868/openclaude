@@ -107,6 +107,11 @@ export type QueryActivity = {
    * once when the interaction ends.
    */
   beginUserInteraction?(): () => void
+  /**
+   * Start a fresh query hard-maximum window, for a new bounded unit of work
+   * such as a /goal continuation turn.
+   */
+  renewHardMaxWindow?(): void
 }
 
 export type ValidationResult =
@@ -131,7 +136,7 @@ export type SetToolJSXFn = (
 ) => void
 
 // Import tool permission types from centralized location to break import cycles
-import type { ToolPermissionRulesBySource } from './types/permissions.js'
+import type { PermissionRule, ToolPermissionRulesBySource } from './types/permissions.js'
 
 // Re-export for backwards compatibility
 export type { ToolPermissionRulesBySource }
@@ -142,6 +147,8 @@ export type ToolPermissionContext = DeepImmutable<{
   additionalWorkingDirectories: Map<string, AdditionalWorkingDirectory>
   alwaysAllowRules: ToolPermissionRulesBySource
   alwaysDenyRules: ToolPermissionRulesBySource
+  /** Request-local denies that permission updates must not persist. */
+  workspaceDenyRules?: readonly PermissionRule[]
   alwaysAskRules: ToolPermissionRulesBySource
   isBypassPermissionsModeAvailable: boolean
   isAutoModeAvailable?: boolean
@@ -173,6 +180,20 @@ export type CompactProgressEvent =
   | { type: 'compact_end' }
   | { type: 'compact_progress'; ratio: number }
 
+/**
+ * Fail-fast concurrency budget shared by foreground agents inside a single
+ * foreground REPL script invocation. Acquisition never queues: workers hold
+ * their slot while their own nested spawns run, so a blocking acquire could
+ * deadlock. Exactly one release per successful acquire.
+ */
+export type ReplAgentConcurrencyBudget = {
+  readonly cap: number
+  /** Throws when the cap is already saturated; never blocks. */
+  tryAcquire(): void
+  /** Exact release of a previously acquired slot. */
+  release(): void
+}
+
 export type ToolUseContext = {
   options: {
     commands: Command[]
@@ -183,6 +204,11 @@ export type ToolUseContext = {
     thinkingConfig: ThinkingConfig
     mcpClients: MCPServerConnection[]
     mcpResources: Record<string, ServerResource[]>
+    /** Host-owned MCP inventory shared with ordinary delegated agents. */
+    mcpInventory?: {
+      get: () => Pick<AppState['mcp'], 'clients' | 'tools'>
+      requireAuthentication: (client: MCPServerConnection) => void
+    }
     isNonInteractiveSession: boolean
     /** Whether unresolved agent permission requests can reach a parent prompt. */
     canShowPermissionPrompts?: boolean
@@ -196,12 +222,45 @@ export type ToolUseContext = {
     appendSystemPrompt?: string
     /** Override querySource for analytics tracking */
     querySource?: QuerySource
-    /** Optional callback to get the latest tools (e.g., after MCP servers connect mid-query) */
-    refreshTools?: () => Tools
+    /** Refresh the visible pool and its Code Mode primitive contract together. */
+    refreshTools?: (options?: { forceDirectToolInventory?: boolean }) => {
+      tools: Tools
+      mcpClients?: MCPServerConnection[]
+      replPrimitiveToolNames?: readonly string[]
+    }
     /** Per-agent provider override from agentRouting config */
     providerOverride?: { model: string; baseURL: string; apiKey: string }
+    /** Primitive tool names the current session contract permits inside Code Mode. */
+    replPrimitiveToolNames?: readonly string[]
+  }
+  /** Shared by copies with the same options; internal options clones retain separate snapshots. */
+  queryModelSelection?: {
+    agentId: ToolUseContext['agentId']
+    /** Inherited selection; accepted requests replace it within this options snapshot. */
+    current?: {
+      /** Identity and value invalidate provenance after an explicit model override. */
+      options: ToolUseContext['options']
+      model: string
+      /** Selection before routing/resolution, to detect later configuration changes. */
+      selectedModel: string
+      /** Concrete model used for the request, independent of source options. */
+      runtimeModel: string
+      requestModel: string
+      /** Provider category and optional saved profile; fixed overrides are independent. */
+      providerKey: string
+      /** Default ambient inheritance may follow a provider switch; explicit model choices may not. */
+      followsProvider: boolean
+    }
   }
   abortController: AbortController
+  /** Cancels work attached to discarded tool results, independently of sibling failures. */
+  toolResultAbortSignal?: AbortSignal
+  /** True for canonical tool calls scoped inside a foreground REPL script. */
+  replInnerExecution?: boolean
+  /** Human prompt clock for the foreground REPL script that owns this call. */
+  replPromptWaitTracker?: { begin(): void; end(): void }
+  /** Shared foreground-agent concurrency budget for the owning REPL script. */
+  replAgentConcurrencyBudget?: ReplAgentConcurrencyBudget
   readFileState: FileStateCache
   getAppState(): AppState
   /** Returns untransformed root state when this context belongs to an agent. */
@@ -271,6 +330,11 @@ export type ToolUseContext = {
   ) => void
   setConversationId?: (id: UUID) => void
   agentId?: AgentId // Only set for subagents; use getSessionId() for session ID. Hooks use this to distinguish subagent calls.
+  parentAgentId?: AgentId | string // The agentId of the spawning context, or the session ID when spawned from the main thread.
+  /** Private query-turn identity, preserved by tool-context copies. */
+  doomLoopKey?: object
+  /** Last submitted transcript for this producer; undefined for other IDs. */
+  getAgentTranscriptPath?: (agentId: AgentId) => string | undefined
   agentType?: string // Subagent type name. For the main thread's --agent type, hooks fall back to getMainThreadAgentType().
   /** When true, canUseTool must always be called even when hooks auto-approve.
    *  Used by speculation for overlay file path rewriting. */
@@ -381,8 +445,15 @@ export type ToolCallProgress<P extends ToolProgressData = ToolProgressData> = (
   progress: ToolProgress<P>,
 ) => void
 
-// Type for any schema that outputs an object with string keys
-export type AnyObject = z.ZodType<{ [key: string]: unknown }>
+// Consumers only parse/convert schemas. Comparing the full fluent ZodType
+// interface recursively instantiates builders for every concrete tool schema.
+type ToolSchema<Output> = Pick<
+  z.ZodType<Output>,
+  '_zod' | '~standard' | 'parse' | 'safeParse'
+>
+
+// Type for any schema that outputs an object with string keys.
+export type AnyObject = ToolSchema<{ [key: string]: unknown }>
 
 /**
  * Checks if a tool matches the given name (primary name or alias).
@@ -454,7 +525,7 @@ export type Tool<
   readonly inputJSONSchema?: ToolInputJSONSchema
   // Optional because TungstenTool doesn't define this. TODO: Make it required.
   // When we do that, we can also go through and make this a bit more type-safe.
-  outputSchema?: z.ZodType<unknown>
+  outputSchema?: ToolSchema<unknown>
   inputsEquivalent?(a: z.infer<Input>, b: z.infer<Input>): boolean
   isConcurrencySafe(input: z.infer<Input>): boolean
   isEnabled(): boolean
@@ -491,6 +562,13 @@ export type Tool<
   isOpenWorld?(input: z.infer<Input>): boolean
   requiresUserInteraction?(): boolean
   isMcp?: boolean
+  /**
+   * True only for the local OAuth recovery tool created by
+   * createMcpAuthTool. A remote server can expose its own tool named
+   * `authenticate` with the same qualified name and owner metadata, so
+   * name alone cannot tell them apart — this marker can.
+   */
+  isMcpAuthTool?: boolean
   isLsp?: boolean
   /**
    * When true, this tool is deferred (sent with defer_loading: true) and requires
@@ -577,6 +655,7 @@ export type Tool<
     tools: Tools
     agents: AgentDefinition[]
     allowedAgentTypes?: string[]
+    replPrimitiveToolNames?: readonly string[]
   }): Promise<string>
   userFacingName(input: Partial<z.infer<Input>> | undefined): string
   userFacingNameBackgroundColor?(

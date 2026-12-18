@@ -288,14 +288,15 @@ describe('checkLocalModelContextLoad', () => {
         ENABLE_TOOL_SEARCH: 'true',
         ANTHROPIC_MODEL: 'claude-sonnet-4',
         OPENAI_MODEL: undefined,
-        CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: undefined,
-        CLAUDE_CODE_USE_OPENAI: undefined,
-        CLAUDE_CODE_USE_GITHUB: undefined,
-        CLAUDE_CODE_USE_GEMINI: undefined,
-        CLAUDE_CODE_USE_MISTRAL: undefined,
-        CLAUDE_CODE_USE_BEDROCK: undefined,
-        CLAUDE_CODE_USE_VERTEX: undefined,
-        CLAUDE_CODE_USE_FOUNDRY: undefined,
+        OPENCLAUDE_DISABLE_EXPERIMENTAL_BETAS: undefined,
+        OPENCLAUDE_USE_OPENAI: undefined,
+        OPENCLAUDE_USE_GITHUB: undefined,
+        OPENCLAUDE_USE_GEMINI: undefined,
+        OPENCLAUDE_USE_GEMINI_VERTEX: undefined,
+        OPENCLAUDE_USE_MISTRAL: undefined,
+        OPENCLAUDE_USE_BEDROCK: undefined,
+        OPENCLAUDE_USE_VERTEX: undefined,
+        OPENCLAUDE_USE_FOUNDRY: undefined,
       },
       async () => {
         const result = await checkLocalModelContextLoad(
@@ -364,6 +365,15 @@ describe('active provider local detection', () => {
     expect(
       isActiveProviderLocalModel({
         OPENAI_BASE_URL: 'http://localhost:11434/v1',
+      }),
+    ).toBe(false)
+  })
+
+  test('does not treat Gemini Vertex as local when OPENAI_API_BASE is stale', () => {
+    expect(
+      isActiveProviderLocalModel({
+        OPENCLAUDE_USE_GEMINI_VERTEX: '1',
+        OPENAI_API_BASE: 'http://localhost:11434/v1',
       }),
     ).toBe(false)
   })

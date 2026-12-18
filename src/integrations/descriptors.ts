@@ -10,6 +10,7 @@ export type TransportKind =
   | 'openai-compatible'
   | 'local'
   | 'gemini-native'
+  | 'gemini-vertex'
   | 'bedrock'
   | 'vertex'
 
@@ -32,6 +33,8 @@ export interface OpenAIShimTransportConfig {
   supportsApiFormatSelection?: boolean
   defaultApiFormat?: 'chat_completions' | 'responses' | 'responses_compat'
   requiredApiFormat?: 'chat_completions' | 'responses' | 'responses_compat'
+  /** Chat Completions tool calls cannot carry an active reasoning effort. */
+  suppressReasoningWithChatTools?: boolean
   supportsAuthHeaders?: boolean
   ui?: OpenAIShimUiConfig
   defaultAuthHeader?: OpenAIShimAuthHeaderConfig

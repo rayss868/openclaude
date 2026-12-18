@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process'
+import { captureSync } from './subprocess.ts'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, test } from 'bun:test'
@@ -8,7 +8,6 @@ import {
   HEAP_PERCENTAGE_ENV,
   HEAP_PERCENTAGE_FLAG,
   HEAP_SIZE_ENV,
-  HEAP_SIZE_FLAG,
   formatPercentageUnavailableStderr,
   getAvailableMemoryBytes,
   hasHeapLimitFlag,
@@ -24,7 +23,7 @@ const HEAP_LIMIT_PATH = join(import.meta.dir, '..', 'bin', 'heap-limit.mjs')
 const FOUR_GIB = 4 * 1024 * 1024 * 1024
 
 function expectSuccessfulLauncherSpawn(
-  result: ReturnType<typeof spawnSync>,
+  result: ReturnType<typeof captureSync>,
 ): void {
   expect(result.error).toBeUndefined()
   expect(result.status).toBe(0)
@@ -41,7 +40,16 @@ describe('openclaude launcher heap guard', () => {
     expect(source).toContain("resolved.source === 'percentage-unavailable'")
     expect(source).toContain('--expose-gc')
     expect(source).toContain('spawnSync(process.execPath')
-    expect(source).toContain("from './heap-limit.mjs'")
+    // The launcher must not statically import its bin/*.mjs siblings: distro
+    // layouts that copy only the launcher file (issue #2255) would otherwise
+    // crash with ERR_MODULE_NOT_FOUND before any code runs. Siblings load
+    // dynamically with inline fallbacks instead.
+    expect(source).not.toContain("from './heap-limit.mjs'")
+    expect(source).not.toContain("from './node-compile-cache.mjs'")
+    expect(source).toContain("'./heap-limit.mjs'")
+    expect(source).toContain("'./node-compile-cache.mjs'")
+    expect(source).toContain('fallbackResolveHeapSizeMb')
+    expect(source).toContain('fallbackEnableNodeCompileCacheIfAvailable')
     const importingBranch = source.slice(source.indexOf('if (existsSync(distPath))'))
     const relaunchIndex = importingBranch.indexOf('relaunchWithLongSessionHeapIfNeeded()')
     const compileCacheIndex = importingBranch.indexOf('enableNodeCompileCacheIfAvailable()')
@@ -72,6 +80,7 @@ describe('openclaude launcher heap guard', () => {
     expect(source).not.toMatch(/import\s*\{[^}]*enableCompileCache[^}]*\}\s*from\s*['"]node:module['"]/s)
   })
 
+  // Real CLI startup has an 8s child deadline; allow time to assert its result.
   test('strips launcher-only percentage before Commander when native heap and expose-gc are present', () => {
     const env = {
       ...process.env,
@@ -79,7 +88,7 @@ describe('openclaude launcher heap guard', () => {
     }
     delete env.OPENCLAUDE_HEAP_RELAUNCHED
     delete env.OPENCLAUDE_DISABLE_HEAP_RELAUNCH
-    const result = spawnSync(
+    const result = captureSync(
       process.execPath,
       [
         '--expose-gc',
@@ -88,7 +97,6 @@ describe('openclaude launcher heap guard', () => {
         '--version',
       ],
       {
-        encoding: 'utf8',
         timeout: 8000,
         env,
       },
@@ -98,19 +106,19 @@ describe('openclaude launcher heap guard', () => {
     expect(output).not.toContain(
       "unknown option '--max-old-space-size-percentage=50'",
     )
-  })
+  }, 10_000)
 
+  // Real CLI startup has an 8s child deadline; allow time to assert its result.
   test('strips launcher-only percentage before Commander when heap relaunch is disabled', () => {
     const env = {
       ...process.env,
       OPENCLAUDE_DISABLE_HEAP_RELAUNCH: '1',
     }
     delete env.OPENCLAUDE_HEAP_RELAUNCHED
-    const result = spawnSync(
+    const result = captureSync(
       process.execPath,
       [BIN_PATH, '--max-old-space-size-percentage=50', '--version'],
       {
-        encoding: 'utf8',
         timeout: 8000,
         env,
       },
@@ -120,19 +128,19 @@ describe('openclaude launcher heap guard', () => {
     expect(output).not.toContain(
       "unknown option '--max-old-space-size-percentage=50'",
     )
-  })
+  }, 10_000)
 
+  // Real CLI startup has an 8s child deadline; allow time to assert its result.
   test('strips launcher-only percentage when OPENCLAUDE_HEAP_RELAUNCHED is already set', () => {
     const env = {
       ...process.env,
       OPENCLAUDE_HEAP_RELAUNCHED: '1',
     }
     delete env.OPENCLAUDE_DISABLE_HEAP_RELAUNCH
-    const result = spawnSync(
+    const result = captureSync(
       process.execPath,
       [BIN_PATH, '--max-old-space-size-percentage=50', '--version'],
       {
-        encoding: 'utf8',
         timeout: 8000,
         env,
       },
@@ -142,7 +150,7 @@ describe('openclaude launcher heap guard', () => {
     expect(output).not.toContain(
       "unknown option '--max-old-space-size-percentage=50'",
     )
-  })
+  }, 10_000)
 })
 
 describe('heap-limit percentage resolution', () => {
@@ -276,6 +284,24 @@ describe('heap-limit percentage resolution', () => {
       mb: DEFAULT_HEAP_SIZE_MB,
       source: 'default',
     })
+  })
+
+  test('uses a 32-bit-safe default heap on 32-bit hosts', () => {
+    expect(resolveHeapSizeMb({ argv: [], env: {}, arch: 'arm' })).toEqual({
+      mb: 1024,
+      source: 'default',
+    })
+    expect(
+      resolveHeapSizeMb({
+        argv: ['--max-old-space-size-percentage=50'],
+        env: {},
+        availableBytes: 0,
+        arch: 'arm',
+      }),
+    ).toEqual({ mb: 1024, source: 'percentage-unavailable', percentage: 50 })
+    expect(resolveHeapSizeMb({ argv: [], env: {}, arch: 'arm64' }).mb).toBe(
+      DEFAULT_HEAP_SIZE_MB,
+    )
   })
 
   test('ignores an invalid percentage and uses the next source', () => {

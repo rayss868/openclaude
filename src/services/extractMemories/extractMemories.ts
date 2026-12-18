@@ -367,10 +367,6 @@ export function initExtractMemories(): void {
       return
     }
 
-    const teamMemoryEnabled = feature('TEAMMEM')
-      ? teamMemPaths!.isTeamMemoryEnabled()
-      : false
-
     const skipIndex = getFeatureValue_CACHED_MAY_BE_STALE(
       'tengu_moth_copse',
       false,
@@ -409,6 +405,13 @@ export function initExtractMemories(): void {
       const existingMemories = formatMemoryManifest(
         await scanMemoryFiles(memoryDir, extractionAbortController.signal),
       )
+
+      // Resolve sync eligibility inside the in-progress guard. A newer
+      // context can supersede this one during the scan or the Git lookup.
+      const teamMemoryEnabled = feature('TEAMMEM')
+        ? await teamMemPaths!.isTeamMemorySyncEnabledForSession()
+        : false
+      if (extractionAbortController.signal.aborted) return
 
       const userPrompt =
         feature('TEAMMEM') && teamMemoryEnabled

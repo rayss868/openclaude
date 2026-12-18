@@ -24,7 +24,10 @@ import type { ToolUseContext } from '../Tool.js'
 import type { AgentDefinition } from '../tools/AgentTool/loadAgentsDir.js'
 import type { AgentId } from '../types/ids.js'
 import type { Message } from '../types/message.js'
+import { getSessionId } from '../bootstrap/state.js'
 import { createChildAbortController } from './abortController.js'
+import { raceAbort } from './boundedAsync.js'
+import { AbortError } from './errors.js'
 import { logForDebugging } from './debug.js'
 import { cloneFileStateCache } from './fileStateCache.js'
 import type { REPLHookContext } from './hooks/postSamplingHooks.js'
@@ -33,6 +36,9 @@ import {
   extractTextContent,
   getLastAssistantMessage,
 } from './messages.js'
+import { getDefaultMainLoopModelSetting, getProviderRequestModel, parseUserSpecifiedModel } from './model/model.js'
+import { getActiveProviderProfile } from './providerProfiles.js'
+import { getAPIProvider } from './model/providers.js'
 import { createDenialTrackingState } from './permissions/denialTracking.js'
 import { parseToolListFromCLI } from './permissions/permissionSetup.js'
 import { recordSidechainTranscript } from './sessionStorage.js'
@@ -322,6 +328,55 @@ export type SubagentContextOverrides = {
   contentReplacementState?: ContentReplacementState
 }
 
+/** Include profileless transport changes, not just named-profile changes. */
+export function getAmbientQueryProviderKey(): string {
+  return `${getAPIProvider()}:${getActiveProviderProfile()?.id ?? ''}`
+}
+
+/** Return provenance only while its owner and model options are unchanged. */
+export function getOwnedQueryModelSelection(context: ToolUseContext) {
+  const selection = context.queryModelSelection?.current
+  return context.queryModelSelection?.agentId === context.agentId &&
+    selection?.options === context.options &&
+    selection.model === context.options.mainLoopModel
+    ? selection
+    : undefined
+}
+
+export function getQueryModelSelection(context: ToolUseContext) {
+  const selection = getOwnedQueryModelSelection(context)
+  return !selection?.followsProvider || context.options.providerOverride ||
+    selection?.providerKey === getAmbientQueryProviderKey()
+    ? selection
+    : undefined
+}
+
+/** Re-select an inherited ambient pair before consuming a context under a new provider. */
+export function refreshAmbientQueryModelSelection(context: ToolUseContext): ToolUseContext {
+  const selection = getOwnedQueryModelSelection(context)
+  const providerKey = getAmbientQueryProviderKey()
+  if (!selection?.followsProvider || context.options.providerOverride ||
+    selection.providerKey === providerKey) return context
+
+  const state = context.getAppState()
+  const selectedModel = state.mainLoopModelForSession ?? state.mainLoopModel ?? getDefaultMainLoopModelSetting()
+  const runtimeModel = parseUserSpecifiedModel(selectedModel)
+  const options = { ...context.options, mainLoopModel: runtimeModel }
+  // A retained reader still owns its earlier options/selection snapshot.
+  return {
+    ...context,
+    options,
+    queryModelSelection: {
+      agentId: context.agentId,
+      current: {
+        ...selection, options, model: runtimeModel, selectedModel, runtimeModel,
+        requestModel: getProviderRequestModel(selectedModel, runtimeModel),
+        providerKey,
+      },
+    },
+  }
+}
+
 /**
  * Creates an isolated ToolUseContext for subagents.
  *
@@ -365,6 +420,31 @@ export function createSubagentContext(
   parentContext: ToolUseContext,
   overrides?: SubagentContextOverrides,
 ): ToolUseContext {
+  if (!overrides?.options) parentContext = refreshAmbientQueryModelSelection(parentContext)
+  const selection = getQueryModelSelection(parentContext)
+  const providerKey = getAmbientQueryProviderKey()
+  let runtimeModel = selection?.runtimeModel ?? parentContext.options.mainLoopModel
+  let requestModel = selection?.requestModel ?? parentContext.options.mainLoopModel
+  // Fresh root options can predate async /btw or SDK preparation. Establish
+  // the concrete/request pair together from the current configured selection.
+  // Saved selections, explicit children and fixed providers keep their choices.
+  if (!overrides?.options && !parentContext.options.providerOverride &&
+    !parentContext.queryModelSelection?.current && !parentContext.agentId) {
+    const state = parentContext.getAppState()
+    const selectedModel = state.mainLoopModelForSession ?? state.mainLoopModel ?? getDefaultMainLoopModelSetting()
+    runtimeModel = parseUserSpecifiedModel(selectedModel)
+    requestModel = getProviderRequestModel(
+      selectedModel,
+      runtimeModel,
+    )
+  }
+  // Explicit options (including same-runtime model overrides) take precedence.
+  const options = overrides?.options ?? {
+    ...parentContext.options,
+    mainLoopModel: runtimeModel,
+  }
+  const agentId = overrides?.agentId ?? createAgentId()
+
   // Determine abortController: explicit override > share parent's > new child
   const abortController =
     overrides?.abortController ??
@@ -470,10 +550,32 @@ export function createSubagentContext(
     openMessageSelector: undefined,
 
     // Fields that can be overridden or copied from parent
-    options: overrides?.options ?? parentContext.options,
+    options,
     messages: overrides?.messages ?? parentContext.messages,
     // Generate new agentId for subagents (each subagent should have its own ID)
-    agentId: overrides?.agentId ?? createAgentId(),
+    agentId,
+    // The spawning context's agent id, or the main session id when the
+    // parent is the main thread — subagent telemetry reports it as
+    // parent_agent_id.
+    parentAgentId: parentContext.agentId ?? getSessionId(),
+    // Runtime options retain the concrete model for budgets and capabilities.
+    // Request aliases/reasoning travel separately, owned by this child. Explicit
+    // options start a new selection even when the concrete model is unchanged.
+    queryModelSelection: {
+      agentId,
+      ...(!overrides?.options && {
+        current: {
+          options,
+          model: options.mainLoopModel,
+          selectedModel: requestModel,
+          runtimeModel: options.mainLoopModel,
+          requestModel,
+          providerKey,
+          followsProvider: selection?.followsProvider ??
+            (!parentContext.agentId && !parentContext.queryModelSelection?.current),
+        },
+      }),
+    },
     agentType: overrides?.agentType,
     ...(overrides?.queryLifecycle
       ? { queryLifecycle: overrides.queryLifecycle }
@@ -485,6 +587,9 @@ export function createSubagentContext(
       depth: (parentContext.queryTracking?.depth ?? -1) + 1,
     },
     fileReadingLimits: parentContext.fileReadingLimits,
+    replInnerExecution: parentContext.replInnerExecution,
+    replPromptWaitTracker: parentContext.replPromptWaitTracker,
+    replAgentConcurrencyBudget: parentContext.replAgentConcurrencyBudget,
     userModified: parentContext.userModified,
     criticalSystemReminder_EXPERIMENTAL:
       overrides?.criticalSystemReminder_EXPERIMENTAL,
@@ -559,21 +664,18 @@ export async function runForkedAgent({
   // When skipTranscript is set, skip agent ID creation and all transcript I/O
   const agentId = skipTranscript ? undefined : createAgentId(forkLabel)
   let lastRecordedUuid: UUID | null = null
-  if (agentId) {
-    await recordSidechainTranscript(initialMessages, agentId).catch(err =>
-      logForDebugging(
-        `Forked agent [${forkLabel}] failed to record initial transcript: ${err}`,
-      ),
-    )
-    // Track the last recorded message UUID for parent chain continuity
-    lastRecordedUuid =
-      initialMessages.length > 0
-        ? initialMessages[initialMessages.length - 1]!.uuid
-        : null
-  }
-
-  // Run the query loop with isolated context (cache-safe params preserved)
+  const signal = isolatedToolUseContext.abortController.signal
+  // Initial persistence can now be interrupted too, so it belongs to cleanup.
   try {
+    if (agentId) {
+      await raceAbort(recordSidechainTranscript(initialMessages, agentId), signal).catch(err => {
+        if (signal.aborted) throw new AbortError()
+        logForDebugging(`Forked agent [${forkLabel}] failed to record initial transcript: ${err}`)
+      })
+      lastRecordedUuid = initialMessages.at(-1)?.uuid ?? null
+    }
+
+    // Run the query loop with isolated context (cache-safe params preserved)
     for await (const message of query({
       messages: initialMessages,
       systemPrompt,
@@ -626,12 +728,10 @@ export async function runForkedAgent({
           msg.type === 'user' ||
           msg.type === 'progress')
       ) {
-        await recordSidechainTranscript([msg], agentId, lastRecordedUuid).catch(
-          err =>
-            logForDebugging(
-              `Forked agent [${forkLabel}] failed to record transcript: ${err}`,
-            ),
-        )
+        await raceAbort(recordSidechainTranscript([msg], agentId, lastRecordedUuid), signal).catch(err => {
+          if (signal.aborted) throw new AbortError()
+          logForDebugging(`Forked agent [${forkLabel}] failed to record transcript: ${err}`)
+        })
         if (msg.type !== 'progress') {
           lastRecordedUuid = msg.uuid
         }

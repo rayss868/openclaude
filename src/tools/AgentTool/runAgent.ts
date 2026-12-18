@@ -2,8 +2,12 @@ import { feature } from 'bun:bundle'
 import type { UUID } from 'crypto'
 import { randomUUID } from 'crypto'
 import uniqBy from 'lodash-es/uniqBy.js'
+import { isEnvTruthy } from '../../utils/envUtils.js'
 import { logForDebugging } from 'src/utils/debug.js'
-import { getProjectRoot, getSessionId } from '../../bootstrap/state.js'
+import { getProjectRoot } from '../../bootstrap/state.js'
+import { REPL_TOOL_NAME } from '../REPLTool/constants.js'
+import { getReplPrimitiveTools } from '../REPLTool/primitiveTools.js'
+import { buildReplToolInventory, getDefaultReplPrimitiveNames, resolveReplPrimitiveNames } from '../REPLTool/toolWrappers.js'
 import { getCommand, getSkillToolCommands, hasCommand } from '../../commands.js'
 import {
   DEFAULT_AGENT_PROMPT,
@@ -29,6 +33,7 @@ import type {
 } from '../../services/mcp/types.js'
 import type { Tool, Tools, ToolUseContext } from '../../Tool.js'
 import { killShellTasksForAgent } from '../../tasks/LocalShellTask/killShellTasks.js'
+import { killMcpServerTasksForAgent } from '../../tasks/McpServerTask/McpServerTask.js'
 import type { Command } from '../../types/command.js'
 import type { AgentId } from '../../types/ids.js'
 import type {
@@ -44,6 +49,7 @@ import type {
 } from '../../types/message.js'
 import { createAttachmentMessage } from '../../utils/attachments.js'
 import { AbortError } from '../../utils/errors.js'
+import { raceAbort } from '../../utils/boundedAsync.js'
 import { getDisplayPath } from '../../utils/file.js'
 import {
   cloneFileStateCache,
@@ -64,6 +70,7 @@ import { resolveAgentRunModelRouting, shouldEnforceModelAllowlist } from '../../
 import { getInitialSettings } from '../../utils/settings/settings.js'
 import {
   clearAgentTranscriptSubdir,
+  getAgentTranscriptPath,
   recordSidechainTranscript,
   setAgentTranscriptSubdir,
   writeAgentMetadata,
@@ -248,6 +255,49 @@ function isRecordableMessage(
   )
 }
 
+export function getForkedCommandToolPool(
+  agentDefinition: AgentDefinition,
+  context: ToolUseContext,
+): {
+  availableTools: Tools
+  availableReplPrimitiveToolNames?: readonly string[]
+  refreshAvailableTools?: ToolUseContext['options']['refreshTools']
+} {
+  const { tools, refreshTools, replPrimitiveToolNames, agentDefinitions, mcpInventory } = context.options
+  const repl = tools.find(tool => tool.name === REPL_TOOL_NAME)
+  if (!repl) {
+    // The live headless host already refreshes the parent's filtered pool.
+    // runAgent applies the forked command's agent restrictions to that pool.
+    return {
+      availableTools: tools,
+      ...(mcpInventory && refreshTools && { refreshAvailableTools: refreshTools }),
+    }
+  }
+  const primitiveGrant =
+    replPrimitiveToolNames ?? getDefaultReplPrimitiveNames(tools, agentDefinitions.activeAgents)
+  if (resolveAgentTools(agentDefinition, [repl]).resolvedTools.length === 0) {
+    // Nested agents have no root refresh callback. Recover their hidden
+    // primitives from their own inventory and keep live refreshes within
+    // that same parent grant.
+    const directTools = refreshTools?.({ forceDirectToolInventory: true }).tools ??
+      uniqBy([...tools, ...buildReplToolInventory({
+        sessionTools: tools,
+        permissionContext: context.getAppState().toolPermissionContext,
+        allowedPrimitiveNames: primitiveGrant,
+      })], 'name')
+    const allowedNames = new Set([...tools.map(tool => tool.name), ...primitiveGrant])
+    return {
+      availableTools: directTools.filter(tool =>
+        tool.name !== REPL_TOOL_NAME && allowedNames.has(tool.name),
+      ),
+    }
+  }
+  return {
+    availableTools: tools,
+    availableReplPrimitiveToolNames: primitiveGrant,
+  }
+}
+
 export async function* runAgent({
   agentDefinition,
   promptMessages,
@@ -263,6 +313,8 @@ export async function* runAgent({
   maxSteps,
   preserveToolUseResults,
   availableTools,
+  refreshAvailableTools,
+  availableReplPrimitiveToolNames,
   allowedTools,
   onCacheSafeParams,
   contentReplacementState,
@@ -298,11 +350,13 @@ export async function* runAgent({
   maxSteps?: number
   /** Preserve toolUseResult on messages for subagents with viewable transcripts */
   preserveToolUseResults?: boolean
-  /** Precomputed tool pool for the worker agent. Computed by the caller
-   * (AgentTool.tsx) to avoid a circular dependency between runAgent and tools.ts.
-   * Always contains the full tool pool assembled with the worker's own permission
-   * mode, independent of the parent's tool restrictions. */
+  /** Tool pool selected by the caller. AgentTool assembles a worker pool with
+   * the worker's permission mode. Forked commands inherit the parent's pool. */
   availableTools: Tools
+  /** Refreshes the caller's worker pool before applying this agent's restrictions. */
+  refreshAvailableTools?: ToolUseContext['options']['refreshTools']
+  /** When inheriting a wrapped tool pool, limit primitives to the parent's grant. */
+  availableReplPrimitiveToolNames?: readonly string[]
   /** Tool permission rules to add to the agent's session allow rules.
    * When provided, replaces ALL allow rules so the agent only has what's
    * explicitly listed (parent approvals don't leak through). */
@@ -411,6 +465,21 @@ export async function* runAgent({
   ) {
     throw new Error(
       `Model '${effectiveModel}' is not available. Your organization restricts model selection.`,
+    )
+  }
+
+  // Definitions that resolve to the inherited/default model need no new
+  // selection permission. A route has its own effective-model check above.
+  if (
+    effectiveModel === resolvedAgentModel &&
+    !providerOverride &&
+    agentDefinition.model &&
+    resolvedAgentModel !== getAgentModel(undefined, toolUseContext.options.mainLoopModel, model, permissionMode) &&
+    !isModelAllowed(agentDefinition.model) &&
+    !isModelAllowed(resolvedAgentModel)
+  ) {
+    throw new Error(
+      `Model '${resolvedAgentModel}' is not available. Your organization restricts model selection.`,
     )
   }
 
@@ -578,9 +647,12 @@ export async function* runAgent({
     }
   }
 
+  const workerInventory = useExactTools ? undefined : refreshAvailableTools?.()
+  const workerToolsAtStart = workerInventory?.tools ?? availableTools
+  const workerClientsAtStart = workerInventory?.mcpClients ?? toolUseContext.options.mcpClients
   const resolvedTools = useExactTools
     ? availableTools
-    : resolveAgentTools(agentDefinition, availableTools, isAsync).resolvedTools
+    : resolveAgentTools(agentDefinition, workerToolsAtStart, isAsync).resolvedTools
 
   const additionalWorkingDirectories = Array.from(
     appState.toolPermissionContext.additionalWorkingDirectories.keys(),
@@ -733,16 +805,16 @@ export async function* runAgent({
     cleanup: mcpCleanup,
   } = await initializeAgentMcpServers(
     agentDefinition,
-    toolUseContext.options.mcpClients,
+    workerClientsAtStart,
   )
 
   // Merge agent MCP tools with resolved agent tools, deduplicating by name.
   // resolvedTools is already deduplicated (see resolveAgentTools), so skip
   // the spread + uniqBy overhead when there are no agent-specific MCP tools.
-  const allTools =
-    agentMcpTools.length > 0
-      ? uniqBy([...resolvedTools, ...agentMcpTools], 'name')
-      : resolvedTools
+  const withAgentMcpTools = (tools: Tools): Tools => agentMcpTools.length > 0
+    ? uniqBy([...tools, ...agentMcpTools], 'name')
+    : tools
+  const allTools = withAgentMcpTools(resolvedTools)
 
   // Build agent-specific options
   const agentOptions: ToolUseContext['options'] = {
@@ -758,6 +830,17 @@ export async function* runAgent({
     permissionSessionId: toolUseContext.options.permissionSessionId,
     appendSystemPrompt: toolUseContext.options.appendSystemPrompt,
     tools: allTools,
+    ...(allTools.some(tool => tool.name === REPL_TOOL_NAME) && {
+      replPrimitiveToolNames: useExactTools
+        ? toolUseContext.options.replPrimitiveToolNames ??
+          getDefaultReplPrimitiveNames(allTools, toolUseContext.options.agentDefinitions.activeAgents)
+        : resolveReplPrimitiveNames({
+            primitiveTools: getReplPrimitiveTools(),
+            sessionTools: allTools,
+            simpleMode: isEnvTruthy(process.env.OPENCLAUDE_SIMPLE),
+            subagent: { definition: agentDefinition, isAsync },
+          }).filter(name => availableReplPrimitiveToolNames?.includes(name) ?? true),
+    }),
     commands: [],
     debug: toolUseContext.options.debug,
     verbose: toolUseContext.options.verbose,
@@ -771,6 +854,7 @@ export async function* runAgent({
       : { type: 'disabled' as const },
     mcpClients: mergedMcpClients,
     mcpResources: toolUseContext.options.mcpResources,
+    mcpInventory: toolUseContext.options.mcpInventory,
     agentDefinitions: toolUseContext.options.agentDefinitions,
     // Fork children (useExactTools path) need querySource on context.options
     // for the recursive-fork guard at AgentTool.tsx call() — it checks
@@ -779,6 +863,25 @@ export async function* runAgent({
     // reads undefined and only the message-scan fallback fires — which
     // autocompact defeats by replacing the fork-boilerplate message.
     ...(useExactTools && { querySource }),
+  }
+  if (refreshAvailableTools && !useExactTools) {
+    const agentClients = mergedMcpClients.slice(workerClientsAtStart.length)
+    let workerTools = workerToolsAtStart
+    let workerClients = workerClientsAtStart
+    let tools = allTools
+    let mcpClients = mergedMcpClients
+    agentOptions.refreshTools = () => {
+      const refreshed = refreshAvailableTools()
+      if (workerTools !== refreshed.tools) {
+        workerTools = refreshed.tools
+        tools = withAgentMcpTools(resolveAgentTools(agentDefinition, workerTools, isAsync).resolvedTools)
+      }
+      if (refreshed.mcpClients && workerClients !== refreshed.mcpClients) {
+        workerClients = refreshed.mcpClients
+        mcpClients = [...workerClients, ...agentClients]
+      }
+      return { tools, mcpClients, replPrimitiveToolNames: agentOptions.replPrimitiveToolNames }
+    }
   }
 
   // Create subagent context using shared helper
@@ -839,21 +942,44 @@ export async function* runAgent({
     logForDebugging(`Failed to write agent metadata: ${_err}`)
   }
 
-  // Record initial messages before the query loop starts.
-  // Fire-and-forget — persistence failure shouldn't block the agent.
-  // Only write the transcript if identity metadata was successfully persisted,
-  // ensuring we never leave a transcript that would resume without its restricted identity.
-  if (metadataWritten) {
-    void recordSidechainTranscript(initialMessages, agentId).catch(_err =>
-      logForDebugging(`Failed to record sidechain transcript: ${_err}`),
-    )
-  } else {
-    logForDebugging('Skipping initial transcript write because identity metadata persistence failed')
+  let transcriptDestination: string | undefined
+  agentToolUseContext.getAgentTranscriptPath = id => id === agentId ? transcriptDestination : undefined
+
+  function recordAgentTranscript(messages: Message[], parentUuid?: UUID | null) {
+    const outputDestination = getAgentTranscriptPath(agentId)
+    transcriptDestination = outputDestination
+    // Storage captures this same path synchronously. Publish submission order,
+    // so an older delayed write cannot replace a newer session's destination.
+    const write = recordSidechainTranscript(messages, agentId, parentUuid)
+    rootSetAppState(prev => {
+      const task = prev.tasks?.[agentId]
+      if (task?.type !== 'local_agent' || task.outputDestination === outputDestination) return prev
+      return { ...prev, tasks: { ...prev.tasks, [agentId]: { ...task, outputDestination } } }
+    })
+    return write
   }
-  // Track the last recorded message UUID for parent chain continuity
+
+  // Track the last recorded message UUID for parent chain continuity.
   let lastRecordedUuid: UUID | null = initialMessages.at(-1)?.uuid ?? null
 
   try {
+    // Serialize the initial transcript with subsequent writes. The producer
+    // resolves after the local append, without flushing unrelated sessions.
+    // Preserve the identity-metadata gate and best-effort persistence policy.
+    if (metadataWritten) {
+      // Storage owns a cleaned message array and tracks this producer even
+      // when cancellation releases the runner before its append finishes.
+      await raceAbort(
+        recordAgentTranscript(initialMessages),
+        agentAbortController.signal,
+      ).catch(err => {
+        if (agentAbortController.signal.aborted) throw new AbortError()
+        logForDebugging(`Failed to record sidechain transcript: ${err}`)
+      })
+    } else {
+      logForDebugging('Skipping initial transcript write because identity metadata persistence failed')
+    }
+    if (agentAbortController.signal.aborted) throw new AbortError()
     let queryTerminal: Terminal | undefined
     const configuredMaxSteps =
       Number.isSafeInteger(maxSteps) && maxSteps! > 0
@@ -918,13 +1044,13 @@ export async function* runAgent({
           // Record only the new message with correct parent (O(1) per message)
           // Only write if identity metadata was successfully persisted.
           if (metadataWritten) {
-            await recordSidechainTranscript(
-              [message],
-              agentId,
-              lastRecordedUuid,
-            ).catch(err =>
-              logForDebugging(`Failed to record sidechain transcript: ${err}`),
-            )
+            await raceAbort(
+              recordAgentTranscript([message], lastRecordedUuid),
+              agentAbortController.signal,
+            ).catch(err => {
+              if (agentAbortController.signal.aborted) throw new AbortError()
+              logForDebugging(`Failed to record sidechain transcript: ${err}`)
+            })
           }
           if (message.type !== 'progress') {
             lastRecordedUuid = message.uuid
@@ -953,6 +1079,13 @@ export async function* runAgent({
       agentDefinition.callback()
     }
   } finally {
+    // Cancel this agent's MCP server tasks while its connections are still
+    // open, so tasks/cancel can reach agent-specific servers.
+    await killMcpServerTasksForAgent(
+      agentId,
+      toolUseContext.getAppState,
+      rootSetAppState,
+    )
     // Clean up agent-specific MCP servers (runs on normal completion, abort, or error)
     await mcpCleanup()
     // Clean up agent's session hooks

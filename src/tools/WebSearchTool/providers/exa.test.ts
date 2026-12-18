@@ -46,11 +46,11 @@ describe('exaProvider search request shape', () => {
   })
 
   test('requests contents.highlights so descriptions are populated', async () => {
-    let capturedBody: any = null
+    let capturedBody: Record<string, unknown> = {}
     let capturedHeaders: Record<string, string> = {}
-    globalThis.fetch = (async (_input: any, init: any) => {
+    globalThis.fetch = (async (_input: Parameters<typeof fetch>[0], init: Parameters<typeof fetch>[1]) => {
       capturedHeaders = (init?.headers ?? {}) as Record<string, string>
-      capturedBody = init?.body ? JSON.parse(init.body as string) : null
+      capturedBody = init?.body ? JSON.parse(init?.body as string) : {}
       return new Response(JSON.stringify({ results: [] }), { status: 200 })
     }) as typeof fetch
 
@@ -66,9 +66,9 @@ describe('exaProvider search request shape', () => {
   })
 
   test('forwards allowed_domains/blocked_domains as includeDomains/excludeDomains', async () => {
-    let capturedBody: any = null
-    globalThis.fetch = (async (_input: any, init: any) => {
-      capturedBody = JSON.parse(init.body as string)
+    let capturedBody: Record<string, unknown> = {}
+    globalThis.fetch = (async (_input: Parameters<typeof fetch>[0], init: Parameters<typeof fetch>[1]) => {
+      capturedBody = JSON.parse(init?.body as string)
       return new Response(JSON.stringify({ results: [] }), { status: 200 })
     }) as typeof fetch
 
@@ -89,7 +89,7 @@ describe('exaProvider response mapping', () => {
   })
 
   test('maps highlights[] into description (joined with ellipsis)', async () => {
-    globalThis.fetch = (async (_input: any, _init: any) => new Response(JSON.stringify({
+    globalThis.fetch = (async (_input: Parameters<typeof fetch>[0], _init: Parameters<typeof fetch>[1]) => new Response(JSON.stringify({
       results: [{
         title: 'Nvidia post-Blackwell roadmap',
         url: 'https://example.com/nv',
@@ -114,7 +114,7 @@ describe('exaProvider response mapping', () => {
   })
 
   test('caps the joined description at 3 highlights', async () => {
-    globalThis.fetch = (async (_input: any, _init: any) => new Response(JSON.stringify({
+    globalThis.fetch = (async (_input: Parameters<typeof fetch>[0], _init: Parameters<typeof fetch>[1]) => new Response(JSON.stringify({
       results: [{
         title: 't', url: 'https://e.com/x',
         highlights: ['a', 'b', 'c', 'd', 'e'],
@@ -126,7 +126,7 @@ describe('exaProvider response mapping', () => {
   })
 
   test('falls back to text when highlights is empty/missing', async () => {
-    globalThis.fetch = (async (_input: any, _init: any) => new Response(JSON.stringify({
+    globalThis.fetch = (async (_input: Parameters<typeof fetch>[0], _init: Parameters<typeof fetch>[1]) => new Response(JSON.stringify({
       results: [{
         title: 't', url: 'https://e.com/x',
         text: 'Full page body content.',
@@ -138,7 +138,7 @@ describe('exaProvider response mapping', () => {
   })
 
   test('description is undefined when neither highlights nor text is present', async () => {
-    globalThis.fetch = (async (_input: any, _init: any) => new Response(JSON.stringify({
+    globalThis.fetch = (async (_input: Parameters<typeof fetch>[0], _init: Parameters<typeof fetch>[1]) => new Response(JSON.stringify({
       results: [{ title: 't', url: 'https://e.com/x' }],
     }), { status: 200 })) as typeof fetch
 
@@ -147,8 +147,66 @@ describe('exaProvider response mapping', () => {
   })
 
   test('throws on non-2xx response with status code', async () => {
-    globalThis.fetch = (async (_input: any, _init: any) =>
+    globalThis.fetch = (async (_input: Parameters<typeof fetch>[0], _init: Parameters<typeof fetch>[1]) =>
       new Response('quota exceeded', { status: 402 })) as typeof fetch
     await expect(exaProvider.search({ query: 'q' })).rejects.toThrow(/402/)
+  })
+})
+
+describe('exaProvider tuning env', () => {
+  const savedTuning = {
+    EXA_NUM_RESULTS: process.env.EXA_NUM_RESULTS,
+    EXA_SEARCH_TYPE: process.env.EXA_SEARCH_TYPE,
+  }
+
+  beforeEach(() => {
+    process.env.EXA_API_KEY = 'exa-test-key'
+  })
+
+  afterEach(() => {
+    for (const [k, v] of Object.entries(savedTuning)) {
+      if (v === undefined) delete process.env[k]
+      else process.env[k] = v
+    }
+  })
+
+  async function captureBody(): Promise<Record<string, unknown>> {
+    let capturedBody: Record<string, unknown> = {}
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      capturedBody = JSON.parse(String(init?.body)) as Record<string, unknown>
+      return new Response(JSON.stringify({ results: [] }), { status: 200 })
+    }) as unknown as typeof fetch
+    await exaProvider.search({ query: 'q' })
+    return capturedBody
+  }
+
+  test('EXA_SEARCH_TYPE selects the search type', async () => {
+    process.env.EXA_SEARCH_TYPE = 'Fast'
+    expect((await captureBody()).type).toBe('fast')
+  })
+
+  test('accepts multi-word Exa search types', async () => {
+    process.env.EXA_SEARCH_TYPE = 'deep-reasoning'
+    expect((await captureBody()).type).toBe('deep-reasoning')
+  })
+
+  test.each(['keyword-ish', 'neural'])('unsupported EXA_SEARCH_TYPE %p falls back to auto', async value => {
+    process.env.EXA_SEARCH_TYPE = value
+    expect((await captureBody()).type).toBe('auto')
+  })
+
+  test('EXA_NUM_RESULTS sets the result count', async () => {
+    process.env.EXA_NUM_RESULTS = '25'
+    expect((await captureBody()).numResults).toBe(25)
+  })
+
+  test('EXA_NUM_RESULTS is clamped to 50', async () => {
+    process.env.EXA_NUM_RESULTS = '500'
+    expect((await captureBody()).numResults).toBe(50)
+  })
+
+  test.each(['0', '-3', '2.5', 'many', ''])('invalid EXA_NUM_RESULTS %p uses the default', async value => {
+    process.env.EXA_NUM_RESULTS = value
+    expect((await captureBody()).numResults).toBe(15)
   })
 })

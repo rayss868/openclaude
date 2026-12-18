@@ -2,6 +2,35 @@
 
 OpenClaude supports multiple search backends through a provider adapter system.
 
+**Exa is the default search backend.** With no configuration at all, web search
+runs on Exa's keyless free tier. Add an `EXA_API_KEY` for higher limits; any other
+backend you configure with a key is used before the free tier.
+
+## Configure with `/search`
+
+The `/search` command sets everything below without editing env vars:
+
+| Command | Effect |
+|---|---|
+| `/search` | Pick a backend from a list that shows which ones have keys |
+| `/search <backend>` | Select a backend directly (`auto`, `exa`, `tavily`, `brave`, …); prompts for its key if needed |
+| `/search key [backend]` | Add or replace an API key in a hidden input (defaults to `exa`) |
+| `/search remove-key [backend]` | Remove a saved API key (defaults to `exa`) |
+| `/search status` | Show which backend handles searches and what it falls back to |
+| `/search test [query]` | Run a test search through the configured backends |
+
+Selections are saved as `WEB_SEARCH_PROVIDER` and the backend's key variable in
+the `env` block of `~/.openclaude.json` (readable only by you — the same file
+`/provider` uses), and take effect immediately. Keys are never accepted on the
+command line.
+
+Precedence: values saved by `/search` override the same variables exported in
+your shell, and are overridden by an `env` entry for that variable in any
+`settings.json` (user, project, `--settings`, or managed policy) — `/search`
+tells you when that happens. `/search remove-key` only removes keys that
+`/search` saved; a key that comes from your shell or a settings file is reported
+instead.
+
 ## Supported Providers
 
 | Provider | Env Var | Auth Header | Method |
@@ -15,22 +44,26 @@ OpenClaude supports multiple search backends through a provider adapter system.
 | SerpAPI | `WEB_PROVIDER=serpapi` | `Authorization: Bearer` | GET |
 | Firecrawl | `FIRECRAWL_API_KEY` | Internal | SDK |
 | Tavily | `TAVILY_API_KEY` | `Authorization: Bearer` | POST |
-| Exa | `EXA_API_KEY` | `x-api-key` | POST |
+| Exa (default) | `EXA_API_KEY` | `x-api-key` | POST |
+| Exa free tier | *(none — zero-config default)* | — | POST |
+| AnySearch (explicit only) | `ANYSEARCH_API_KEY` (optional) | `Authorization: Bearer` when set | POST |
+| Keenable (explicit only) | `KEENABLE_API_KEY` (optional) | `X-API-Key` when set | POST |
+| AI/ML API (explicit only, billed) | `AIMLAPI_API_KEY` (from the AI/ML API provider setup) | `Authorization: Bearer` | POST |
 | You.com | `YOU_API_KEY` | `X-API-Key` | GET |
 | Jina | `JINA_API_KEY` | `Authorization: Bearer` | GET |
 | Bing | `BING_API_KEY` | `Ocp-Apim-Subscription-Key` | GET |
 | Mojeek | `MOJEEK_API_KEY` | `Authorization: Bearer` | GET |
 | Linkup | `LINKUP_API_KEY` | `Authorization: Bearer` | POST |
-| DuckDuckGo | *(default)* | — | SDK |
+| DuckDuckGo | *(none — last-resort fallback)* | — | SDK |
 
 ## Quick Start
 
 ```bash
-# Tavily (recommended for AI — fast, RAG-ready)
-export TAVILY_API_KEY=tvly-your-key
-
-# Exa (neural search, semantic queries)
+# Exa (default) — works with no setup on the free tier; add a key for higher limits
 export EXA_API_KEY=your-exa-key
+
+# Tavily (fast, RAG-ready)
+export TAVILY_API_KEY=tvly-your-key
 
 # Brave (independent index, good free tier)
 export BRAVE_API_KEY=your-brave-key
@@ -52,16 +85,33 @@ export WEB_SEARCH_API=https://search.example.com/search
 | `auto` (default) | Try all configured providers in order, fall through on failure |
 | `ollama` | Local signed-in Ollama, then hosted Ollama when `OLLAMA_API_KEY` is set; throws if both fail |
 | `tavily` | Tavily only — throws on failure |
-| `exa` | Exa only — throws on failure |
+| `exa` | Exa only — keyed API when `EXA_API_KEY` is set, otherwise the free tier; throws on failure |
+| `anysearch` | AnySearch only — anonymous without a key, Bearer authentication with one; throws on failure |
+| `keenable` | Keenable only — keyless endpoint without a key, keyed endpoint with one; throws on failure |
+| `aimlapi` | AI/ML API Toolbox `web/search` only — billed to your AI/ML API balance; throws on failure. **Not in the auto chain** |
 | `brave` | Brave only — throws on failure |
 | `custom` | Custom API only — throws on failure. **Not in the auto chain** — must be explicitly selected |
 | `firecrawl` | Firecrawl only — throws on failure |
 | `ddg` | DuckDuckGo only — throws on failure |
 | `native` | Anthropic native / Codex only |
 
-**Auto mode priority:** ollama → firecrawl → tavily → exa → you → jina → brave → bing → mojeek → linkup → ddg
+**Auto mode priority:** exa → ollama → firecrawl → tavily → you → jina → brave → bing → mojeek → linkup → exa free tier → ddg
+
+Each entry is only tried when it is configured (has its key or route). Keyed Exa
+leads the chain; any other keyed backend still runs before the keyless Exa free
+tier, and DuckDuckGo is the last resort.
+
+In `auto` mode, providers with built-in web search (Anthropic first-party,
+Vertex, Foundry, Codex) keep using it. Set `WEB_SEARCH_PROVIDER=exa` to use Exa
+there too.
 
 > **Note:** The `custom` provider is excluded from the `auto` chain. It is only used when `WEB_SEARCH_PROVIDER=custom` is explicitly set. This prevents the generic outbound provider from silently becoming the default backend.
+
+AnySearch and Keenable are also explicit-only: selecting them does not change the existing `auto` chain.
+
+AI/ML API is explicit-only as well. Every search it runs is billed to your AI/ML API
+balance, so an `AIMLAPI_API_KEY` set up for the model provider never makes `auto`
+mode search through it; only `/search aimlapi` (or `WEB_SEARCH_PROVIDER=aimlapi`) does.
 
 ```bash
 # Fail loudly if Tavily is down (don't silently switch backends)
@@ -82,6 +132,96 @@ export WEB_SEARCH_TIMEOUT_SEC=30
 Invalid, fractional, zero, negative, or very large values fall back to 15s. Custom API providers keep their separate `WEB_CUSTOM_TIMEOUT_SEC` setting because self-hosted endpoints may need different budgets.
 
 ## Provider Request & Response Formats
+
+### AnySearch
+
+Run `/search anysearch` to use its general web search without a key, or `/search key anysearch` to add an optional key through hidden input. Anonymous access has lower service limits. `/search remove-key anysearch` removes a key saved by `/search`; keys from the shell or `settings.json` remain controlled by those sources.
+
+`ANYSEARCH_MAX_RESULTS` accepts an integer from 1 to 10 (default 10). Invalid values use 10. General search sends `query` and `max_results` to `POST https://api.anysearch.com/v1/search`. Results come from `data.results`; OpenClaude reports HTTP and business-code failures separately from an empty result list. A key, when present, is sent only as `Authorization: Bearer <key>` to that endpoint.
+
+```json
+{"query":"search terms","max_results":10}
+```
+
+### Keenable
+
+Run `/search keenable` to use it without a key, or `/search key keenable` to add an optional key through hidden input. Keyless access is rate-limited per IP; a key lifts those limits. `/search remove-key keenable` removes a key saved by `/search`; keys from the shell or `settings.json` remain controlled by those sources.
+
+Without a key, OpenClaude sends `query` and `max_results` (10) to `POST https://api.keenable.ai/v1/search/public` with an `X-Keenable-Title: OpenClaude` header. With `KEENABLE_API_KEY` set, the same body goes to `POST https://api.keenable.ai/v1/search` with the key in `X-API-Key`. Result text comes from each result's `snippet` (or its `description` when there is no snippet), flattened to one line and capped at 800 characters. Domain filters are applied to the returned hits.
+
+```json
+{"query":"search terms","max_results":10}
+```
+
+### AI/ML API (Toolbox `web/search`)
+
+Run `/search aimlapi`. It uses the `AIMLAPI_API_KEY` your AI/ML API provider setup
+already provides (`/provider`, `openclaude aimlapi topup`, or the environment variable —
+see [AI/ML API Setup](../../../docs/aimlapi-setup.md)); there is nothing to paste. The
+route's `OPENAI_API_KEY` fallback is used too, but only while `OPENAI_BASE_URL` is the
+canonical `https://api.aimlapi.com/v1`. When the active AI/ML API provider profile points at your own
+proxy instead, its key belongs to that proxy and is never sent to the Toolbox: AI/ML API
+search then reports itself as not configured.
+For a valid comma-separated credential pool, searches use its first key without automatic rotation.
+`/search` does not store or remove that key: an ambient `AIMLAPI_API_KEY` also selects
+AI/ML API as the model provider, so it is managed by the provider setup only. Without the
+key, `/search aimlapi` leaves your settings unchanged and says how to set it up.
+
+Each search runs the Toolbox tool `web/search` and is billed to your AI/ML API balance.
+The tool publishes a $0.0091–$0.0221 price range per run (as of 2026-10); a 10-result
+search was charged $0.0091. Every run requests a cost limit with `max_cost_usd: 0.025`;
+enforcement is handled by the Toolbox service.
+
+**Request:**
+```
+POST https://tools.aimlapi.com/v1/tools/run
+Authorization: Bearer $AIMLAPI_API_KEY
+X-AIMLAPI-Source: agent/openclaude
+X-AIMLAPI-Partner-ID: <OpenClaude partner id>
+Content-Type: application/json
+
+{"tool": "web/search",
+ "input": {"query": "search terms", "max_results": 10, "include_domains": ["example.com"]},
+ "max_cost_usd": 0.025, "wait_ms": 13000}
+```
+
+`allowed_domains` are sent as `include_domains`; the tool has no exclude field, so
+`blocked_domains` are applied to the results. Both lists are also enforced on the
+results like every other backend. `wait_ms` is the search timeout minus two seconds,
+clamped to 1000–30000 ms (13000 ms with the default `WEB_SEARCH_TIMEOUT_SEC=15`).
+This server-side wait is separate from the overall search timeout, which also covers polling.
+
+**Response:** `200` with the finished run, or `202` while it is still queued — OpenClaude
+then polls `GET https://tools.aimlapi.com/v1/tools/runs/{id}` (free) after
+`next_poll_hint_ms` until the run is `completed`, `failed`, `stopped` or `timed_out`, all
+within the search timeout. A run with `"is_error": true` is reported with its
+`error.message`.
+
+```json
+{
+  "id": "KsFgaANj50jSrzgHgNCLq",
+  "status": "completed",
+  "is_error": false,
+  "untrusted": true,
+  "output": {
+    "results": [
+      {
+        "url": "https://nodejs.org/en/blog/release",
+        "title": "Node.js",
+        "snippet": "Node.js 24.22.0 (LTS) ...",
+        "published_at": "2026-10-14T15:26:48.000Z"
+      }
+    ]
+  },
+  "cost": {"quoted_usd": 0.0091, "actual_usd": 0.0091, "credits": 18200, "over_max": false}
+}
+```
+
+Each result becomes a search hit: `title`, `url`, and the `snippet` as the description,
+prefixed with the publication date when `published_at` is present. Results are web
+content (`"untrusted": true`) and are passed to the model as search results, the same as
+every other backend's — never as instructions. The key and the attribution headers are
+sent only to `tools.aimlapi.com`, which is not configurable.
 
 ### Ollama
 
@@ -133,11 +273,18 @@ Content-Type: application/json
 }
 ```
 
-### Exa
+### Exa (default)
 
 ```bash
-export EXA_API_KEY=your-exa-key
+export EXA_API_KEY=your-exa-key   # optional — the free tier works without it
 ```
+
+| Env var | Default | Effect |
+|---|---|---|
+| `EXA_API_KEY` | — | Use the keyed Exa API (higher limits) |
+| `EXA_SEARCH_TYPE` | `auto` | `auto`, `instant`, `fast`, `deep-lite`, `deep`, or `deep-reasoning` (keyed API only; the deep types may need a higher `WEB_SEARCH_TIMEOUT_SEC`) |
+| `EXA_NUM_RESULTS` | `15` | Results per search, 1–50 (keyed API and free tier) |
+| `EXA_FREE_TIER` | on | Set to `0` to never use the keyless free tier |
 
 **Request:**
 ```
@@ -145,8 +292,10 @@ POST https://api.exa.ai/search
 x-api-key: your-exa-key
 Content-Type: application/json
 
-{"query": "search terms", "numResults": 10, "type": "auto"}
+{"query": "search terms", "numResults": 15, "type": "auto", "contents": {"highlights": true}}
 ```
+
+`allowed_domains` / `blocked_domains` are sent as `includeDomains` / `excludeDomains`.
 
 **Response:**
 ```json
@@ -155,11 +304,42 @@ Content-Type: application/json
     {
       "title": "Result Title",
       "url": "https://example.com/page",
-      "snippet": "A short summary of the page content...",
-      "score": 0.89
+      "highlights": ["The most query-relevant excerpt...", "Another excerpt..."],
+      "highlightScores": [0.91, 0.84]
     }
   ]
 }
+```
+
+### Exa Free Tier (Zero-Config Default)
+
+No configuration needed. When no `EXA_API_KEY` is set, OpenClaude calls Exa's
+hosted endpoint, which serves a free tier with a per-IP requests-per-second limit
+and a daily quota. Concurrent searches are spaced automatically. When the limit is
+hit, `auto` mode falls through to DuckDuckGo and skips the free tier for the next
+few minutes; in `exa` mode (and `/search test`) the error tells you to add a key
+with `/search key exa`.
+
+**Request** (MCP streamable HTTP, JSON-RPC):
+```
+POST https://mcp.exa.ai/mcp
+Content-Type: application/json
+Accept: application/json, text/event-stream
+x-exa-source: openclaude
+
+{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+ "params": {"name": "web_search_exa",
+            "arguments": {"query": "search terms", "objective": "...", "numResults": 15}}}
+```
+
+The reply is plain text (`Title:` / `URL:` / `Highlights:` blocks) inside an SSE
+`message` event. `allowed_domains` become `site:` operators in the query, and both
+domain lists are also enforced on the parsed results.
+
+Opt out (searches never go to Exa without a key):
+
+```bash
+export EXA_FREE_TIER=0
 ```
 
 ### You.com
@@ -425,9 +605,10 @@ Authorization: Bearer your-serpapi-key
 }
 ```
 
-### DuckDuckGo (Default Fallback)
+### DuckDuckGo (Last-Resort Fallback)
 
-No configuration needed. Uses the `duck-duck-scrape` npm package.
+No configuration needed. Uses the `duck-duck-scrape` npm package. In `auto` mode it
+runs only after every configured backend (including the Exa free tier) has failed.
 
 ```bash
 # Set as explicit-only backend

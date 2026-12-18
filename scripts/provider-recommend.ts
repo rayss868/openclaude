@@ -1,4 +1,6 @@
 // @ts-nocheck
+// Mirror legacy CLAUDE_* env names before provider env is read.
+import '../src/utils/envRebrandBootstrap.ts'
 
 import {
   applyBenchmarkLatency,
@@ -162,7 +164,7 @@ async function maybeApplyProfile(
   return true
 }
 
-async function main(): Promise<void> {
+export async function main(): Promise<void> {
   const options = parseOptions(process.argv.slice(2))
   const ollamaAvailable =
     options.provider !== 'openai' &&

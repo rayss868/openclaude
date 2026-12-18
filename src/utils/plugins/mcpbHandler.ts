@@ -18,6 +18,7 @@ import {
   getSettings_DEPRECATED,
   updateSettingsForSource,
 } from '../settings/settings.js'
+import type { SettingsJson } from '../settings/types.js'
 import { jsonParse, jsonStringify } from '../slowOperations.js'
 import { getSystemDirectories } from '../systemDirectories.js'
 import { classifyFetchError, logPluginFetch } from './fetchTelemetry.js'
@@ -141,9 +142,10 @@ function serverSecretsKey(pluginId: string, serverName: string): string {
 export function loadMcpServerUserConfig(
   pluginId: string,
   serverName: string,
+  workspaceSettings?: SettingsJson,
 ): UserConfigValues | null {
   try {
-    const settings = getSettings_DEPRECATED()
+    const settings = workspaceSettings ?? getSettings_DEPRECATED()
     const nonSensitive =
       settings.pluginConfigs?.[pluginId]?.mcpServers?.[serverName]
 
@@ -702,6 +704,7 @@ export async function loadMcpbFile(
   onProgress?: ProgressCallback,
   providedUserConfig?: UserConfigValues,
   forceConfigDialog?: boolean,
+  workspaceSettings?: SettingsJson,
 ): Promise<McpbLoadResult | McpbNeedsConfigResult> {
   const fs = getFsImplementation()
   const cacheDir = getMcpbCacheDir(pluginPath)
@@ -739,7 +742,7 @@ export async function loadMcpbFile(
       const serverName = manifest.name
 
       // Try to load existing config from settings.json or use provided config
-      const savedConfig = loadMcpServerUserConfig(pluginId, serverName)
+      const savedConfig = loadMcpServerUserConfig(pluginId, serverName, workspaceSettings)
       const userConfig = providedUserConfig || savedConfig || {}
 
       // Validate we have all required fields
@@ -796,7 +799,6 @@ export async function loadMcpbFile(
 
   // Not cached or changed - need to download/load and extract
   let mcpbData: Uint8Array
-  let mcpbFilePath: string
 
   if (isUrl(source)) {
     // Download from URL
@@ -804,7 +806,7 @@ export async function loadMcpbFile(
       .update(source)
       .digest('hex')
       .substring(0, 8)
-    mcpbFilePath = join(cacheDir, `${sourceHash}.mcpb`)
+    const mcpbFilePath = join(cacheDir, `${sourceHash}.mcpb`)
     mcpbData = await downloadMcpb(source, mcpbFilePath, onProgress)
   } else {
     // Load from local path
@@ -816,7 +818,6 @@ export async function loadMcpbFile(
 
     try {
       mcpbData = await fs.readFileBytes(localPath)
-      mcpbFilePath = localPath
     } catch (error) {
       if (isENOENT(error)) {
         const err = new Error(`MCPB file not found: ${localPath}`)
@@ -874,7 +875,7 @@ export async function loadMcpbFile(
     const serverName = manifest.name
 
     // Try to load existing config from settings.json or use provided config
-    const savedConfig = loadMcpServerUserConfig(pluginId, serverName)
+    const savedConfig = loadMcpServerUserConfig(pluginId, serverName, workspaceSettings)
     const userConfig = providedUserConfig || savedConfig || {}
 
     // Validate we have all required fields

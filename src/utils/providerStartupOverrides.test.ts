@@ -15,6 +15,7 @@ describe('clearStartupProviderOverrides', () => {
     }) => { env: Record<string, string> }) =>
       updater({
         env: {
+          OPENCLAUDE_USE_OPENAI: '1',
           CLAUDE_CODE_USE_OPENAI: '1',
           OPENAI_BASE_URL: 'https://api.minimax.io/v1',
           OPENAI_MODEL: 'minimax-m2.7',
@@ -26,6 +27,10 @@ describe('clearStartupProviderOverrides', () => {
           VENICE_API_KEY: 'sk-venice',
           LONGCAT_API_KEY: 'sk-longcat',
           ANTHROPIC_AUTH_TOKEN: 'stale-proxy-token',
+          GOOGLE_APPLICATION_CREDENTIALS: 'ambient-GOOGLE_APPLICATION_CREDENTIALS',
+          GOOGLE_CLOUD_PROJECT: 'ambient-GOOGLE_CLOUD_PROJECT',
+          GCLOUD_PROJECT: 'ambient-GCLOUD_PROJECT',
+          GOOGLE_PROJECT_ID: 'ambient-GOOGLE_PROJECT_ID',
           KEEP_ME: '1',
         },
       }),
@@ -33,7 +38,7 @@ describe('clearStartupProviderOverrides', () => {
 
     const error = clearStartupProviderOverrides({
       updateUserSettings,
-      saveConfig: saveConfig as any,
+      saveConfig: saveConfig,
     })
 
     expect(error).toBeNull()
@@ -41,6 +46,7 @@ describe('clearStartupProviderOverrides', () => {
       'userSettings',
       expect.objectContaining({
         env: expect.objectContaining({
+          OPENCLAUDE_USE_OPENAI: undefined,
           CLAUDE_CODE_USE_OPENAI: undefined,
           OPENAI_BASE_URL: undefined,
           OPENAI_MODEL: undefined,
@@ -57,6 +63,17 @@ describe('clearStartupProviderOverrides', () => {
     )
     expect(
       (saveConfig.mock.results[0]?.value as { env: Record<string, string> }).env,
-    ).toEqual({ KEEP_ME: '1' })
+    ).toEqual({ KEEP_ME: '1',
+      GOOGLE_APPLICATION_CREDENTIALS: 'ambient-GOOGLE_APPLICATION_CREDENTIALS',
+      GOOGLE_CLOUD_PROJECT: 'ambient-GOOGLE_CLOUD_PROJECT',
+      GCLOUD_PROJECT: 'ambient-GCLOUD_PROJECT',
+      GOOGLE_PROJECT_ID: 'ambient-GOOGLE_PROJECT_ID',
+    })
+    const patch = (updateUserSettings.mock.calls as unknown as Array<[string, { env: Record<string, unknown> }]>)[0]![1]
+    expect(patch.env).not.toHaveProperty('GOOGLE_APPLICATION_CREDENTIALS')
+    expect(patch.env).not.toHaveProperty('GOOGLE_CLOUD_PROJECT')
+    expect(patch.env).not.toHaveProperty('GCLOUD_PROJECT')
+    expect(patch.env).not.toHaveProperty('GOOGLE_PROJECT_ID')
+
   })
 })

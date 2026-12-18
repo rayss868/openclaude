@@ -9,15 +9,21 @@ import {
   CLAUDE_3_5_V2_SONNET_CONFIG,
   CLAUDE_3_7_SONNET_CONFIG,
   CLAUDE_HAIKU_4_5_CONFIG,
+  CLAUDE_HAIKU_5_5_CONFIG,
   CLAUDE_OPUS_4_1_CONFIG,
   CLAUDE_OPUS_4_5_CONFIG,
   CLAUDE_OPUS_4_6_CONFIG,
   CLAUDE_OPUS_4_7_CONFIG,
   CLAUDE_OPUS_4_8_CONFIG,
   CLAUDE_OPUS_4_CONFIG,
+  CLAUDE_FABLE_5_2_CONFIG,
+  CLAUDE_OPUS_5_5_CONFIG,
+  CLAUDE_OPUS_5_CONFIG,
   CLAUDE_SONNET_4_5_CONFIG,
   CLAUDE_SONNET_4_6_CONFIG,
   CLAUDE_SONNET_4_CONFIG,
+  CLAUDE_SONNET_5_5_CONFIG,
+  CLAUDE_SONNET_5_CONFIG,
 } from './model/configs.js'
 import {
   firstPartyNameToCanonical,
@@ -52,6 +58,69 @@ export const COST_TIER_15_75 = {
   webSearchRequests: 0.01,
 } as const satisfies ModelCosts
 
+// Fable 5.2: $8 / $40. Cache write is $10 (1.25x); cache read is $0.20 (0.025x).
+export const COST_FABLE_52 = {
+  inputTokens: 8,
+  outputTokens: 40,
+  promptCacheWriteTokens: 10,
+  promptCacheReadTokens: 0.2,
+  webSearchRequests: 0.01,
+} as const satisfies ModelCosts
+
+// Fable 5.2 fast mode: $16 / $80. Cache multipliers apply to the fast input price.
+export const COST_FABLE_52_FAST = {
+  inputTokens: 16,
+  outputTokens: 80,
+  promptCacheWriteTokens: 20,
+  promptCacheReadTokens: 0.4,
+  webSearchRequests: 0.01,
+} as const satisfies ModelCosts
+
+// Opus 5.5: $4 input / $20 output. Cache write is 1.25x; cache read is 0.05x.
+export const COST_OPUS_55 = {
+  inputTokens: 4,
+  outputTokens: 20,
+  promptCacheWriteTokens: 5,
+  promptCacheReadTokens: 0.2,
+  webSearchRequests: 0.01,
+} as const satisfies ModelCosts
+
+// Opus 5.5 fast mode: $8 / $40. Cache multipliers apply to the fast input price.
+export const COST_OPUS_55_FAST = {
+  inputTokens: 8,
+  outputTokens: 40,
+  promptCacheWriteTokens: 10,
+  promptCacheReadTokens: 0.4,
+  webSearchRequests: 0.01,
+} as const satisfies ModelCosts
+
+// Opus 5 fast mode: $10 / $50. Standard Opus 5 pricing stays on COST_TIER_5_25.
+export const COST_OPUS_5_FAST = {
+  inputTokens: 10,
+  outputTokens: 50,
+  promptCacheWriteTokens: 12.5,
+  promptCacheReadTokens: 1,
+  webSearchRequests: 0.01,
+} as const satisfies ModelCosts
+
+// Sonnet 5: $2 / $10, with the existing 1.25x cache write and 0.1x cache read.
+export const COST_SONNET_5 = {
+  inputTokens: 2,
+  outputTokens: 10,
+  promptCacheWriteTokens: 2.5,
+  promptCacheReadTokens: 0.2,
+  webSearchRequests: 0.01,
+} as const satisfies ModelCosts
+
+// Sonnet 5.5: same $2 / $10 list price, with cache reads at $0.10.
+export const COST_SONNET_55 = {
+  inputTokens: 2,
+  outputTokens: 10,
+  promptCacheWriteTokens: 2.5,
+  promptCacheReadTokens: 0.1,
+  webSearchRequests: 0.01,
+} as const satisfies ModelCosts
+
 // Pricing tier for Opus 4.5: $5 input / $25 output per Mtok
 export const COST_TIER_5_25 = {
   inputTokens: 5,
@@ -79,6 +148,26 @@ export const COST_HAIKU_35 = {
   webSearchRequests: 0.01,
 } as const satisfies ModelCosts
 
+// Haiku 5.5 for prompts of 100K tokens or fewer: $0.10 / $0.50.
+// Cache write is 1.25x and cache read is 0.1x, matching the other Haiku tiers.
+export const COST_HAIKU_55 = {
+  inputTokens: 0.1,
+  outputTokens: 0.5,
+  promptCacheWriteTokens: 0.125,
+  promptCacheReadTokens: 0.01,
+  webSearchRequests: 0.01,
+} as const satisfies ModelCosts
+
+// Prompts above 100K tokens are published at $0.50 / $2.50, exactly 5x the
+// standard input and output rates, so cache uses that same 5x scale.
+export const COST_HAIKU_55_LONG = {
+  inputTokens: 0.5,
+  outputTokens: 2.5,
+  promptCacheWriteTokens: 0.625,
+  promptCacheReadTokens: 0.05,
+  webSearchRequests: 0.01,
+} as const satisfies ModelCosts
+
 // Pricing for Haiku 4.5: $1 input / $5 output per Mtok
 export const COST_HAIKU_45 = {
   inputTokens: 1,
@@ -93,8 +182,11 @@ export const DEFAULT_UNKNOWN_MODEL_COST = COST_TIER_5_25
 /**
  * Get the cost tier for Opus 4.6 based on fast mode.
  */
-export function getOpus46CostTier(fastMode: boolean): ModelCosts {
-  if (isFastModeEnabled() && fastMode) {
+export function getOpus46CostTier(
+  fastMode: boolean,
+  options?: { recordedSpeed?: boolean },
+): ModelCosts {
+  if (fastMode && (options?.recordedSpeed === true || isFastModeEnabled())) {
     return COST_TIER_30_150
   }
   return COST_TIER_5_25
@@ -108,6 +200,8 @@ export const MODEL_COSTS: Record<ModelShortName, ModelCosts> = {
     COST_HAIKU_35,
   [firstPartyNameToCanonical(CLAUDE_HAIKU_4_5_CONFIG.firstParty)]:
     COST_HAIKU_45,
+  [firstPartyNameToCanonical(CLAUDE_HAIKU_5_5_CONFIG.firstParty)]:
+    COST_HAIKU_55,
   [firstPartyNameToCanonical(CLAUDE_3_5_V2_SONNET_CONFIG.firstParty)]:
     COST_TIER_3_15,
   [firstPartyNameToCanonical(CLAUDE_3_7_SONNET_CONFIG.firstParty)]:
@@ -118,6 +212,9 @@ export const MODEL_COSTS: Record<ModelShortName, ModelCosts> = {
     COST_TIER_3_15,
   [firstPartyNameToCanonical(CLAUDE_SONNET_4_6_CONFIG.firstParty)]:
     COST_TIER_3_15,
+  [firstPartyNameToCanonical(CLAUDE_SONNET_5_CONFIG.firstParty)]: COST_SONNET_5,
+  [firstPartyNameToCanonical(CLAUDE_SONNET_5_5_CONFIG.firstParty)]:
+    COST_SONNET_55,
   [firstPartyNameToCanonical(CLAUDE_OPUS_4_CONFIG.firstParty)]: COST_TIER_15_75,
   [firstPartyNameToCanonical(CLAUDE_OPUS_4_1_CONFIG.firstParty)]:
     COST_TIER_15_75,
@@ -129,6 +226,9 @@ export const MODEL_COSTS: Record<ModelShortName, ModelCosts> = {
     COST_TIER_5_25,
   [firstPartyNameToCanonical(CLAUDE_OPUS_4_8_CONFIG.firstParty)]:
     COST_TIER_5_25,
+  [firstPartyNameToCanonical(CLAUDE_OPUS_5_CONFIG.firstParty)]: COST_TIER_5_25,
+  [firstPartyNameToCanonical(CLAUDE_FABLE_5_2_CONFIG.firstParty)]: COST_FABLE_52,
+  [firstPartyNameToCanonical(CLAUDE_OPUS_5_5_CONFIG.firstParty)]: COST_OPUS_55,
 }
 
 /**
@@ -147,9 +247,71 @@ function tokensToUSDCost(modelCosts: ModelCosts, usage: Usage): number {
   )
 }
 
+export type UsagePromptTier = 'standard' | 'long'
+
+export const HAIKU_55_LONG_PROMPT_THRESHOLD = 100_000
+
+function haiku55PromptTokens(usage: {
+  input_tokens?: number
+  cache_creation_input_tokens?: number | null
+  cache_read_input_tokens?: number | null
+}): number {
+  return (
+    (usage.input_tokens ?? 0) +
+    (usage.cache_creation_input_tokens ?? 0) +
+    (usage.cache_read_input_tokens ?? 0)
+  )
+}
+
+/**
+ * Built-in prompt-size pricing tier for a single request on models with
+ * prompt-size thresholds, or undefined for flat-rate models.
+ */
+export function getBuiltInPromptTier(
+  model: string,
+  usage: {
+    input_tokens?: number
+    cache_creation_input_tokens?: number | null
+    cache_read_input_tokens?: number | null
+  },
+): UsagePromptTier | undefined {
+  const shortName = getCanonicalName(model)
+  if (
+    shortName !== firstPartyNameToCanonical(CLAUDE_HAIKU_5_5_CONFIG.firstParty)
+  ) {
+    return undefined
+  }
+  return haiku55PromptTokens(usage) > HAIKU_55_LONG_PROMPT_THRESHOLD
+    ? 'long'
+    : 'standard'
+}
+
+type KnownCostOptions = {
+  recordedSpeed?: boolean
+  /** Set when the token counts are a sum of several requests. */
+  requestCount?: number
+  /** Recorded prompt-size tier for a rollup row of a tiered model. */
+  promptTier?: UsagePromptTier
+}
+
+function fastPriceSelected(
+  usage: { speed?: Usage['speed'] },
+  options?: KnownCostOptions,
+): boolean {
+  // A stored event already records that the request ran at fast speed.
+  // The current session's provider or disable flag must not reprice it.
+  return usage.speed === 'fast' && (options?.recordedSpeed === true || isFastModeEnabled())
+}
+
 function getKnownModelCosts(
   model: string,
-  usage: { speed?: Usage['speed'] },
+  usage: {
+    speed?: Usage['speed']
+    input_tokens?: number
+    cache_creation_input_tokens?: number | null
+    cache_read_input_tokens?: number | null
+  },
+  options?: KnownCostOptions,
 ): ModelCosts | undefined {
   // Custom prices match the exact resolved model id before any canonical
   // first-party fallback. This intentionally does not normalize case, aliases,
@@ -161,6 +323,40 @@ function getKnownModelCosts(
 
   const shortName = getCanonicalName(model)
 
+  if (shortName === firstPartyNameToCanonical(CLAUDE_FABLE_5_2_CONFIG.firstParty)) {
+    return fastPriceSelected(usage, options)
+      ? COST_FABLE_52_FAST
+      : COST_FABLE_52
+  }
+  if (shortName === firstPartyNameToCanonical(CLAUDE_HAIKU_5_5_CONFIG.firstParty)) {
+    if (options?.promptTier === 'long') {
+      return COST_HAIKU_55_LONG
+    }
+    if (options?.promptTier === 'standard') {
+      return COST_HAIKU_55
+    }
+    const promptTokens = haiku55PromptTokens(usage)
+    if (promptTokens <= HAIKU_55_LONG_PROMPT_THRESHOLD) {
+      return COST_HAIKU_55
+    }
+    // A legacy multi-request row without a recorded tier cannot recover which
+    // individual requests crossed the 100K threshold, so treat its cost as
+    // unknown rather than mispricing it at a single tier.
+    const oneRequest =
+      options?.requestCount === undefined || options.requestCount <= 1
+    return oneRequest ? COST_HAIKU_55_LONG : undefined
+  }
+  if (shortName === firstPartyNameToCanonical(CLAUDE_OPUS_5_5_CONFIG.firstParty)) {
+    return fastPriceSelected(usage, options)
+      ? COST_OPUS_55_FAST
+      : COST_OPUS_55
+  }
+  if (shortName === firstPartyNameToCanonical(CLAUDE_OPUS_5_CONFIG.firstParty)) {
+    return fastPriceSelected(usage, options)
+      ? COST_OPUS_5_FAST
+      : COST_TIER_5_25
+  }
+
   // Check if this is a fast-mode-capable Opus model (4.8/4.7/4.6) with fast mode
   // active. These share the elevated fast-mode pricing the picker advertises, so
   // the tracked cost must match the displayed price for the current default
@@ -171,7 +367,7 @@ function getKnownModelCosts(
     shortName === firstPartyNameToCanonical(CLAUDE_OPUS_4_6_CONFIG.firstParty)
   ) {
     const isFastMode = usage.speed === 'fast'
-    return getOpus46CostTier(isFastMode)
+    return getOpus46CostTier(isFastMode, options)
   }
 
   // MODEL_COSTS is a plain object, so a bare `MODEL_COSTS[shortName]` inherits
@@ -210,6 +406,21 @@ function trackUnknownModelCost(model: string, shortName: ModelShortName): void {
 export function calculateUSDCost(resolvedModel: string, usage: Usage): number {
   const modelCosts = getModelCosts(resolvedModel, usage)
   return tokensToUSDCost(modelCosts, usage)
+}
+
+/**
+ * Price usage only when the model has a configured (`modelPricing`) or
+ * built-in price. Unknown models return undefined instead of borrowing the
+ * unknown-model estimate, and the session is not flagged as having
+ * unknown-model cost.
+ */
+export function calculateKnownUSDCost(
+  model: string,
+  usage: Usage,
+  options?: KnownCostOptions,
+): number | undefined {
+  const modelCosts = getKnownModelCosts(model, usage, options)
+  return modelCosts ? tokensToUSDCost(modelCosts, usage) : undefined
 }
 
 /**

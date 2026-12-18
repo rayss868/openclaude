@@ -11,7 +11,6 @@ import {
 import {
   extractMcpToolDetails,
   extractSkillName,
-  extractToolInputForTelemetry,
   getFileExtensionForAnalytics,
   getFileExtensionsFromBashCommand,
   isToolDetailsLoggingEnabled,
@@ -23,10 +22,6 @@ import {
   getReplayIndexBuilder,
   getStatsStore,
 } from '../../bootstrap/state.js'
-import {
-  buildCodeEditToolAttributes,
-  isCodeEditingTool,
-} from '../../hooks/toolPermission/permissionLogging.js'
 import type { CanUseToolFn } from '../../hooks/useCanUseTool.js'
 import {
   findToolByName,
@@ -48,6 +43,9 @@ import { FILE_WRITE_TOOL_NAME } from '../../tools/FileWriteTool/prompt.js'
 import { NOTEBOOK_EDIT_TOOL_NAME } from '../../tools/NotebookEditTool/constants.js'
 import { TASK_COMPLETE_TOOL_NAME } from '../../tools/TaskCompleteTool/constants.js'
 import { POWERSHELL_TOOL_NAME } from '../../tools/PowerShellTool/toolName.js'
+import { REPL_TOOL_NAME } from '../../tools/REPLTool/constants.js'
+import { validateReplForegroundOnlyInput } from '../../tools/REPLTool/foregroundValidation.js'
+import { boundReplToolUseResultForPersistence } from '../../tools/REPLTool/outputPersistence.js'
 import { SKILL_TOOL_NAME } from '../../tools/SkillTool/constants.js'
 import { parseGitCommitId } from '../../tools/shared/gitOperationTracking.js'
 import {
@@ -71,7 +69,12 @@ import {
   shouldCreateUserInterruptionMessage,
 } from '../../utils/abortReasons.js'
 import { logForDebugging } from '../../utils/debug.js'
-import { checkDoomLoop } from '../../utils/doomLoop.js'
+import {
+  checkDoomLoop,
+  getDoomLoopState,
+  recordDoomLoopBlock,
+  recordDoomLoopProgress,
+} from '../../utils/doomLoop.js'
 import {
   AbortError,
   errorMessage,
@@ -91,7 +94,6 @@ import {
   withMemoryCorrectionHint,
 } from '../../utils/messages.js'
 import type {
-  PermissionDecisionReason,
   PermissionResult,
 } from '../../utils/permissions/PermissionResult.js'
 import {
@@ -121,6 +123,10 @@ import {
 } from '../mcp/client.js'
 import { mcpInfoFromString } from '../mcp/mcpStringUtils.js'
 import { normalizeNameForMCP } from '../mcp/normalization.js'
+import {
+  logToolResultEvent,
+  logToolSafetyEvent,
+} from '../../utils/telemetry/toolEvents.js'
 import { createToolQueryLeaseInput } from './queryActivityLease.js'
 import type { MCPServerConnection } from '../mcp/types.js'
 import {
@@ -245,85 +251,6 @@ export function classifyToolError(error: unknown): string {
   return 'UnknownError'
 }
 
-/**
- * Map a rule's origin to the documented OTel `source` vocabulary, matching
- * the interactive path's semantics (permissionLogging.ts:81): session-scoped
- * grants are temporary, on-disk grants are permanent, and user-authored
- * denies are user_reject regardless of persistence. Everything the user
- * didn't write (cliArg, policySettings, projectSettings, flagSettings) is
- * config.
- */
-function ruleSourceToOTelSource(
-  ruleSource: string,
-  behavior: 'allow' | 'deny',
-): string {
-  switch (ruleSource) {
-    case 'session':
-      return behavior === 'allow' ? 'user_temporary' : 'user_reject'
-    case 'localSettings':
-    case 'userSettings':
-      return behavior === 'allow' ? 'user_permanent' : 'user_reject'
-    default:
-      return 'config'
-  }
-}
-
-/**
- * Map a PermissionDecisionReason to the OTel `source` label for the
- * non-interactive tool_decision path, staying within the documented
- * vocabulary (config, hook, user_permanent, user_temporary, user_reject).
- *
- * For permissionPromptTool, the SDK host may set decisionClassification on
- * the PermissionResult to tell us exactly what happened (once vs always vs
- * cache hit — the host knows, we can't tell from {behavior:'allow'} alone).
- * Without it, we fall back conservatively: allow → user_temporary,
- * deny → user_reject.
- */
-function decisionReasonToOTelSource(
-  reason: PermissionDecisionReason | undefined,
-  behavior: 'allow' | 'deny',
-): string {
-  if (!reason) {
-    return 'config'
-  }
-  switch (reason.type) {
-    case 'permissionPromptTool': {
-      // toolResult is typed `unknown` on PermissionDecisionReason but carries
-      // the parsed Output from PermissionPromptToolResultSchema. Narrow at
-      // runtime rather than widen the cross-file type.
-      const toolResult = reason.toolResult as
-        | { decisionClassification?: string }
-        | undefined
-      const classified = toolResult?.decisionClassification
-      if (
-        classified === 'user_temporary' ||
-        classified === 'user_permanent' ||
-        classified === 'user_reject'
-      ) {
-        return classified
-      }
-      return behavior === 'allow' ? 'user_temporary' : 'user_reject'
-    }
-    case 'rule':
-      return ruleSourceToOTelSource(reason.rule.source, behavior)
-    case 'hook':
-      return 'hook'
-    case 'mode':
-    case 'classifier':
-    case 'subcommandResults':
-    case 'asyncAgent':
-    case 'sandboxOverride':
-    case 'workingDir':
-    case 'safetyCheck':
-    case 'other':
-      return 'config'
-    default: {
-      const _exhaustive: never = reason
-      return 'config'
-    }
-  }
-}
-
 function getNextImagePasteId(messages: Message[]): number {
   let maxId = 0
   for (const message of messages) {
@@ -409,6 +336,99 @@ function getMcpServerBaseUrlFromToolName(
   return getLoggingSafeMcpBaseUrl(serverConnection.config)
 }
 
+
+const REPL_HOOK_REDACTED_TEXT = '[inner tool output redacted by REPL PostToolUse hook]'
+
+const ATTACHMENT_PROVENANCE_METADATA_KEYS = new Set([
+  'type',
+  'hookName',
+  'hookEvent',
+  'toolUseID',
+  'decision',
+  'exitCode',
+  'durationMs',
+  'processId',
+])
+
+const SYSTEM_PROVENANCE_METADATA_KEYS = new Set([
+  'type',
+  'subtype',
+  'uuid',
+  'timestamp',
+  'level',
+  'isMeta',
+  'isVirtual',
+  'toolUseID',
+  'preventContinuation',
+])
+
+function redactPayloadValue(value: unknown): unknown {
+  // Object keys can contain sensitive result data just like values.
+  return value === null ? null : REPL_HOOK_REDACTED_TEXT
+}
+
+function redactAttachmentProvenance(attachment: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(attachment).map(([key, value]) => [
+      key,
+      ATTACHMENT_PROVENANCE_METADATA_KEYS.has(key) ? value : redactPayloadValue(value),
+    ]),
+  )
+}
+
+function redactSystemProvenance(message: Message): Message {
+  return Object.fromEntries(
+    Object.entries(message).map(([key, value]) => [
+      key,
+      SYSTEM_PROVENANCE_METADATA_KEYS.has(key) ? value : redactPayloadValue(value),
+    ]),
+  ) as Message
+}
+
+function redactUserContentBlock(block: unknown): unknown {
+  if (typeof block !== 'object' || block === null) return REPL_HOOK_REDACTED_TEXT
+  return Object.fromEntries(
+    Object.entries(block as Record<string, unknown>).map(([key, value]) => {
+      if (key === 'type' || key === 'tool_use_id' || key === 'is_error') return [key, value]
+      return [key, redactPayloadValue(value)]
+    }),
+  )
+}
+
+function redactReplInnerProvenance(messages: Message[] | undefined): void {
+  if (!messages) return
+  for (let index = 0; index < messages.length; index++) {
+    const message = messages[index]
+    if (message.isVirtual !== true) continue
+    if (message.type === 'attachment') {
+      messages[index] = {
+        ...message,
+        attachment: redactAttachmentProvenance(message.attachment as Record<string, unknown>),
+      } as Message
+      continue
+    }
+    if (message.type === 'system') {
+      messages[index] = redactSystemProvenance(message)
+      continue
+    }
+    if (message.type !== 'user') continue
+    const content = message.message.content
+    const redactedContent = Array.isArray(content)
+      ? content.map(redactUserContentBlock) as ContentBlockParam[]
+      : REPL_HOOK_REDACTED_TEXT
+    messages[index] = {
+      ...message,
+      message: {
+        ...message.message,
+        content: redactedContent,
+      },
+      ...(message.toolUseResult !== undefined
+        ? { toolUseResult: redactPayloadValue(message.toolUseResult) }
+        : {}),
+    }
+  }
+}
+
 export async function* runToolUse(
   toolUse: ToolUseBlock,
   assistantMessage: AssistantMessage,
@@ -416,6 +436,22 @@ export async function* runToolUse(
   toolUseContext: ToolUseContext,
 ): AsyncGenerator<MessageUpdateLazy, void> {
   const toolName = toolUse.name
+  const terminalMessage = getDoomLoopState(toolUseContext.doomLoopKey ?? toolUseContext.agentId).terminalMessage
+  if (terminalMessage) {
+    // Preserve tool-use/result pairing without starting more work in this batch.
+    yield {
+      message: createUserMessage({
+        content: [{
+          type: 'tool_result',
+          tool_use_id: toolUse.id,
+          content: terminalMessage,
+          is_error: true,
+        }],
+        sourceToolAssistantUUID: assistantMessage.uuid,
+      }),
+    }
+    return
+  }
   // First try to find in the available tools (what the model sees)
   let tool = findToolByName(toolUseContext.options.tools, toolName)
 
@@ -442,6 +478,7 @@ export async function* runToolUse(
 
   // Check if the tool exists
   if (!tool) {
+    recordDoomLoopProgress(toolUseContext.doomLoopKey ?? toolUseContext.agentId)
     const sanitizedToolName = sanitizeToolNameForAnalytics(toolName)
     logForDebugging(`Unknown tool ${toolName}: ${toolUse.id}`)
     logEvent('tengu_tool_use_error', {
@@ -497,6 +534,8 @@ export async function* runToolUse(
         agentKey: toolUseContext.agentId,
       })
   if (doomLoop.blocked) {
+    const error = `Blocked: ${doomLoop.count} consecutive calls to this tool with identical input — you are likely in a loop. Change the input, try a different tool, or ask the user for help. A deliberate repeat is fine once something observable has changed (new output to check, a modified file, an updated instruction).`
+    recordDoomLoopBlock(toolName, error, toolUseContext.doomLoopKey ?? toolUseContext.agentId)
     logForDebugging(`Doom loop detected for ${toolName} (${doomLoop.count} consecutive identical calls)`)
     // Observability for tuning: a burst of these against varied tools would
     // indicate false positives (e.g. legitimate polling), not stuck agents.
@@ -511,7 +550,7 @@ export async function* runToolUse(
         content: [
           {
             type: 'tool_result',
-            content: `<tool_use_error>Blocked: ${doomLoop.count} consecutive calls to this tool with identical input — you are likely in a loop. Change the input, try a different tool, or ask the user for help. A deliberate repeat is fine once something observable has changed (new output to check, a modified file, an updated instruction).</tool_use_error>`,
+            content: `<tool_use_error>${error}</tool_use_error>`,
             is_error: true,
             tool_use_id: toolUse.id,
           },
@@ -523,6 +562,7 @@ export async function* runToolUse(
     return
   }
 
+  recordDoomLoopProgress(toolUseContext.doomLoopKey ?? toolUseContext.agentId)
   const toolInput = toolUse.input as { [key: string]: string }
   try {
     if (toolUseContext.abortController.signal.aborted) {
@@ -580,13 +620,21 @@ export async function* runToolUse(
       mcpServerType,
       mcpServerBaseUrl,
     )) {
+      if (
+        update.message?.type === 'user' &&
+        Array.isArray(update.message.message.content) &&
+        update.message.message.content.some(
+          block => block.type === 'tool_result' && !block.is_error,
+        )
+      ) {
+        recordDoomLoopProgress(toolUseContext.doomLoopKey ?? toolUseContext.agentId)
+      }
       yield update
     }
   } catch (error) {
     logError(error)
     const errorMessage = error instanceof Error ? error.message : String(error)
-    const toolInfo = tool ? ` (${tool.name})` : ''
-    const detailedError = `Error calling tool${toolInfo}: ${errorMessage}`
+    const detailedError = `Error calling tool (${tool.name}): ${errorMessage}`
 
     yield {
       message: createUserMessage({
@@ -749,6 +797,42 @@ export function getSchemaValidationToolUseResult(
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/**
+ * Some models send `null` for optional fields they mean to leave out, e.g.
+ * qwen2.5-coder on Ollama sends Bash `"timeout": null` (#2040). When the only
+ * validation failures are type errors on known top-level fields whose value
+ * is `null`, and the input is valid without those fields, return it without
+ * them. Otherwise return the input unchanged, so unknown keys and required
+ * fields keep failing as before.
+ */
+export function omitRejectedNullFields(
+  tool: Pick<Tool, 'inputSchema'>,
+  input: unknown,
+): unknown {
+  if (!isRecord(input)) return input
+  const parsed = tool.inputSchema.safeParse(input)
+  if (parsed.success) return input
+
+  const nullKeys = new Set<string>()
+  for (const issue of parsed.error.issues) {
+    const [key] = issue.path
+    if (
+      issue.code !== 'invalid_type' ||
+      issue.path.length !== 1 ||
+      typeof key !== 'string' ||
+      input[key] !== null
+    ) {
+      return input
+    }
+    nullKeys.add(key)
+  }
+
+  const withoutNulls = Object.fromEntries(
+    Object.entries(input).filter(([key]) => !nullKeys.has(key)),
+  )
+  return tool.inputSchema.safeParse(withoutNulls).success ? withoutNulls : input
 }
 
 export function normalizeToolInputForValidation(
@@ -944,7 +1028,10 @@ export async function checkPermissionsAndCallTool(
     progress: ToolProgress<ToolProgressData> | ProgressMessage<HookProgress>,
   ) => void,
 ): Promise<MessageUpdateLazy[]> {
-  const normalizedInput = normalizeToolInputForValidation(tool, input)
+  const normalizedInput = omitRejectedNullFields(
+    tool,
+    normalizeToolInputForValidation(tool, input),
+  )
   // Validate input types with zod (surprisingly, the model is not great at generating valid input)
   const parsedInput = tool.inputSchema.safeParse(normalizedInput)
   if (!parsedInput.success) {
@@ -1354,22 +1441,6 @@ export async function checkPermissionsAndCallTool(
     )
   }
 
-  // Emit tool_decision OTel event and code-edit counter if the interactive
-  // permission path didn't already log it (headless mode bypasses permission
-  // logging, so we need to emit both the generic event and the code-edit
-  // counter here)
-  if (
-    permissionDecision.behavior !== 'ask' &&
-    !toolUseContext.toolDecisions?.has(toolUseID)
-  ) {
-    const decision =
-      permissionDecision.behavior === 'allow' ? 'accept' : 'reject'
-    const source = decisionReasonToOTelSource(
-      permissionDecision.decisionReason,
-      permissionDecision.behavior,
-    )
-  }
-
   // Add message if permission was granted/denied by PermissionRequest hook
   if (
     permissionDecision.decisionReason?.type === 'hook' &&
@@ -1388,7 +1459,13 @@ export async function checkPermissionsAndCallTool(
 
   if (permissionDecision.behavior !== 'allow') {
     logForDebugging(`${tool.name} tool permission denied`)
-    const decisionInfo = toolUseContext.toolDecisions?.get(toolUseID)
+    void logToolSafetyEvent({
+      toolName: tool.name,
+      decision: permissionDecision,
+      toolUseContext,
+      durationMs: permissionDurationMs,
+      isMcp: isMcpTool(tool),
+    })
 
     if (!shouldSkipSessionPersistence()) {
       try {
@@ -1551,7 +1628,6 @@ export async function checkPermissionsAndCallTool(
   // Prepare tool parameters for logging in tool_result event.
   // Gated by OTEL_LOG_TOOL_DETAILS — tool parameters can contain sensitive
   // content (bash commands, MCP server names, etc.) so they're opt-in only.
-  const telemetryToolInput = extractToolInputForTelemetry(processedInput)
   let toolParameters: Record<string, unknown> = {}
   if (isToolDetailsLoggingEnabled()) {
     if (tool.name === BASH_TOOL_NAME && 'command' in processedInput) {
@@ -1589,7 +1665,6 @@ export async function checkPermissionsAndCallTool(
 
   const startTime = Date.now()
 
-  startSessionActivity('tool_exec')
   // If processedInput still points at the backfill clone, no hook/permission
   // replaced it — pass the pre-backfill callInput so call() sees the model's
   // original field values. Otherwise converge on the hook-supplied input.
@@ -1599,6 +1674,13 @@ export async function checkPermissionsAndCallTool(
   // result string embeds the path the model emitted — keeps transcript/VCR
   // hashes stable. Other hook modifications flow through unchanged.
   callInput = normalizeReplayToolInput(processedInput, callInput, backfilledClone)
+  if (toolUseContext.replInnerExecution === true) {
+    validateReplForegroundOnlyInput(tool, callInput)
+  }
+
+  // Activity tracking starts only after validation passes: a foreground
+  // rejection throws here and must not leave the refcount unbalanced.
+  startSessionActivity('tool_exec')
 
   let queryActivityLease: { release(): void } | undefined
 
@@ -1647,9 +1729,6 @@ export async function checkPermissionsAndCallTool(
     )
     const durationMs = Date.now() - startTime
     addToToolDuration(durationMs)
-    const replayResultPreview =
-      typeof result.data === 'string' ? result.data.slice(0, 200) : undefined
-
     // Capture structured output from tool result if present
     if (typeof result === 'object' && 'structured_output' in result) {
       // Store the structured output in an attachment message
@@ -1747,10 +1826,19 @@ export async function checkPermissionsAndCallTool(
       }
     }
 
-    // Log tool result event for OTLP with tool parameters and decision context
-    const mcpServerScope = isMcpTool(tool)
-      ? getMcpServerScopeFromToolName(tool.name)
-      : null
+    void logToolResultEvent({
+      toolName: tool.name,
+      toolUseContext,
+      toolUseID,
+      success: !mappedToolResultBlock.is_error,
+      durationMs,
+      toolParameters,
+      isMcp: isMcpTool(tool),
+      mcpServerType,
+      mcpServerBaseUrl,
+      mcpServerScope:
+        getMcpServerScopeFromToolName(tool.name) ?? undefined,
+    })
 
 
     // Run PostToolUse hooks
@@ -1759,10 +1847,10 @@ export async function checkPermissionsAndCallTool(
     const toolContextModifier = result.contextModifier
     const mcpMeta = result.mcpMeta
 
-    async function addToolResult(
+    async function createToolResultUpdate(
       toolUseResult: unknown,
       preMappedBlock?: ToolResultBlockParam,
-    ) {
+    ): Promise<MessageUpdateLazy> {
       // Use the pre-mapped block when available (non-MCP tools where hooks
       // don't modify the output), otherwise map from scratch.
       const toolResultBlock = preMappedBlock
@@ -1812,7 +1900,7 @@ export async function checkPermissionsAndCallTool(
         }
       }
 
-      resultingMessages.push({
+      return {
         message: createUserMessage({
           content: contentBlocks,
           imagePasteIds: allowImageIds,
@@ -1830,13 +1918,25 @@ export async function checkPermissionsAndCallTool(
               modifyContext: toolContextModifier,
             }
           : undefined,
-      })
+      }
     }
 
-    // TOOD(hackyon): refactor so we don't have different experiences for MCP tools
-    if (!isMcpTool(tool)) {
-      await addToolResult(toolOutput, mappedToolResultBlock)
+    async function addToolResult(
+      toolUseResult: unknown,
+      preMappedBlock?: ToolResultBlockParam,
+    ): Promise<number> {
+      resultingMessages.push(
+        await createToolResultUpdate(toolUseResult, preMappedBlock),
+      )
+      return resultingMessages.length - 1
     }
+
+    // TODO(hackyon): refactor so we don't have different experiences for MCP tools
+    // PostToolUse hooks may replace the tool output, so the tool result is
+    // committed only after hooks finish: persisting large output now would
+    // write the pre-hook payload to the artifact store. Remember where the
+    // committed result belongs so hook messages still order after it.
+    const toolResultInsertionIndex = resultingMessages.length
 
     const postToolHookInfos: StopHookInfo[] = []
     const postToolHookStart = Date.now()
@@ -1851,9 +1951,10 @@ export async function checkPermissionsAndCallTool(
       mcpServerType,
       mcpServerBaseUrl,
     )) {
-      if ('updatedMCPToolOutput' in hookResult) {
-        if (isMcpTool(tool)) {
-          toolOutput = hookResult.updatedMCPToolOutput
+      if ('updatedToolOutput' in hookResult) {
+        toolOutput = hookResult.updatedToolOutput
+        if (tool.name === REPL_TOOL_NAME) {
+          redactReplInnerProvenance(result.newMessages)
         }
       } else if (isMcpTool(tool)) {
         hookResults.push(hookResult)
@@ -1897,8 +1998,45 @@ export async function checkPermissionsAndCallTool(
       )
     }
 
+    // Commit the tool result only after hooks finish. Large results spill to
+    // the artifact store here, exactly once, so a hook replacement never
+    // leaves the original pre-hook payload on disk.
+    let committedToolResultIndex: number | undefined
     if (isMcpTool(tool)) {
       await addToolResult(toolOutput)
+    } else {
+      resultingMessages.splice(
+        toolResultInsertionIndex,
+        0,
+        await createToolResultUpdate(
+          toolOutput,
+          toolOutput === result.data ? mappedToolResultBlock : undefined,
+        ),
+      )
+      committedToolResultIndex = toolResultInsertionIndex
+    }
+
+    // The REPL tool result is committed after hooks above. Spill only the
+    // final post-hook output, never the original pre-hook payload, then
+    // replace the committed message in place.
+    if (tool.name === REPL_TOOL_NAME && committedToolResultIndex !== undefined) {
+      const committedUpdate = resultingMessages[committedToolResultIndex]
+      if (committedUpdate?.message.type === 'user') {
+        const preserveToolUseResult = !toolUseContext.agentId || toolUseContext.preserveToolUseResults === true
+        const boundedToolUseResult = preserveToolUseResult
+          ? await boundReplToolUseResultForPersistence(
+              toolOutput,
+              toolUseID,
+            )
+          : undefined
+        resultingMessages[committedToolResultIndex] = {
+          ...committedUpdate,
+          message: {
+            ...committedUpdate.message,
+            toolUseResult: boundedToolUseResult,
+          },
+        }
+      }
     }
 
     // Show PostToolUse hook timing inline below tool result when > 500ms.
@@ -1924,9 +2062,12 @@ export async function checkPermissionsAndCallTool(
 
     // If the tool provided new messages, add them to the list to return.
     if (result.newMessages && result.newMessages.length > 0) {
-      for (const message of result.newMessages) {
-        resultingMessages.push({ message })
-      }
+      const updates = result.newMessages.map(message => ({ message }))
+      const insertionIndex =
+        tool.name === REPL_TOOL_NAME && committedToolResultIndex !== undefined
+          ? committedToolResultIndex
+          : resultingMessages.length
+      resultingMessages.splice(insertionIndex, 0, ...updates)
     }
     // If hook indicated to prevent continuation after successful execution, yield a stop reason message
     if (shouldPreventContinuation) {
@@ -1952,7 +2093,7 @@ export async function checkPermissionsAndCallTool(
           toolUseID,
           tool.name,
           'success',
-          replayResultPreview,
+          typeof toolOutput === 'string' ? toolOutput.slice(0, 200) : undefined,
           getReplayModifiedFiles(tool.name, callInput),
         )
       } catch {
@@ -1979,9 +2120,15 @@ export async function checkPermissionsAndCallTool(
       }
     }
 
-    // Handle MCP auth errors by updating the client status to 'needs-auth'
-    // This updates the /mcp display to show the server needs re-authorization
-    if (error instanceof McpAuthError) {
+    const mcpInventory = toolUseContext.options.mcpInventory
+    if (error instanceof McpAuthError && mcpInventory) {
+      // The live host owns the connection even during an isolated worker
+      // turn. Report the worker's generation so the host can reject stale
+      // failures after another chat has already authenticated.
+      const client = toolUseContext.options.mcpClients.find(c => c.name === error.serverName)
+      if (client) mcpInventory.requireAuthentication(client)
+    } else if (error instanceof McpAuthError) {
+      // Static hosts update /mcp to show that the server needs reauthorization.
       toolUseContext.setAppState(prevState => {
         const serverName = error.serverName
         const existingClientIndex = prevState.mcp.clients.findIndex(
@@ -2049,16 +2196,30 @@ export async function checkPermissionsAndCallTool(
           mcpServerBaseUrl,
         ),
       })
-      // Log tool result error event for OTLP with tool parameters and decision context
-      const mcpServerScope = isMcpTool(tool)
-        ? getMcpServerScopeFromToolName(tool.name)
-        : null
-
           }
     const content = formatError(error)
 
     // Determine if this was a user interrupt
     const isInterrupt = error instanceof AbortError
+
+    void logToolResultEvent({
+      toolName: tool.name,
+      toolUseContext,
+      toolUseID,
+      success: false,
+      durationMs,
+      // Raw error text carries command output (stderr/stdout up to the
+      // formatError cap), so it only ships with OTEL_LOG_TOOL_DETAILS;
+      // otherwise emit the classified category like the analytics event.
+      error: isToolDetailsLoggingEnabled() ? content : classifyToolError(error).slice(0, 60),
+      toolParameters,
+      isInterrupt,
+      isMcp: isMcpTool(tool),
+      mcpServerType,
+      mcpServerBaseUrl,
+      mcpServerScope:
+        getMcpServerScopeFromToolName(tool.name) ?? undefined,
+    })
 
     // Run PostToolUseFailure hooks
     const hookMessages: MessageUpdateLazy<

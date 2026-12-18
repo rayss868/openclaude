@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, mock, test } from 'bun:test'
+import { afterAll, afterEach, beforeEach, expect, mock, test } from 'bun:test'
 
 import { resetModelStringsForTestingOnly } from '../bootstrap/state.js'
 import { acquireEnvMutex, releaseEnvMutex } from '../entrypoints/sdk/shared.js'
@@ -7,25 +7,41 @@ import {
   resetSettingsCache,
   setSessionSettingsCache,
 } from '../utils/settings/settingsCache.js'
-import * as actualAuth from '../utils/auth.js'
-import * as actualModelOptions from '../utils/model/modelOptions.js'
-import * as actualProviderProfiles from '../utils/providerProfiles.js'
-import * as actualProviders from '../utils/model/providers.js'
 import type { ProviderProfile } from '../utils/config.js'
 
-// Snapshot the real modules before any mock.module runs. bun live-repoints the
-// `actual*` namespaces to the active mock, so these plain-object copies are the
-// stable handle on the genuine implementations (2026-04-30 mock-leak lesson).
-const realAuth = { ...actualAuth }
-const realModelOptions = { ...actualModelOptions }
-const realProviderProfiles = { ...actualProviderProfiles }
-const realProviders = { ...actualProviders }
+const nonce = `${Date.now()}-${Math.random()}`
+const realAuth = {
+  ...await import(`../utils/auth.js?real=${nonce}`),
+} as typeof import('../utils/auth.js')
+const realModelOptions = {
+  ...await import(`../utils/model/modelOptions.js?real=${nonce}`),
+} as typeof import('../utils/model/modelOptions.js')
+const realProviderProfiles = {
+  ...await import(`../utils/providerProfiles.js?real=${nonce}`),
+} as typeof import('../utils/providerProfiles.js')
+
+const providerSpecifier = '../utils/model/providers.js'
+const realProvidersForCleanup = {
+  ...await import(
+    `${providerSpecifier}?real=${Date.now()}-${Math.random()}`
+  ),
+}
+
+afterAll(() => {
+  mock.restore()
+  mock.module(providerSpecifier, () => realProvidersForCleanup)
+  mock.module('../utils/auth.js', () => realAuth)
+  mock.module('../utils/model/modelOptions.js', () => realModelOptions)
+  mock.module('../utils/providerProfiles.js', () => realProviderProfiles)
+})
+
+const realProviders = realProvidersForCleanup
 
 // bun's mock.module is process-wide and mock.restore() does NOT undo it, so
 // each mock is gated and falls through to the real implementation whenever
 // activeProfilesOverride is null — a transparent passthrough for every other
 // suite in the same `bun test` run.
-let activeProfilesOverride: Partial<typeof actualProviderProfiles> | null = null
+let activeProfilesOverride: Partial<typeof import('../utils/providerProfiles.js')> | null = null
 
 mock.module('../utils/model/providers.js', () => ({
   ...realProviders,
@@ -80,7 +96,7 @@ mock.module('../utils/providerProfiles.js', () => ({
 // mock modelOptions for the fresh ModelPicker import so its isGenuineSwitch-
 // ProfileValue is bound to the fresh instance.
 async function importFreshModelPicker(
-  profilesMock: Partial<typeof actualProviderProfiles>,
+  profilesMock: Partial<typeof import('../utils/providerProfiles.js')>,
   options: {
     trackGetModelOptions?: boolean
   } = {},
@@ -131,9 +147,9 @@ function buildProfileFixture(
 }
 
 const originalEnv = {
-  CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED:
-    process.env.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED,
-  CLAUDE_CODE_USE_OPENAI: process.env.CLAUDE_CODE_USE_OPENAI,
+  OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED:
+    process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED,
+  OPENCLAUDE_USE_OPENAI: process.env.OPENCLAUDE_USE_OPENAI,
   OPENAI_BASE_URL: process.env.OPENAI_BASE_URL,
   OPENAI_MODEL: process.env.OPENAI_MODEL,
   OPENAI_API_KEY: process.env.OPENAI_API_KEY,
@@ -216,7 +232,7 @@ test('a switch option from the base list is a genuine switch', async () => {
     model: 'glm-5.1',
   })
 
-  process.env.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED = '1'
+  process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED = '1'
   try {
     const { isGenuineSwitchProfileValue, modelOptionsModule } =
       await importFreshModelPicker({
@@ -233,7 +249,7 @@ test('a switch option from the base list is a genuine switch', async () => {
     expect(switchOption).toBeDefined()
     expect(isGenuineSwitchProfileValue(switchOption!.value)).toBe(true)
   } finally {
-    delete process.env.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED
+    delete process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED
   }
 })
 
@@ -263,7 +279,7 @@ test('a prefixed value is not genuine without the marker-backed option (profile 
 })
 
 test('a literal custom model id that merely starts with the prefix is not decoded', async () => {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_BASE_URL = 'https://openrouter.ai/api/v1'
   process.env.OPENAI_API_KEY = 'sk-test'
   process.env.OPENAI_MODEL = '__switch_profile__:ghost:model'

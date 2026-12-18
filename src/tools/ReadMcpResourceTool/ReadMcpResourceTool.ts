@@ -3,7 +3,11 @@ import {
   ReadResourceResultSchema,
 } from '@modelcontextprotocol/sdk/types.js'
 import { z } from 'zod/v4'
-import { ensureConnectedClient } from '../../services/mcp/client.js'
+import {
+  ensureConnectedClient,
+  mcpAuthErrorFromUnauthorized,
+  supportsMcpResources,
+} from '../../services/mcp/client.js'
 import { buildTool, type ToolDef } from '../../Tool.js'
 import { lazySchema } from '../../utils/lazySchema.js'
 import {
@@ -72,7 +76,8 @@ export const ReadMcpResourceTool = buildTool({
   get outputSchema(): OutputSchema {
     return outputSchema()
   },
-  async call(input, { options: { mcpClients } }) {
+  async call(input, context) {
+    const { mcpClients } = context.options
     const { server: serverName, uri } = input
 
     const client = mcpClients.find(client => client.name === serverName)
@@ -83,12 +88,12 @@ export const ReadMcpResourceTool = buildTool({
       )
     }
 
-    if (client.type !== 'connected') {
-      throw new Error(`Server "${serverName}" is not connected`)
+    if (client.type === 'connected' && !client.capabilities?.resources) {
+      throw new Error(`Server "${serverName}" does not support resources`)
     }
 
-    if (!client.capabilities?.resources) {
-      throw new Error(`Server "${serverName}" does not support resources`)
+    if (!supportsMcpResources(client, context)) {
+      throw new Error(`Server "${serverName}" is not connected`)
     }
 
     const connectedClient = await ensureConnectedClient(client)
@@ -98,7 +103,9 @@ export const ReadMcpResourceTool = buildTool({
         params: { uri },
       },
       ReadResourceResultSchema,
-    )) as ReadResourceResult
+    ).catch(error => {
+      throw mcpAuthErrorFromUnauthorized(serverName, error) ?? error
+    })) as ReadResourceResult
 
     // Intercept any blob fields: decode, write raw bytes to disk with a
     // mime-derived extension, and replace with a path. Otherwise the base64

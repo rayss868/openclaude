@@ -1,5 +1,13 @@
-import { afterEach, beforeEach, describe, expect, jest, mock, test } from 'bun:test'
+import { afterAll, afterEach, beforeEach, describe, expect, jest, mock, test } from 'bun:test'
 import type { StdoutMessage } from 'src/entrypoints/sdk/controlTypes.js'
+
+const realAxios = {
+  ...await import(`${import.meta.resolve('axios')}?real=${Date.now()}-${Math.random()}`),
+} as typeof import('axios')
+
+afterAll(() => {
+  mock.module('axios', () => realAxios)
+})
 
 type AxiosPost = (
   url: string,
@@ -19,15 +27,15 @@ describe('HybridTransport close', () => {
   let originalSessionAccessToken: string | undefined
 
   beforeEach(() => {
-    originalSessionAccessToken = process.env.CLAUDE_CODE_SESSION_ACCESS_TOKEN
-    process.env.CLAUDE_CODE_SESSION_ACCESS_TOKEN = 'test-token'
+    originalSessionAccessToken = process.env.OPENCLAUDE_SESSION_ACCESS_TOKEN
+    process.env.OPENCLAUDE_SESSION_ACCESS_TOKEN = 'test-token'
   })
 
   afterEach(() => {
     if (originalSessionAccessToken === undefined) {
-      delete process.env.CLAUDE_CODE_SESSION_ACCESS_TOKEN
+      delete process.env.OPENCLAUDE_SESSION_ACCESS_TOKEN
     } else {
-      process.env.CLAUDE_CODE_SESSION_ACCESS_TOKEN = originalSessionAccessToken
+      process.env.OPENCLAUDE_SESSION_ACCESS_TOKEN = originalSessionAccessToken
     }
     postImpl = async () => ({ status: 200 })
     jest.restoreAllMocks()

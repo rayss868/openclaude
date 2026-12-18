@@ -8,6 +8,7 @@ import {
 } from '../../integrations/routeMetadata.js'
 import {
   getAdditionalModelOptionsCacheScope,
+  isLocalProviderUrl,
   resolveProviderRequest,
 } from '../../services/api/providerConfig.js'
 import {
@@ -45,14 +46,17 @@ import { getGlobalConfig } from '../config.js'
 import {
   getActiveOpenAIModelOptionsCache,
   getActiveProviderProfile,
+  getConfiguredProfileModelOptions,
   getProfileModelOptions,
   getProviderProfiles,
+  resolveProfileCapabilityRouteId,
 } from '../providerProfiles.js'
 import { getCachedOllamaModelOptions, isOllamaProvider } from './ollamaModels.js'
 import { getCachedNvidiaNimModelOptions, isNvidiaNimProvider } from './nvidiaNimModels.js'
 import { getCachedMiniMaxModelOptions, isMiniMaxProvider } from './minimaxModels.js'
 import { getCachedXiaomiMimoModelOptions, isXiaomiMimoProvider } from './xiaomi-mimoModels.js'
 import { getAntModels } from './antModels.js'
+import { isCurrentMiniMaxModelOption } from './minimaxCatalog.js'
 
 // @[MODEL LAUNCH]: Update all the available and default model option strings below.
 
@@ -347,6 +351,61 @@ function getHaikuOption(): ModelOption {
     : getHaiku35Option()
 }
 
+function getFirstPartyClaude5Options(fastMode = false): ModelOption[] {
+  if (!isFirstPartyAnthropicProvider()) {
+    return []
+  }
+  const fable52 = getModelStrings().fable52
+  const opus55 = getModelStrings().opus55
+  const opus5 = getModelStrings().opus5
+  const sonnet55 = getModelStrings().sonnet55
+  const sonnet5 = getModelStrings().sonnet5
+  return [
+    {
+      value: fable52,
+      label: 'Fable 5.2',
+      description: `Fable 5.2 · 1M context${getOpus46PricingSuffix(fastMode, fable52)}`,
+      descriptionForModel:
+        'Claude Fable 5.2. 1M context, adaptive thinking, effort through max.',
+    },
+    {
+      value: opus55,
+      label: 'Opus 5.5',
+      description: `Opus 5.5 · 1M context${getOpus46PricingSuffix(fastMode, opus55)}`,
+      descriptionForModel:
+        'Claude Opus 5.5. 1M context, adaptive thinking, effort through max.',
+    },
+    {
+      value: opus5,
+      label: 'Opus 5',
+      description: `Opus 5 · 1M context${getOpus46PricingSuffix(fastMode, opus5)}`,
+      descriptionForModel:
+        'Claude Opus 5. 1M context, adaptive thinking, effort through max.',
+    },
+    {
+      value: sonnet55,
+      label: 'Sonnet 5.5',
+      description: `Sonnet 5.5 · 1M context${getPricingSuffix(sonnet55)}`,
+      descriptionForModel:
+        'Claude Sonnet 5.5. 1M context, adaptive thinking, effort through max.',
+    },
+    {
+      value: sonnet5,
+      label: 'Sonnet 5',
+      description: `Sonnet 5 · 1M context${getPricingSuffix(sonnet5)}`,
+      descriptionForModel:
+        'Claude Sonnet 5. 1M context, adaptive thinking, effort through max.',
+    },
+    {
+      value: getModelStrings().haiku55,
+      label: 'Haiku 5.5',
+      description: `Haiku 5.5 · 1M context${getPricingSuffix(getModelStrings().haiku55)}`,
+      descriptionForModel:
+        'Claude Haiku 5.5. 1M context, adaptive thinking, effort through max.',
+    },
+  ]
+}
+
 function getMaxOpusOption(fastMode = false): ModelOption {
   return {
     value: 'opus',
@@ -513,7 +572,7 @@ function getModelOptionsBase(fastMode = false): ModelOption[] {
   // route-catalog scope) because users with a local profile active still need
   // the unified `/model` switcher to surface every other configured profile —
   // otherwise they have to round-trip through `/provider` (issue #1119).
-  const profileEnvApplied = process.env.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED === '1'
+  const profileEnvApplied = process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED === '1'
   const profileModelOptions: ModelOption[] = []
   let activeProfileId: string | undefined
   if (profileEnvApplied) {
@@ -628,6 +687,7 @@ function getModelOptionsBase(fastMode = false): ModelOption[] {
 
     return [
       getDefaultOptionForUser(),
+      ...getFirstPartyClaude5Options(fastMode),
       ...antModelOptions,
       getMergedOpus1MOption(fastMode),
       getSonnet46Option(),
@@ -641,6 +701,7 @@ function getModelOptionsBase(fastMode = false): ModelOption[] {
     if (isMaxSubscriber() || isTeamPremiumSubscriber()) {
       // Max and Team Premium users: Opus is default, show Sonnet as alternative
       const premiumOptions = [getDefaultOptionForUser(fastMode)]
+      premiumOptions.push(...getFirstPartyClaude5Options(fastMode))
       if (!isOpus1mMergeEnabled() && checkOpus1mAccess()) {
         premiumOptions.push(getMaxOpus46_1MOption(fastMode))
       }
@@ -657,6 +718,7 @@ function getModelOptionsBase(fastMode = false): ModelOption[] {
 
     // Pro/Team Standard/Enterprise users: Sonnet is default, show Opus as alternative
     const standardOptions = [getDefaultOptionForUser(fastMode)]
+    standardOptions.push(...getFirstPartyClaude5Options(fastMode))
     if (checkSonnet1mAccess()) {
       standardOptions.push(getMaxSonnet46_1MOption())
     }
@@ -706,6 +768,7 @@ function getModelOptionsBase(fastMode = false): ModelOption[] {
   // PAYG 1P API: Default (Sonnet) + Sonnet 1M + Opus 4.8 + Opus 4.7 + Opus 4.6 + Opus 1M + Haiku
   if (getAPIProvider() === 'firstParty' && isFirstPartyAnthropicBaseUrl()) {
     const payg1POptions = [getDefaultOptionForUser(fastMode)]
+    payg1POptions.push(...getFirstPartyClaude5Options(fastMode))
     if (checkSonnet1mAccess()) {
       payg1POptions.push(getSonnet46_1MOption())
     }
@@ -728,8 +791,31 @@ function getModelOptionsBase(fastMode = false): ModelOption[] {
   // PAYG 3P: Default (Sonnet 4.5) + Sonnet (3P custom) or Sonnet 4.6/1M + Opus (3P custom) or Opus 4.1/Opus 4.6/Opus1M + Haiku + Opus 4.1
   const payg3pOptions = [getDefaultOptionForUser(fastMode)]
 
-  // Add Codex models for openai and codex providers
-  if (getAPIProvider() === 'openai' || getAPIProvider() === 'codex') {
+  // Add Codex models only when the active route is actually OpenAI/Codex
+  // (#1119 Piece 1). Provider profiles for OpenAI-compatible vendors (Kimi,
+  // OpenRouter, Z.AI, ...) share the `openai` vendor, so gating on
+  // getAPIProvider() alone injected GPT/Codex models the configured provider
+  // cannot serve. The resolved routeId above folds the profile preset, its
+  // base URL, and the env together via the manifest, so no URL string
+  // matching is needed here — and a provider-only lookup would not suffice,
+  // since a Kimi profile saved with provider 'openai' still resolves to
+  // routeId 'openai'. The Codex backend has no manifest routeId, so it is
+  // detected the same way getAPIProvider() detects it.
+  // No profile configured — preserve today's env-only behaviour for users
+  // who haven't migrated to provider profiles yet. Key on whether the
+  // profile env is actually applied, not on whether a profile is saved:
+  // getActiveProviderProfile() falls back to profiles[0], so a merely-saved
+  // profile would otherwise suppress the GPT/Codex catalog for an env-only
+  // OpenAI-compatible endpoint (CodeRabbit #2495).
+  // A saved profile's route is authoritative only when its env is applied;
+  // otherwise it must not add Codex options to another provider such as Foundry.
+  const isActualOpenAIOrCodexRoute =
+    (profileEnvApplied && activeRouteId === 'openai') || getAPIProvider() === 'codex'
+  if (
+    isActualOpenAIOrCodexRoute ||
+    (!profileEnvApplied &&
+      (getAPIProvider() === 'openai' || getAPIProvider() === 'codex'))
+  ) {
     payg3pOptions.push(...getCodexModelOptions())
   }
 
@@ -891,7 +977,7 @@ function normalizeRouteModelOptionKey(model: string): string {
 }
 
 function getActiveOpenAIRouteId(): string | null {
-  const openAIFlag = process.env.CLAUDE_CODE_USE_OPENAI?.trim().toLowerCase()
+  const openAIFlag = process.env.OPENCLAUDE_USE_OPENAI?.trim().toLowerCase()
   if (!openAIFlag || ['0', 'false', 'no', 'off'].includes(openAIFlag)) {
     return null
   }
@@ -1071,7 +1157,42 @@ export function getModelOptions(fastMode = false): ModelOption[] {
     return filterModelOptionsByAllowlist(getModelOptionsBase(fastMode))
   }
 
-  const options = getModelOptionsBase(fastMode)
+  const activeProfile = process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED === '1'
+    ? getActiveProviderProfile()
+    : undefined
+  const configuredOptions = activeProfile
+    ? getConfiguredProfileModelOptions(activeProfile)
+    : []
+  // Most models need no retirement decision. Resolve the route only for a
+  // filtered MiniMax name, and share that metadata lookup across this build.
+  let suggestionRouteId: string | null | undefined
+  let suggestionUsesLocalEndpoint = false
+  const isSuggestedModel = (model: ModelSetting): boolean => {
+    if (isCurrentMiniMaxModelOption(model)) return true
+    if (suggestionRouteId === undefined) {
+      const provider = getAPIProvider()
+      suggestionRouteId = provider === 'openai' && isOllamaProvider()
+        ? 'ollama'
+        : activeProfile
+          ? resolveProfileCapabilityRouteId(activeProfile.provider, activeProfile.baseUrl)
+          : getActiveOpenAIRouteId()
+      suggestionUsesLocalEndpoint = provider === 'openai' &&
+        isLocalProviderUrl(resolveProviderRequest().baseUrl)
+    }
+    return isCurrentMiniMaxModelOption(model, suggestionRouteId, suggestionUsesLocalEndpoint)
+  }
+  const options = getModelOptionsBase(fastMode).filter(option =>
+    option.switchToProfileId ||
+    isSuggestedModel(option.value) ||
+    configuredOptions.some(configured => configured.value === option.value),
+  )
+
+  for (const configured of configuredOptions) {
+    if (!isSuggestedModel(configured.value) &&
+      !options.some(option => option.value === configured.value)) {
+      options.push(configured)
+    }
+  }
 
   // Route-catalog lookup state is built once per options build (on first use)
   // and shared by every catalog check below, so repeated lookups — the env
@@ -1087,23 +1208,24 @@ export function getModelOptions(fastMode = false): ModelOption[] {
     return routeCatalogContext
   }
 
-  // Add the custom model from the ANTHROPIC_CUSTOM_MODEL_OPTION env var
-  const envCustomModel = process.env.ANTHROPIC_CUSTOM_MODEL_OPTION
+  // Add the custom model from the TWIGPINE_CUSTOM_MODEL_OPTION env var
+  const envCustomModel = process.env.TWIGPINE_CUSTOM_MODEL_OPTION
   if (
     envCustomModel &&
     !hasOptionValue(options, envCustomModel, getSharedRouteCatalogContext)
   ) {
     options.push({
       value: envCustomModel,
-      label: process.env.ANTHROPIC_CUSTOM_MODEL_OPTION_NAME ?? envCustomModel,
+      label: process.env.TWIGPINE_CUSTOM_MODEL_OPTION_NAME ?? envCustomModel,
       description:
-        process.env.ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION ??
+        process.env.TWIGPINE_CUSTOM_MODEL_OPTION_DESCRIPTION ??
         `Custom model (${envCustomModel})`,
     })
   }
 
   // Append additional model options fetched during bootstrap
   for (const opt of getScopedAdditionalModelOptions()) {
+    if (!isSuggestedModel(opt.value)) continue
     const catalogOption = findRouteCatalogOption(
       getSharedRouteCatalogContext(),
       opt.value,

@@ -18,6 +18,19 @@ import type {
   LocalJSXCommandOnDone,
 } from '../../types/command.js'
 
+const realSessionStorage = {
+  ...await import(`../../utils/sessionStorage.js?real=${Date.now()}-${Math.random()}`),
+}
+const realGoalPersistence = {
+  ...await import(`../../services/goal/persistence.js?real=${Date.now()}-${Math.random()}`),
+}
+const realGetWorktreePaths = {
+  ...await import(`../../utils/getWorktreePaths.js?real=${Date.now()}-${Math.random()}`),
+}
+const realReplayIndex = {
+  ...await import(`../../utils/replayIndex.js?real=${Date.now()}-${Math.random()}`),
+}
+
 type OnDoneArgs = Parameters<LocalJSXCommandOnDone>
 
 let saveGoalStateMock: ReturnType<typeof mock>
@@ -190,12 +203,18 @@ describe('/resume and /continue unified command', () => {
       searchSessionsByCustomTitle: searchSessionsByCustomTitleMock,
     }))
     mock.module('../../utils/replayIndex.js', () => ({
+      // Bun caches the initial mock's export names, including after restoration.
+      ...realReplayIndex,
       loadReplayIndex: loadReplayIndexMock,
     }))
   })
 
   afterEach(() => {
     mock.restore()
+    mock.module('../../utils/sessionStorage.js', () => realSessionStorage)
+    mock.module('../../services/goal/persistence.js', () => realGoalPersistence)
+    mock.module('../../utils/getWorktreePaths.js', () => realGetWorktreePaths)
+    mock.module('../../utils/replayIndex.js', () => realReplayIndex)
   })
 
   test('/continue continues an active goal', async () => {

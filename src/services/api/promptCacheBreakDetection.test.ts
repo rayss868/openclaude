@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
+import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
 import type { BetaToolUnion } from '@anthropic-ai/sdk/resources/beta/messages/messages.mjs'
 import type { TextBlockParam } from '@anthropic-ai/sdk/resources/index.mjs'
 import type { QuerySource } from '../../constants/querySource.js'
@@ -8,6 +8,7 @@ import {
   acquireSharedMutationLock,
   releaseSharedMutationLock,
 } from '../../test/sharedMutationLock.js'
+import { PROVIDER_SELECTION_FLAGS } from '../../utils/providerSelectionFlags.js'
 
 type PromptCacheBreakModule = typeof import('./promptCacheBreakDetection.js')
 type EventCall = {
@@ -30,9 +31,23 @@ const logForDebuggingMock = mock(
     debugCalls.push({ message, options })
   },
 )
-const actualDebugModule = await import('../../utils/debug.js')
+const nonce = `${Date.now()}-${Math.random()}`
+const actualDebugModule = {
+  ...await import(`../../utils/debug.js?real=${nonce}`),
+}
+const actualAnalyticsModule = {
+  ...await import(`../analytics/index.js?real=${nonce}`),
+}
+
+afterAll(() => {
+  mock.restore()
+  mock.module('../analytics/index.js', () => actualAnalyticsModule)
+  mock.module('src/utils/debug.js', () => actualDebugModule)
+  mock.module('../../utils/debug.js', () => actualDebugModule)
+})
 
 mock.module('../analytics/index.js', () => ({
+  ...actualAnalyticsModule,
   logEvent: logEventMock,
 }))
 
@@ -47,13 +62,7 @@ mock.module('../../utils/debug.js', () => ({
 }))
 
 const PROVIDER_ENV_KEYS = [
-  'CLAUDE_CODE_USE_OPENAI',
-  'CLAUDE_CODE_USE_GITHUB',
-  'CLAUDE_CODE_USE_GEMINI',
-  'CLAUDE_CODE_USE_MISTRAL',
-  'CLAUDE_CODE_USE_BEDROCK',
-  'CLAUDE_CODE_USE_VERTEX',
-  'CLAUDE_CODE_USE_FOUNDRY',
+  ...PROVIDER_SELECTION_FLAGS,
   'OPENAI_BASE_URL',
   'OPENAI_API_BASE',
   'OPENAI_MODEL',
@@ -90,19 +99,19 @@ function clearProviderEnv(): void {
 
 function useOpenAIProvider(): void {
   clearProviderEnv()
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_BASE_URL = 'https://api.openai.com/v1'
   process.env.OPENAI_MODEL = 'gpt-5.5'
 }
 
 function useOpenAIProviderWithDisabledFoundryFlag(flagValue: string): void {
   useOpenAIProvider()
-  process.env.CLAUDE_CODE_USE_FOUNDRY = flagValue
+  process.env.OPENCLAUDE_USE_FOUNDRY = flagValue
 }
 
 function useOpenAIProviderWithWhitespaceBaseFallback(): void {
   clearProviderEnv()
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_BASE_URL = '   '
   process.env.OPENAI_API_BASE = 'https://api.deepseek.com/v1'
   process.env.OPENAI_MODEL = 'deepseek-chat'
@@ -110,27 +119,27 @@ function useOpenAIProviderWithWhitespaceBaseFallback(): void {
 
 function useCodexAliasWithLiteralUndefinedBaseUrl(): void {
   clearProviderEnv()
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_BASE_URL = 'undefined'
   process.env.OPENAI_MODEL = 'codexplan'
 }
 
 function useOpenRouterProvider(): void {
   clearProviderEnv()
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_BASE_URL = 'https://openrouter.ai/api/v1'
   process.env.OPENAI_MODEL = 'gpt-4o'
 }
 
 function useUnsupportedGithubProvider(): void {
   clearProviderEnv()
-  process.env.CLAUDE_CODE_USE_GITHUB = '1'
+  process.env.OPENCLAUDE_USE_GITHUB = '1'
   process.env.OPENAI_MODEL = 'gpt-4o'
 }
 
 function useFoundryProvider(): void {
   clearProviderEnv()
-  process.env.CLAUDE_CODE_USE_FOUNDRY = '1'
+  process.env.OPENCLAUDE_USE_FOUNDRY = '1'
 }
 
 function systemBlock(

@@ -4,7 +4,7 @@ This guide uses Windows PowerShell.
 
 ## 1. Install Node.js
 
-Install Node.js 22 LTS or newer from:
+Install Node.js 24.22.1 or newer (Node 26 recommended/default) from:
 
 - `https://nodejs.org/`
 
@@ -21,6 +21,33 @@ npm --version
 npm install -g @rayss-dev/openclaude@latest
 ```
 
+Upgrading from `@gitlawb/openclaude`? The package moved to the `@twigpine`
+scope and the old one is no longer updated. npm will not install one over the
+other because both provide the `openclaude` command, so remove the old package
+first:
+
+```powershell
+npm uninstall -g @gitlawb/openclaude
+npm install -g @twigpine/openclaude@latest
+```
+
+If you set up the optional PowerShell aliases, your `$PROFILE` still loads them
+from the old package folder and will show an error in every new window. See
+[Upgrading from `@gitlawb/openclaude`](windows-aliases-and-launchers.md#upgrading-from-gitlawbopenclaude).
+
+### Git Bash for shell commands
+
+Install [Git for Windows](https://git-scm.com/downloads/win) for Bash commands
+and Bash hooks. OpenClaude checks the default Git installation locations, then
+looks for Git on `PATH`. For a custom installation, set
+`OPENCLAUDE_GIT_BASH_PATH` in the same PowerShell session before launching
+OpenClaude. Use the path to `bin\bash.exe`, not the `git-bash.exe` terminal
+launcher. An explicit override takes precedence over automatic discovery.
+
+If OpenClaude reports that the configured path cannot be found, check that it
+points to an existing file. Path validation uses the filesystem directly and
+does not require a working `dir` command or command interpreter.
+
 ## 3. Pick One Provider
 
 ### Option A: OpenAI
@@ -28,7 +55,7 @@ npm install -g @rayss-dev/openclaude@latest
 Replace `sk-your-key-here` with your real key.
 
 ```powershell
-$env:CLAUDE_CODE_USE_OPENAI="1"
+$env:OPENCLAUDE_USE_OPENAI="1"
 $env:OPENAI_API_KEY="sk-your-key-here"
 $env:OPENAI_MODEL="gpt-4o"
 
@@ -38,7 +65,7 @@ openclaude
 ### Option B: DeepSeek
 
 ```powershell
-$env:CLAUDE_CODE_USE_OPENAI="1"
+$env:OPENCLAUDE_USE_OPENAI="1"
 $env:OPENAI_API_KEY="sk-your-key-here"
 $env:OPENAI_BASE_URL="https://api.deepseek.com/v1"
 $env:OPENAI_MODEL="deepseek-v4-flash"
@@ -59,7 +86,7 @@ Then run:
 ```powershell
 ollama pull llama3.1:8b
 
-$env:CLAUDE_CODE_USE_OPENAI="1"
+$env:OPENCLAUDE_USE_OPENAI="1"
 $env:OPENAI_BASE_URL="http://localhost:11434/v1"
 $env:OPENAI_MODEL="llama3.1:8b"
 
@@ -97,7 +124,7 @@ Then in LM Studio:
 Then run:
 
 ```powershell
-$env:CLAUDE_CODE_USE_OPENAI="1"
+$env:OPENCLAUDE_USE_OPENAI="1"
 $env:OPENAI_BASE_URL="http://localhost:1234/v1"
 $env:OPENAI_MODEL="your-model-name"
 # $env:OPENAI_API_KEY="lmstudio"  # optional: some users need a dummy key

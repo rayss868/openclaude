@@ -45,8 +45,8 @@ function resolveAnthropicAttributionAuthTokenSource(
     return 'api_key'
   }
   if (
-    authTokenSource === 'CLAUDE_CODE_OAUTH_TOKEN' ||
-    authTokenSource === 'CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR' ||
+    authTokenSource === 'OPENCLAUDE_OAUTH_TOKEN' ||
+    authTokenSource === 'OPENCLAUDE_OAUTH_TOKEN_FILE_DESCRIPTOR' ||
     authTokenSource === 'CCR_OAUTH_TOKEN_FILE' ||
     authTokenSource === 'claude.ai'
   ) {
@@ -120,7 +120,7 @@ function resolveCurrentAnthropicAttributionAuth(): AnthropicAttributionAuth {
     // Missing credentials are an ambiguous state, not an error for policy.
   }
 
-  let authTokenSource: ReturnType<typeof getAuthTokenSource>['source'] = 'none'
+  let authTokenSource: ReturnType<typeof getAuthTokenSource>['source']
   try {
     ;({ source: authTokenSource } = getAuthTokenSource())
   } catch {

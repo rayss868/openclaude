@@ -1,22 +1,36 @@
-import { afterEach, beforeEach, expect, mock, test } from 'bun:test'
-import * as realGrowthbook from '../../services/analytics/growthbook.js'
+import { afterAll, afterEach, beforeEach, expect, mock, test } from 'bun:test'
 import { getEmptyToolPermissionContext } from '../../Tool.js'
 import {
   acquireSharedMutationLock,
   releaseSharedMutationLock,
 } from '../../test/sharedMutationLock.js'
-import * as realShell from '../../utils/Shell.js'
 import type { ExecResult, ShellCommand } from '../../utils/ShellCommand.js'
 import { SandboxManager } from '../../utils/sandbox/sandbox-adapter.js'
+
+const nonce = `${Date.now()}-${Math.random()}`
+const REAL_SHELL = {
+  ...await import(`../../utils/Shell.js?real=${nonce}`),
+}
+const REAL_GROWTHBOOK = {
+  ...await import(`../../services/analytics/growthbook.js?real=${nonce}`),
+}
+
+afterAll(() => {
+  mock.restore()
+  mock.module('../../utils/Shell.js', () => REAL_SHELL)
+  mock.module('src/utils/Shell.js', () => REAL_SHELL)
+  mock.module('../../services/analytics/growthbook.js', () => REAL_GROWTHBOOK)
+  mock.module('src/services/analytics/growthbook.js', () => REAL_GROWTHBOOK)
+})
 
 const originalSandboxMethods = {
   isSandboxingEnabled: SandboxManager.isSandboxingEnabled,
   areUnsandboxedCommandsAllowed: SandboxManager.areUnsandboxedCommandsAllowed,
 }
 const originalInjectionFlag =
-  process.env.CLAUDE_CODE_DISABLE_COMMAND_INJECTION_CHECK
+  process.env.OPENCLAUDE_DISABLE_COMMAND_INJECTION_CHECK
 const originalSandboxIndicatorFlag =
-  process.env.CLAUDE_CODE_BASH_SANDBOX_SHOW_INDICATOR
+  process.env.OPENCLAUDE_BASH_SANDBOX_SHOW_INDICATOR
 
 let importCounter = 0
 let capturedExecOptions: { shouldUseSandbox?: boolean } | undefined
@@ -34,15 +48,15 @@ afterEach(() => {
     SandboxManager.areUnsandboxedCommandsAllowed =
       originalSandboxMethods.areUnsandboxedCommandsAllowed
     if (originalInjectionFlag === undefined) {
-      delete process.env.CLAUDE_CODE_DISABLE_COMMAND_INJECTION_CHECK
+      delete process.env.OPENCLAUDE_DISABLE_COMMAND_INJECTION_CHECK
     } else {
-      process.env.CLAUDE_CODE_DISABLE_COMMAND_INJECTION_CHECK =
+      process.env.OPENCLAUDE_DISABLE_COMMAND_INJECTION_CHECK =
         originalInjectionFlag
     }
     if (originalSandboxIndicatorFlag === undefined) {
-      delete process.env.CLAUDE_CODE_BASH_SANDBOX_SHOW_INDICATOR
+      delete process.env.OPENCLAUDE_BASH_SANDBOX_SHOW_INDICATOR
     } else {
-      process.env.CLAUDE_CODE_BASH_SANDBOX_SHOW_INDICATOR =
+      process.env.OPENCLAUDE_BASH_SANDBOX_SHOW_INDICATOR =
         originalSandboxIndicatorFlag
     }
   } finally {
@@ -66,7 +80,7 @@ function makeCompletedShellCommand(result: ExecResult): ShellCommand {
   return {
     background: () => false,
     result: Promise.resolve(result),
-    kill: () => undefined,
+    kill: () => Promise.resolve(),
     status: 'completed',
     cleanup: () => undefined,
     taskOutput: {
@@ -107,19 +121,19 @@ async function importBashToolWithExecutionMocks() {
   )
 
   mock.module('../../utils/Shell.js', () => ({
-    ...realShell,
+    ...REAL_SHELL,
     exec: execMock,
   }))
   mock.module('src/utils/Shell.js', () => ({
-    ...realShell,
+    ...REAL_SHELL,
     exec: execMock,
   }))
   mock.module('../../services/analytics/growthbook.js', () => ({
-    ...realGrowthbook,
+    ...REAL_GROWTHBOOK,
     getFeatureValue_CACHED_MAY_BE_STALE,
   }))
   mock.module('src/services/analytics/growthbook.js', () => ({
-    ...realGrowthbook,
+    ...REAL_GROWTHBOOK,
     getFeatureValue_CACHED_MAY_BE_STALE,
   }))
 
@@ -137,11 +151,11 @@ async function importSandboxPresentationWithMocks() {
   )
 
   mock.module('../../services/analytics/growthbook.js', () => ({
-    ...realGrowthbook,
+    ...REAL_GROWTHBOOK,
     getFeatureValue_CACHED_MAY_BE_STALE,
   }))
   mock.module('src/services/analytics/growthbook.js', () => ({
-    ...realGrowthbook,
+    ...REAL_GROWTHBOOK,
     getFeatureValue_CACHED_MAY_BE_STALE,
   }))
 
@@ -149,7 +163,7 @@ async function importSandboxPresentationWithMocks() {
 }
 
 test('execution sandbox decision uses parser analysis for parser-limited commands', async () => {
-  process.env.CLAUDE_CODE_DISABLE_COMMAND_INJECTION_CHECK = '1'
+  process.env.OPENCLAUDE_DISABLE_COMMAND_INJECTION_CHECK = '1'
   SandboxManager.isSandboxingEnabled = () => true
   SandboxManager.areUnsandboxedCommandsAllowed = () => true
 
@@ -177,7 +191,7 @@ test('presentation sandbox decision fails closed for parser-limited excluded com
 })
 
 test('sandbox indicator label matches parser-limited execution decision', async () => {
-  process.env.CLAUDE_CODE_BASH_SANDBOX_SHOW_INDICATOR = '1'
+  process.env.OPENCLAUDE_BASH_SANDBOX_SHOW_INDICATOR = '1'
   SandboxManager.isSandboxingEnabled = () => true
   SandboxManager.areUnsandboxedCommandsAllowed = () => true
 

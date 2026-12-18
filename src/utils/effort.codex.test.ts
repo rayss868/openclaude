@@ -1,3 +1,4 @@
+import type { ReasoningControlContext } from './effort.js'
 import { afterEach, beforeEach, expect, mock, test } from 'bun:test'
 import {
   acquireSharedMutationLock,
@@ -9,26 +10,36 @@ import {
 // any module we mock here needs to keep the full original export shape — or
 // downstream tests that load it via openaiShim/client/codexShim crash with
 // "Export named 'X' not found in module".
-import * as actualAuth from './auth.js'
-import * as actualThinking from './thinking.js'
-import * as actualGrowthbook from 'src/services/analytics/growthbook.js'
-import * as actualModelSupportOverrides from './model/modelSupportOverrides.js'
 import type { APIProvider } from './model/providers.js'
+
+const nonce = `${Date.now()}-${Math.random()}`
+const actualAuth = {
+  ...await import(`./auth.js?real=${nonce}`),
+} as typeof import('./auth.js')
+const actualThinking = {
+  ...await import(`./thinking.js?real=${nonce}`),
+} as typeof import('./thinking.js')
+const actualGrowthbook = {
+  ...await import(`../services/analytics/growthbook.js?real=${nonce}`),
+} as typeof import('src/services/analytics/growthbook.js')
+const actualModelSupportOverrides = {
+  ...await import(`./model/modelSupportOverrides.js?real=${nonce}`),
+} as typeof import('./model/modelSupportOverrides.js')
 
 type MockedThirdPartyCapability = 'effort' | 'max_effort' | 'xhigh_effort'
 
 const originalEnv = { ...process.env }
 const routingEnvKeys = [
   'ANTHROPIC_BASE_URL',
-  'CLAUDE_CODE_ALWAYS_ENABLE_EFFORT',
-  'CLAUDE_CODE_EFFORT_LEVEL',
-  'CLAUDE_CODE_USE_BEDROCK',
-  'CLAUDE_CODE_USE_FOUNDRY',
-  'CLAUDE_CODE_USE_GEMINI',
-  'CLAUDE_CODE_USE_GITHUB',
-  'CLAUDE_CODE_USE_MISTRAL',
-  'CLAUDE_CODE_USE_OPENAI',
-  'CLAUDE_CODE_USE_VERTEX',
+  'OPENCLAUDE_ALWAYS_ENABLE_EFFORT',
+  'OPENCLAUDE_EFFORT_LEVEL',
+  'OPENCLAUDE_USE_BEDROCK',
+  'OPENCLAUDE_USE_FOUNDRY',
+  'OPENCLAUDE_USE_GEMINI',
+  'OPENCLAUDE_USE_GITHUB',
+  'OPENCLAUDE_USE_MISTRAL',
+  'OPENCLAUDE_USE_OPENAI',
+  'OPENCLAUDE_USE_VERTEX',
   'GEMINI_API_KEY',
   'MIMO_API_KEY',
   'MINIMAX_API_KEY',
@@ -81,9 +92,9 @@ async function importFreshEffortModule(options: {
   provider: APIProvider
   supportsCodexReasoningEffort: boolean
   routeId?: string
-  catalogEntries?: any[]
-  modelDescriptors?: Record<string, any>
-  openaiShimConfig?: any
+  catalogEntries?: ReasoningControlContext['catalogEntries']
+  modelDescriptors?: ReasoningControlContext['modelDescriptors']
+  openaiShimConfig?: ReasoningControlContext['openaiShimConfig']
   thirdPartyCapabilityOverrides?: {
     apiProvider: APIProvider
     capabilities: Partial<Record<MockedThirdPartyCapability, boolean>>
@@ -240,13 +251,27 @@ test('gpt-5.4 on the OpenAI provider still supports effort selection', async () 
   ])
 })
 
-test('gpt-5.6 on an Azure custom-route base carries its default high effort from metadata', async () => {
-  // Azure (and regional *.api.openai.com) bases resolve to route 'custom',
-  // whose catalog is empty; the openai-catalog fallback must supply gpt-5.6's
-  // advertised default 'high' instead of the legacy undefined. FAILS pre-fix
-  // (getDefaultEffortForModel returns undefined on route 'custom').
+test('Luna only defaults to medium effort on Responses', async () => {
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
+  process.env.OPENAI_BASE_URL = 'https://api.openai.com/v1'
+  delete process.env.OPENAI_API_FORMAT
+  const { getDefaultEffortForModel, resolveAppliedEffort } = await importFreshEffortModule({
+    provider: 'openai', supportsCodexReasoningEffort: false,
+  })
+  const model = 'gpt-6-luna'
+  expect(getDefaultEffortForModel(model)).toBeUndefined()
+  expect(resolveAppliedEffort(model, undefined)).toBeUndefined()
+  expect(getDefaultEffortForModel('gpt-6.2-sol')).toBe('medium')
+  process.env.OPENAI_API_FORMAT = 'chat_completions'
+  expect(resolveAppliedEffort(model, undefined)).toBeUndefined()
+  process.env.OPENAI_API_FORMAT = 'responses'
+  expect(resolveAppliedEffort(model, undefined)).toBe('medium')
+  expect(resolveAppliedEffort(model, 'high')).toBe('high')
+})
+
+test('Azure borrows GPT effort defaults without offering max alongside xhigh', async () => {
   const snapshot = {
-    CLAUDE_CODE_USE_OPENAI: process.env.CLAUDE_CODE_USE_OPENAI,
+    OPENCLAUDE_USE_OPENAI: process.env.OPENCLAUDE_USE_OPENAI,
     OPENAI_BASE_URL: process.env.OPENAI_BASE_URL,
     OPENAI_API_BASE: process.env.OPENAI_API_BASE,
     OPENAI_API_KEY: process.env.OPENAI_API_KEY,
@@ -254,7 +279,7 @@ test('gpt-5.6 on an Azure custom-route base carries its default high effort from
   }
   delete process.env.OPENAI_API_BASE
   delete process.env.OPENAI_AZURE_STYLE
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_BASE_URL = 'https://myres.openai.azure.com/openai/v1'
   process.env.OPENAI_API_KEY = 'test-key'
 
@@ -266,7 +291,9 @@ test('gpt-5.6 on an Azure custom-route base carries its default high effort from
       })
 
     expect(getDefaultEffortForModel('gpt-5.6-sol')).toBe('high')
-    expect(getAvailableEffortLevels('gpt-5.6-sol')).toContain('xhigh')
+    for (const model of ['gpt-5.6-sol', 'gpt-6.2-sol']) {
+      expect(getAvailableEffortLevels(model)).toEqual(['low', 'medium', 'high', 'xhigh'])
+    }
   } finally {
     for (const [key, value] of Object.entries(snapshot)) {
       if (value === undefined) {
@@ -278,11 +305,10 @@ test('gpt-5.6 on an Azure custom-route base carries its default high effort from
   }
 })
 
-test('gpt-5.6 on a regional OpenAI base carries its default high effort from metadata', async () => {
-  // eu.api.openai.com is an OpenAI-controlled surface (endsWith '.api.openai.com')
-  // that still resolves to route 'custom'; the gated fallback must fire.
+test('regional OpenAI keeps max and xhigh distinct for GPT-5.6 and GPT-6', async () => {
+  // Regional API hosts use the direct OpenAI catalog.
   const snapshot = {
-    CLAUDE_CODE_USE_OPENAI: process.env.CLAUDE_CODE_USE_OPENAI,
+    OPENCLAUDE_USE_OPENAI: process.env.OPENCLAUDE_USE_OPENAI,
     OPENAI_BASE_URL: process.env.OPENAI_BASE_URL,
     OPENAI_API_BASE: process.env.OPENAI_API_BASE,
     OPENAI_API_KEY: process.env.OPENAI_API_KEY,
@@ -290,17 +316,20 @@ test('gpt-5.6 on a regional OpenAI base carries its default high effort from met
   }
   delete process.env.OPENAI_API_BASE
   delete process.env.OPENAI_AZURE_STYLE
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_BASE_URL = 'https://eu.api.openai.com/v1'
   process.env.OPENAI_API_KEY = 'test-key'
 
   try {
-    const { getDefaultEffortForModel } = await importFreshEffortModule({
+    const { getDefaultEffortForModel, getAvailableEffortLevels } = await importFreshEffortModule({
       provider: 'openai',
       supportsCodexReasoningEffort: true,
     })
 
     expect(getDefaultEffortForModel('gpt-5.6-sol')).toBe('high')
+    for (const model of ['gpt-5.6-sol', 'gpt-6.2-sol']) {
+      expect(getAvailableEffortLevels(model)).toEqual(['low', 'medium', 'high', 'xhigh', 'max'])
+    }
   } finally {
     for (const [key, value] of Object.entries(snapshot)) {
       if (value === undefined) {
@@ -318,7 +347,7 @@ test('gpt-5.6 on an arbitrary OpenAI-compatible gateway does NOT get an injected
   // legacy controls (no injected reasoning_effort default). FAILS pre-fix
   // (the ungated round-3 fallback returned 'high').
   const snapshot = {
-    CLAUDE_CODE_USE_OPENAI: process.env.CLAUDE_CODE_USE_OPENAI,
+    OPENCLAUDE_USE_OPENAI: process.env.OPENCLAUDE_USE_OPENAI,
     OPENAI_BASE_URL: process.env.OPENAI_BASE_URL,
     OPENAI_API_BASE: process.env.OPENAI_API_BASE,
     OPENAI_API_KEY: process.env.OPENAI_API_KEY,
@@ -326,7 +355,7 @@ test('gpt-5.6 on an arbitrary OpenAI-compatible gateway does NOT get an injected
   }
   delete process.env.OPENAI_API_BASE
   delete process.env.OPENAI_AZURE_STYLE
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_BASE_URL = 'https://gateway.example/v1'
   process.env.OPENAI_API_KEY = 'test-key'
 
@@ -1236,7 +1265,7 @@ test('explicit non-controllable metadata opts out even when the model matches le
 })
 
 test('force enable cannot override non-effort metadata or transport contracts', async () => {
-  process.env.CLAUDE_CODE_ALWAYS_ENABLE_EFFORT = '1'
+  process.env.OPENCLAUDE_ALWAYS_ENABLE_EFFORT = '1'
   const metadata = await importFreshEffortModule({
     provider: 'openai',
     supportsCodexReasoningEffort: true,
@@ -1323,7 +1352,7 @@ test('force enable cannot override non-effort metadata or transport contracts', 
 })
 
 test('resolver and shim effort predicate accept explicit transport vetoes', async () => {
-  process.env.CLAUDE_CODE_ALWAYS_ENABLE_EFFORT = '1'
+  process.env.OPENCLAUDE_ALWAYS_ENABLE_EFFORT = '1'
   const {
     modelSupportsShimReasoningEffort,
     resolveModelReasoningControlWithCompatibility,
@@ -1358,7 +1387,7 @@ test('resolver and shim effort predicate accept explicit transport vetoes', asyn
 })
 
 test('third-party false beats force enable for unresolved models', async () => {
-  process.env.CLAUDE_CODE_ALWAYS_ENABLE_EFFORT = '1'
+  process.env.OPENCLAUDE_ALWAYS_ENABLE_EFFORT = '1'
   const {
     modelSupportsEffort,
     modelSupportsShimReasoningEffort,
@@ -1447,7 +1476,7 @@ test('third-party effort overrides require the matching API provider', async () 
 })
 
 test('explicit effort metadata beats a third-party false override', async () => {
-  process.env.CLAUDE_CODE_ALWAYS_ENABLE_EFFORT = '1'
+  process.env.OPENCLAUDE_ALWAYS_ENABLE_EFFORT = '1'
   const {
     modelSupportsEffort,
     modelSupportsShimReasoningEffort,

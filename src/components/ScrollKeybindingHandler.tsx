@@ -43,7 +43,7 @@ type Props = {
 // ramp the multiplier; idle gaps reset to `base` (default 1). Some emulators
 // pre-multiply at their layer (ghostty discrete=3 sends 3 SGR events/notch;
 // iTerm2 "faster scroll" similar) — base=1 is correct there. Others send 1
-// event/notch — users on those can set CLAUDE_CODE_SCROLL_SPEED=3 to match
+// event/notch — users on those can set OPENCLAUDE_SCROLL_SPEED=3 to match
 // vim/nvim/opencode app-side defaults. We can't detect which, so knob it.
 const WHEEL_ACCEL_WINDOW_MS = 40;
 const WHEEL_ACCEL_STEP = 0.3;

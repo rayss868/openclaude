@@ -77,6 +77,46 @@ export function isTeamMemoryEnabled(): boolean {
   return getFeatureValue_CACHED_MAY_BE_STALE('tengu_herring_clock', true)
 }
 
+// Latched on first use so every consumer sees one answer for the whole
+// session. The memory prompt is part of the cached system prompt, and the
+// sync watcher only starts once at setup, so a mid-session auth change must
+// not flip the prompt between turns.
+let teamMemorySyncAvailableForSession: Promise<boolean> | undefined
+
+/**
+ * Whether team memory is actually shared in this session: team memory is
+ * enabled and the watcher can run (first-party OAuth and a GitHub.com
+ * remote). Otherwise the team directory stays readable locally and
+ * prompts must not describe its contents as shared or synced.
+ *
+ * The sync service is required lazily: it imports this module, and its
+ * dependency graph is not needed until the first prompt is built. The check
+ * reads local Git configuration and does no network I/O.
+ */
+export async function isTeamMemorySyncEnabledForSession(): Promise<boolean> {
+  if (!isTeamMemoryEnabled()) {
+    return false
+  }
+  if (teamMemorySyncAvailableForSession === undefined) {
+    /* eslint-disable @typescript-eslint/no-require-imports */
+    const teamMemorySync =
+      require('../services/teamMemorySync/index.js') as typeof import('../services/teamMemorySync/index.js')
+    /* eslint-enable @typescript-eslint/no-require-imports */
+    // Cache the in-flight lookup too: the system prompt and the index label
+    // can be built concurrently. Use the same repo check as the watcher.
+    teamMemorySyncAvailableForSession = teamMemorySync.isTeamMemorySyncAvailable()
+      ? import('../utils/git.js')
+          .then(({ getGithubRepo }) => getGithubRepo())
+          .then(Boolean, () => false)
+      : Promise.resolve(false)
+  }
+  return teamMemorySyncAvailableForSession
+}
+
+export function _resetTeamMemorySyncAvailabilityForTesting(): void {
+  teamMemorySyncAvailableForSession = undefined
+}
+
 /**
  * Returns the team memory path: <memoryBase>/projects/<sanitized-project-root>/memory/team/
  * Lives as a subdirectory of the auto-memory directory, scoped per-project.

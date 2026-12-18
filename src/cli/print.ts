@@ -14,7 +14,7 @@ import {
   formatDescriptionWithSource,
   getCommandName,
 } from 'src/commands.js'
-import { createStreamlinedTransformer } from 'src/utils/streamlinedTransform.js'
+import { resolveStreamlinedTransformer } from 'src/utils/streamlinedTransform.js'
 import { installStreamJsonStdoutGuard } from 'src/utils/streamJsonStdoutGuard.js'
 import { noteBackgroundSessionTerminationSignal } from 'src/utils/backgroundSessionTermination.js'
 import type { ToolPermissionContext } from 'src/Tool.js'
@@ -142,7 +142,11 @@ import { buildBridgeConnectUrl } from 'src/bridge/bridgeStatusUtil.js'
 import { extractInboundMessageFields } from 'src/bridge/inboundMessages.js'
 import { resolveAndPrepend } from 'src/bridge/inboundAttachments.js'
 import type { CanUseToolFn } from 'src/hooks/useCanUseTool.js'
-import { hasPermissionsToUseTool } from 'src/utils/permissions/permissions.js'
+import {
+  enforceForcedAllowWriteBoundary,
+  hasPermissionsToUseTool,
+  resolvePermissionPromptSuppression,
+} from 'src/utils/permissions/permissions.js'
 import { safeParseJSON } from 'src/utils/json.js'
 import {
   outputSchema as permissionToolOutputSchema,
@@ -230,6 +234,7 @@ import {
   connectToServer,
   clearServerCache,
   fetchToolsForClient,
+  getMcpResourceTools,
   areMcpConfigsEqual,
   reconnectMcpServerImpl,
 } from 'src/services/mcp/client.js'
@@ -337,7 +342,7 @@ import {
 import { asSessionId } from 'src/types/ids.js'
 import { jsonStringify } from '../utils/slowOperations.js'
 import { skillChangeDetector } from '../utils/skills/skillChangeDetector.js'
-import { getCommands, clearCommandsCache } from '../commands.js'
+import { getCommands, clearCommandMemoizationCaches } from '../commands.js'
 import {
   isBareMode,
   isEnvTruthy,
@@ -370,6 +375,12 @@ import { removeTeammateFromTeamFile } from '../utils/swarm/teamHelpers.js'
 import { unassignTeammateTasks } from '../utils/tasks.js'
 import { getRunningTasks } from '../utils/task/framework.js'
 import { isBackgroundTask } from '../tasks/types.js'
+import { killTask as killShellTask } from '../tasks/LocalShellTask/killShellTasks.js'
+import {
+  getPrintBackgroundShellWaitMs,
+  onlyShellTasks,
+  ShellOnlyWaitTracker,
+} from './printBackgroundShells.js'
 import { stopTask } from '../tasks/stopTask.js'
 import { drainSdkEvents } from '../utils/sdkEventQueue.js'
 import { initializeGrowthBook } from '../services/analytics/growthbook.js'
@@ -530,7 +541,7 @@ export async function runHeadless(
 ): Promise<void> {
   if (
     process.env.USER_TYPE === 'ant' &&
-    isEnvTruthy(process.env.CLAUDE_CODE_EXIT_AFTER_FIRST_RENDER)
+    isEnvTruthy(process.env.OPENCLAUDE_EXIT_AFTER_FIRST_RENDER)
   ) {
     process.stderr.write(
       `\nStartup time: ${Math.round(process.uptime() * 1000)}ms\n`,
@@ -546,7 +557,7 @@ export async function runHeadless(
   // enabledPlugins.
   if (
     feature('DOWNLOAD_USER_SETTINGS') &&
-    (isEnvTruthy(process.env.CLAUDE_CODE_REMOTE) || getIsRemoteMode())
+    (isEnvTruthy(process.env.OPENCLAUDE_REMOTE) || getIsRemoteMode())
   ) {
     void downloadUserSettings()
   }
@@ -570,13 +581,13 @@ export async function runHeadless(
 
   // Proactive activation is now handled in main.tsx before getTools() so
   // SleepTool passes isEnabled() filtering. This fallback covers the case
-  // where CLAUDE_CODE_PROACTIVE is set but main.tsx's check didn't fire
+  // where OPENCLAUDE_PROACTIVE is set but main.tsx's check didn't fire
   // (e.g. env was injected by the SDK transport after argv parsing).
   if (
     (feature('PROACTIVE') || feature('KAIROS')) &&
     proactiveModule &&
     !proactiveModule.isProactiveActive() &&
-    isEnvTruthy(process.env.CLAUDE_CODE_PROACTIVE)
+    isEnvTruthy(process.env.OPENCLAUDE_PROACTIVE)
   ) {
     proactiveModule.activateProactive('command')
   }
@@ -953,14 +964,11 @@ export async function runHeadless(
   const needsFullArray = options.outputFormat === 'json' && options.verbose
   const messages: SDKMessage[] = []
   let lastMessage: SDKMessage | undefined
-  // Streamlined mode transforms messages when CLAUDE_CODE_STREAMLINED_OUTPUT=true and using stream-json
+  // Streamlined mode transforms messages when OPENCLAUDE_STREAMLINED_OUTPUT=true and using stream-json
   // Build flag gates this out of external builds; env var is the runtime opt-in for ant builds
-  const transformToStreamlined =
-    feature('STREAMLINED_OUTPUT') &&
-    isEnvTruthy(process.env.CLAUDE_CODE_STREAMLINED_OUTPUT) &&
-    options.outputFormat === 'stream-json'
-      ? createStreamlinedTransformer()
-      : null
+  const transformToStreamlined = resolveStreamlinedTransformer(
+    options.outputFormat,
+  )
 
   headlessProfilerCheckpoint('before_runHeadlessStreaming')
   streamJsonDrainStarted = true
@@ -1371,7 +1379,7 @@ function runHeadlessStreaming(
   // Auto-resume interrupted turns on restart so CC continues from where it
   // left off without requiring the SDK to re-send the prompt.
   const resumeInterruptedTurnEnv =
-    process.env.CLAUDE_CODE_RESUME_INTERRUPTED_TURN
+    process.env.OPENCLAUDE_RESUME_INTERRUPTED_TURN
   if (
     turnInterruptionState &&
     turnInterruptionState.kind !== 'none' &&
@@ -1674,7 +1682,12 @@ function runHeadlessStreaming(
   const buildAllTools = (appState: AppState): Tools => {
     const assembledTools = assembleToolPool(
       appState.toolPermissionContext,
-      appState.mcp.tools,
+      [
+        ...appState.mcp.tools,
+        // Dynamic servers are mirrored in AppState (including toggles).
+        // SDK clients are kept separately. Neither goes through prefetch.
+        ...getMcpResourceTools([...appState.mcp.clients, ...sdkClients]),
+      ],
     )
     let allTools = uniqBy(
       mergeAndFilterTools(
@@ -1908,7 +1921,7 @@ function runHeadlessStreaming(
       // its promise so this awaits the same in-flight request.
       await Promise.all([
         feature('DOWNLOAD_USER_SETTINGS') &&
-        (isEnvTruthy(process.env.CLAUDE_CODE_REMOTE) || getIsRemoteMode())
+        (isEnvTruthy(process.env.OPENCLAUDE_REMOTE) || getIsRemoteMode())
           ? withDiagnosticsTiming('headless_user_settings_download', () =>
               downloadUserSettings(),
             )
@@ -1930,13 +1943,13 @@ function runHeadlessStreaming(
 
   // Background plugin installation for all headless users
   // Installs marketplaces from extraKnownMarketplaces and missing enabled plugins
-  // CLAUDE_CODE_SYNC_PLUGIN_INSTALL=true: resolved in run() before the first
+  // OPENCLAUDE_SYNC_PLUGIN_INSTALL=true: resolved in run() before the first
   // query so plugins are guaranteed available on the first ask().
   let pluginInstallPromise: Promise<void> | null = null
   // --bare / SIMPLE: skip plugin install. Scripted calls don't add plugins
   // mid-session; the next interactive run reconciles.
   if (!isBareMode()) {
-    if (isEnvTruthy(process.env.CLAUDE_CODE_SYNC_PLUGIN_INSTALL)) {
+    if (isEnvTruthy(process.env.OPENCLAUDE_SYNC_PLUGIN_INSTALL)) {
       pluginInstallPromise = installPluginsAndApplyMcpInBackground()
     } else {
       void installPluginsAndApplyMcpInBackground()
@@ -1945,13 +1958,14 @@ function runHeadlessStreaming(
 
   // Idle timeout management
   const idleTimeout = createIdleTimeoutManager(() => !running)
+  const shellOnlyWait = new ShellOnlyWaitTracker(getPrintBackgroundShellWaitMs())
 
   // Mutable commands and agents for hot reloading
   let currentCommands = commands
   let currentAgents = agents
 
   // Clear all plugin-related caches, reload commands/agents/hooks.
-  // Called after CLAUDE_CODE_SYNC_PLUGIN_INSTALL completes (before first query)
+  // Called after OPENCLAUDE_SYNC_PLUGIN_INSTALL completes (before first query)
   // and after non-sync background install finishes.
   // refreshActivePlugins calls clearAllCaches() which is required because
   // loadAllPlugins() may have run during main.tsx startup BEFORE managed
@@ -2022,7 +2036,8 @@ function runHeadlessStreaming(
 
   // Subscribe to skill changes for hot reloading
   const unsubscribeSkillChanges = skillChangeDetector.subscribe(() => {
-    clearCommandsCache()
+    // Preserve newly activated skills; the detector owns source invalidation.
+    clearCommandMemoizationCaches()
     void getCommands(cwd()).then(newCommands => {
       currentCommands = newCommands
     })
@@ -2079,14 +2094,14 @@ function runHeadlessStreaming(
     await updateSdkMcp()
     headlessProfilerCheckpoint('after_updateSdkMcp')
 
-    // Resolve deferred plugin installation (CLAUDE_CODE_SYNC_PLUGIN_INSTALL).
+    // Resolve deferred plugin installation (OPENCLAUDE_SYNC_PLUGIN_INSTALL).
     // The promise was started eagerly so installation overlaps with other init.
     // Awaiting here guarantees plugins are available before the first ask().
-    // If CLAUDE_CODE_SYNC_PLUGIN_INSTALL_TIMEOUT_MS is set, races against that
+    // If OPENCLAUDE_SYNC_PLUGIN_INSTALL_TIMEOUT_MS is set, races against that
     // deadline and proceeds without plugins on timeout (logging an error).
     if (pluginInstallPromise) {
       const timeoutMs = parseInt(
-        process.env.CLAUDE_CODE_SYNC_PLUGIN_INSTALL_TIMEOUT_MS || '',
+        process.env.OPENCLAUDE_SYNC_PLUGIN_INSTALL_TIMEOUT_MS || '',
         10,
       )
       if (timeoutMs > 0) {
@@ -2095,7 +2110,7 @@ function runHeadlessStreaming(
         if (result === 'timeout') {
           logError(
             new Error(
-              `CLAUDE_CODE_SYNC_PLUGIN_INSTALL: plugin installation timed out after ${timeoutMs}ms`,
+              `OPENCLAUDE_SYNC_PLUGIN_INSTALL: plugin installation timed out after ${timeoutMs}ms`,
             ),
           )
           logEvent('tengu_sync_plugin_install_timeout', {
@@ -2134,6 +2149,8 @@ function runHeadlessStreaming(
       // into a single follow-up turn instead of N separate turns.
       const drainCommandQueue = async () => {
         while ((command = dequeue(isMainThread))) {
+          // The queue may be empty again by the next background-task poll.
+          shellOnlyWait.reset()
           if (
             command.mode !== 'prompt' &&
             command.mode !== 'orphaned-permission' &&
@@ -2480,7 +2497,7 @@ function runHeadlessStreaming(
           // Generate and emit prompt suggestion for SDK consumers
           if (
             options.promptSuggestions &&
-            !isEnvDefinedFalsy(process.env.CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION)
+            !isEnvDefinedFalsy(process.env.OPENCLAUDE_ENABLE_PROMPT_SUGGESTION)
           ) {
             // TS narrows suggestionState to never in the while loop body;
             // cast via unknown to reset narrowing.
@@ -2596,10 +2613,39 @@ function runHeadlessStreaming(
         waitingForAgents = false
         {
           const state = getAppState()
-          const hasRunningBg = getRunningTasks(state).some(
+          const runningBg = getRunningTasks(state).filter(
             t => isBackgroundTask(t) && t.type !== 'in_process_teammate',
           )
+          let hasRunningBg = runningBg.length > 0
           const hasMainThreadQueued = peek(isMainThread) !== undefined
+          // With input closed, only background shells left (a dev server,
+          // a watcher) and nothing queued, nothing can end this wait but
+          // the shells themselves. Bound it, then stop them and exit.
+          if (
+            shellOnlyWait.shouldStopShells(
+              inputClosed &&
+                !hasMainThreadQueued &&
+                onlyShellTasks(runningBg) &&
+                !hasWorkingInProcessTeammates(state),
+            )
+          ) {
+            // killTask resolves once each shell's process tree has been
+            // signalled (bounded by the killProcessTree stall deadline) —
+            // let the kills reach the shells' children (the server itself)
+            // before this process exits and orphans them.
+            const settling = runningBg.map(t => killShellTask(t.id, setAppState))
+            await Promise.race([
+              Promise.all(settling),
+              sleep(3000),
+            ])
+            logForDiagnosticsNoPII('info', 'print_background_shells_stopped', {
+              count: runningBg.length,
+            })
+            process.stderr.write(
+              `Stopped ${runningBg.length} background shell task(s) still running after the final result (set OPENCLAUDE_PRINT_BACKGROUND_SHELL_WAIT_MS to change the wait).\n`,
+            )
+            hasRunningBg = false
+          }
           if (hasRunningBg || hasMainThreadQueued) {
             waitingForAgents = true
             if (!hasMainThreadQueued) {
@@ -3279,7 +3325,7 @@ function runHeadlessStreaming(
           try {
             if (
               feature('DOWNLOAD_USER_SETTINGS') &&
-              (isEnvTruthy(process.env.CLAUDE_CODE_REMOTE) || getIsRemoteMode())
+              (isEnvTruthy(process.env.OPENCLAUDE_REMOTE) || getIsRemoteMode())
             ) {
               // Re-pull user settings so enabledPlugins pushed from the
               // user's local CLI take effect before the cache sweep.
@@ -4374,16 +4420,23 @@ export function createCanUseToolWithPermissionPrompt(
     const shouldBypassForcedAsk =
       forceDecision?.behavior === 'ask' &&
       toolUseContext.getAppState().toolPermissionContext.mode === 'fullAccess'
-    const mainPermissionResult =
+    const decision =
       forceDecision !== undefined && !shouldBypassForcedAsk
-        ? forceDecision
+        ? enforceForcedAllowWriteBoundary(tool, input, toolUseContext, forceDecision)
         : await hasPermissionsToUseTool(
-        tool,
-        input,
-        toolUseContext,
-        assistantMessage,
-        toolUseId,
-      )
+            tool,
+            input,
+            toolUseContext,
+            assistantMessage,
+            toolUseId,
+          )
+    const mainPermissionResult = await resolvePermissionPromptSuppression(
+      tool,
+      input,
+      toolUseContext,
+      toolUseId,
+      decision,
+    )
 
     // If the tool is allowed or denied, return the result
     if (
@@ -4472,9 +4525,10 @@ export function createCanUseToolWithPermissionPrompt(
       permissionToolOutputSchema().parse(
         safeParseJSON(permissionToolResultBlockParam.content[0].text),
       ),
-      permissionPromptTool,
+      tool,
       input,
       toolUseContext,
+      permissionPromptTool.name,
     )
   }
   return canUseTool
@@ -4503,14 +4557,22 @@ export function getCanUseToolFn(
       const shouldBypassForcedAsk =
         forceDecision?.behavior === 'ask' &&
         toolUseContext.getAppState().toolPermissionContext.mode === 'fullAccess'
-      return forceDecision !== undefined && !shouldBypassForcedAsk
-        ? forceDecision
-        : await hasPermissionsToUseTool(
+      const decision =
+        forceDecision !== undefined && !shouldBypassForcedAsk
+          ? enforceForcedAllowWriteBoundary(tool, input, toolUseContext, forceDecision)
+          : await hasPermissionsToUseTool(
+              tool,
+              input,
+              toolUseContext,
+              assistantMessage,
+              toolUseId,
+            )
+      return resolvePermissionPromptSuppression(
         tool,
         input,
         toolUseContext,
-        assistantMessage,
         toolUseId,
+        decision,
       )
     }
   }
@@ -5296,7 +5358,7 @@ async function loadInitialMessages(
         }
 
         // Hydrate local transcript from remote before loading
-        if (isEnvTruthy(process.env.CLAUDE_CODE_USE_CCR_V2)) {
+        if (isEnvTruthy(process.env.OPENCLAUDE_USE_CCR_V2)) {
           // Await restore alongside hydration so SSE catchup lands on
           // restored state, not a fresh default.
           const [, metadata] = await Promise.all([
@@ -5355,7 +5417,7 @@ async function loadInitialMessages(
         // For URL-based or CCR v2 resume, start with empty session (it was hydrated but empty)
         if (
           parsedSessionId?.isUrl ||
-          isEnvTruthy(process.env.CLAUDE_CODE_USE_CCR_V2)
+          isEnvTruthy(process.env.OPENCLAUDE_USE_CCR_V2)
         ) {
           // Execute SessionStart hooks for startup since we're starting a new session
           return {
@@ -5388,7 +5450,7 @@ async function loadInitialMessages(
           return { messages: [] }
         }
 
-        result.messages = index >= 0 ? result.messages.slice(0, index + 1) : []
+        result.messages = result.messages.slice(0, index + 1)
       }
 
       // Match coordinator mode to the resumed session's mode

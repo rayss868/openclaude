@@ -4,13 +4,14 @@ import type { Dirent } from 'fs'
 // Sync fs primitives for readFileTailSync — separate from fs/promises
 // imports above. Named (not wildcard) per CLAUDE.md style; no collisions
 // with the async-suffixed names.
-import { closeSync, fstatSync, openSync, readSync } from 'fs'
+import { closeSync, existsSync, fstatSync, openSync, readSync } from 'fs'
 import {
   appendFile as fsAppendFile,
   open as fsOpen,
   mkdir,
   readdir,
   readFile,
+  readlink,
   stat,
   unlink,
   writeFile,
@@ -27,6 +28,7 @@ import {
   getProjectRoot,
   getPromptId,
   getReplayIndexBuilder,
+  getSdkContext,
   getSessionId,
   getSessionProjectDir,
   onSessionSwitch,
@@ -41,7 +43,10 @@ import {
 } from '../constants/xml.js'
 import { getFeatureValue_CACHED_MAY_BE_STALE } from '../services/analytics/growthbook.js'
 import * as sessionIngress from '../services/api/sessionIngress.js'
-import { REPL_TOOL_NAME } from '../tools/REPLTool/constants.js'
+import {
+  isReplModeEnabled,
+  REPL_TOOL_NAME,
+} from '../tools/REPLTool/constants.js'
 import {
   type AgentId,
   asAgentId,
@@ -81,15 +86,15 @@ import { updateSessionName } from './concurrentSessions.js'
 import { getCwd } from './cwd.js'
 import { logForDebugging } from './debug.js'
 import { logForDiagnosticsNoPII } from './diagLogs.js'
-import { getClaudeConfigHomeDir, getProjectsDir, isEnvTruthy } from './envUtils.js'
-import { isFsInaccessible } from './errors.js'
+import { getProjectsDir, isEnvTruthy } from './envUtils.js'
+import { getErrnoCode, isFsInaccessible } from './errors.js'
+import { getTaskOutputPath } from './task/diskOutput.js'
 import type { FileHistorySnapshot } from './fileHistory.js'
 import { formatFileSize } from './format.js'
 import { getFsImplementation } from './fsOperations.js'
 import { getWorktreePaths } from './getWorktreePaths.js'
 import { getBranch } from './git.js'
 import { gracefulShutdownSync, isShuttingDown } from './gracefulShutdown.js'
-import { parseJSONL } from './json.js'
 import { logError } from './log.js'
 import {
   extractTag,
@@ -624,6 +629,35 @@ export function getAgentTranscriptPath(agentId: AgentId): string {
   return join(base, `agent-${agentId}.jsonl`)
 }
 
+// Completion can retain a transcript submitted before /clear. Reuse that
+// task's exact output link when no current-session transcript exists; do not
+// search historical sessions. Metadata must follow the same selected file.
+async function getAgentTranscriptReadPath(agentId: AgentId): Promise<string> {
+  const currentPath = getAgentTranscriptPath(agentId)
+  try {
+    await stat(currentPath)
+    return currentPath
+  } catch (error) {
+    if (getErrnoCode(error) !== 'ENOENT') throw error
+  }
+  const outputPath = getTaskOutputPath(agentId)
+  try {
+    const target = resolvePath(dirname(outputPath), await readlink(outputPath))
+    const relativePath = relative(getProjectsDir(), target)
+    const parts = relativePath.split(sep)
+    // Accept only generated project/session/subagents paths for this agent.
+    // Grouping directories and the resumed project override can be released
+    // before this read. Require a destination recorded by this agent's producer.
+    if (!isAbsolute(relativePath) && parts[0] !== '..' && parts.length >= 4 &&
+      validateUuid(parts[1]) && parts[2] === 'subagents' &&
+      parts.at(-1) === `agent-${agentId}.jsonl` &&
+      getProject().sidechainProducerPaths.get(agentId)?.has(target)) return target
+  } catch (error) {
+    if (!isFsInaccessible(error) && getErrnoCode(error) !== 'EINVAL') throw error
+  }
+  return currentPath
+}
+
 function getAgentMetadataPath(agentId: AgentId): string {
   return getAgentTranscriptPath(agentId).replace(/\.jsonl$/, '.meta.json')
 }
@@ -666,8 +700,8 @@ export async function writeAgentMetadata(
 export async function readAgentMetadata(
   agentId: AgentId,
 ): Promise<AgentMetadata | null> {
-  const path = getAgentMetadataPath(agentId)
   try {
+    const path = (await getAgentTranscriptReadPath(agentId)).replace(/\.jsonl$/, '.meta.json')
     const raw = await readFile(path, 'utf-8')
     return JSON.parse(raw) as AgentMetadata
   } catch (e) {
@@ -795,7 +829,7 @@ export function getUserType(): string {
 }
 
 function getEntrypoint(): string | undefined {
-  return process.env.CLAUDE_CODE_ENTRYPOINT
+  return process.env.OPENCLAUDE_ENTRYPOINT
 }
 
 export function isCustomTitleEnabled(): boolean {
@@ -890,7 +924,7 @@ function getProject(): Project {
         // shows the auto-generated firstPrompt instead.
         await project?.flush()
         try {
-          project?.reAppendSessionMetadata()
+          project?.reAppendSessionMetadataOnShutdown()
         } catch {
           // Best-effort — don't let metadata re-append crash the cleanup
         }
@@ -955,6 +989,43 @@ export function setSessionFileForTesting(path: string): void {
   getProject().sessionFile = path
 }
 
+/**
+ * The cached transcript file pointer for the current session context,
+ * for testing. Proves a deletion marked while the existence check was in
+ * flight does not resurrect the pointer for the deleted transcript.
+ */
+export function getSessionFileForTesting(): string | null {
+  return getProject().sessionFile
+}
+
+/**
+ * Size of the per-context transcript caches (paths + metadata) for testing.
+ * Proves the bound: creating more sessions than MAX_SESSION_CACHE_ENTRIES
+ * must not grow the caches past it.
+ */
+export function getSessionTranscriptCacheSizeForTesting(): number {
+  return getProject()._sessionTranscriptCacheSize()
+}
+
+/**
+ * Number of dropped-metadata snapshots awaiting restore, for testing.
+ * Proves the bound on the other side: a successful deletion must discard
+ * its snapshot instead of retaining it until the path is recycled.
+ */
+export function getDroppedSessionMetadataSizeForTesting(): number {
+  return getProject()._droppedSessionMetadataSize()
+}
+
+/**
+ * Number of started-session identities retained, for testing. Proves the
+ * bound on the third retained state (see startedSessionKeys): creating
+ * more sessions than MAX_SESSION_CACHE_ENTRIES must not grow it past the
+ * bound, and deleting a transcript must release its identity.
+ */
+export function getStartedSessionKeysSizeForTesting(): number {
+  return getProject()._startedSessionKeysSize()
+}
+
 type InternalEventWriter = (
   eventType: string,
   payload: Record<string, unknown>,
@@ -997,16 +1068,33 @@ export function setRemoteIngressUrlForTesting(url: string): void {
 
 const REMOTE_FLUSH_INTERVAL_MS = 10
 
-class Project {
-  // Minimal cache for current session only (not all sessions)
-  currentSessionTag: string | undefined
-  currentSessionTitle: string | undefined
-  currentSessionAgentName: string | undefined
-  currentSessionAgentColor: string | undefined
-  currentSessionLastPrompt: string | undefined
-  currentSessionAgentSetting: string | undefined
-  currentSessionMode: 'coordinator' | 'normal' | undefined
-  // Tri-state: undefined = never touched (don't write), null = exited worktree,
+type SidechainDestination = { path: string; sessionId: UUID }
+
+/**
+ * Session metadata cached for the session active in the current context
+ * only — title, tag, agent, mode, worktree, PR link, goal, branch.
+ *
+ * `Project` is a process-wide singleton, but the session it appends for
+ * is context-scoped (`bootstrap/state.ts`), so these caches must be
+ * scoped to the same identity as `sessionFile` (see `sessionFileKey`).
+ * They were plain process-wide fields: one session's switch cleared
+ * another session's cached title (via `resetSessionFile` →
+ * `clearSessionMetadata`), and the other session's
+ * `reAppendSessionMetadata` then wrote the first session's tag into its
+ * own transcript whenever its own tail held no tag — the same bug class
+ * as #2267, one layer up. Scoping them per context keeps a switch or
+ * reset in one context from touching another's metadata.
+ */
+type SessionMetadata = {
+  tag?: string
+  title?: string
+  agentName?: string
+  agentColor?: string
+  lastPrompt?: string
+  agentSetting?: string
+  mode?: 'coordinator' | 'normal'
+  codeMode?: boolean
+  // Tri-state: absent = never touched (don't write), null = exited worktree,
   // object = currently in worktree. reAppendSessionMetadata writes null so
   // --resume knows the session exited (vs. crashed while inside).
   currentSessionWorktree: PersistedWorktreeSession | null | undefined
@@ -1436,14 +1524,53 @@ class Project {
    * external-writer concern — their caches are authoritative.
    */
   reAppendSessionMetadata(skipTitleRefresh = false): void {
-    if (!this.sessionFile) return
+    // Persistence disabled means no transcript writes at all. Without
+    // this, restoreEvictedSessionFile below would resurrect the pointer
+    // for an existing transcript and the appends would write last-prompt
+    // and the rest into it despite --no-session-persistence — bypassing
+    // the per-entry guard appendEntry applies, because this writes
+    // through appendEntryToFile directly. materializeSessionFile already
+    // returns early under the same policy; the exit-cleanup and
+    // compaction callers reach here without that guard.
+    if (this.shouldSkipPersistence()) return
+    if (!this.sessionFile) this.restoreEvictedSessionFile()
+    const sessionFile = this.sessionFile
+    if (!sessionFile) return
     const sessionId = getSessionId() as UUID
     if (!sessionId) return
+    this.reAppendSessionMetadataForKey(
+      this.sessionFileKey(),
+      sessionFile,
+      sessionId,
+      skipTitleRefresh,
+    )
+  }
 
+  /**
+   * Re-append cached session metadata for one explicit cache key, with
+   * that key's own session id. The ambient reAppendSessionMetadata
+   * delegates to this for the current context; the shutdown cleanup
+   * calls it once per retained transcript after its async context has
+   * ended (#2489). Same serializer and field rules in both cases.
+   *
+   * `entryOverride` is the shutdown-reconciled metadata for several
+   * alias keys of one transcript (see reconcileAliasMetadata): the stamp
+   * uses it instead of the single key's entry. The title/tag tail
+   * refresh below still runs against it, and still writes back into
+   * that key's cache — the merged values are the file's authoritative
+   * ones for this transcript.
+   */
+  private reAppendSessionMetadataForKey(
+    key: string,
+    sessionFile: string,
+    sessionId: UUID,
+    skipTitleRefresh = false,
+    entryOverride?: SessionMetadata,
+  ): void {
     // One sync tail read to refresh SDK-mutable fields. Same
     // LITE_READ_BUF_SIZE window readLiteMetadata uses. Empty string on
     // failure → extract returns null → cache is the only source of truth.
-    const tail = readFileTailSync(this.sessionFile)
+    const tail = readFileTailSync(sessionFile)
 
     // Absorb any fresher SDK-written title/tag into our cache. If the SDK
     // wrote while we had the session open, our cache is stale — the tail
@@ -1453,6 +1580,9 @@ class Project {
     // Filter with startsWith to match only top-level JSONL entries (col 0)
     // and not "type":"tag" appearing inside a nested tool_use input that
     // happens to be JSON-serialized into a message.
+    const entry = entryOverride ?? this.metadataEntryForKey(key)
+    let title = entry?.title
+    let tag = entry?.tag
     const tailLines = tail.split('\n')
     if (!skipTitleRefresh) {
       const titleLine = tailLines.findLast(l =>
@@ -1465,7 +1595,8 @@ class Project {
         // external writer with customTitle:"" should clear the cache so the
         // re-append below skips it (instead of resurrecting a stale title).
         if (tailTitle !== undefined) {
-          this.currentSessionTitle = tailTitle || undefined
+          title = tailTitle || undefined
+          this.setSessionMetadataFieldForKey(key, 'title', title)
         }
       }
     }
@@ -1474,99 +1605,106 @@ class Project {
       const tailTag = extractLastJsonStringField(tagLine, 'tag')
       // Same: tagSession(id, null) writes `tag:""` to clear.
       if (tailTag !== undefined) {
-        this.currentSessionTag = tailTag || undefined
+        tag = tailTag || undefined
+        this.setSessionMetadataFieldForKey(key, 'tag', tag)
       }
     }
 
     // lastPrompt is re-appended so readLiteMetadata can show what the
     // user was most recently doing. Written first so customTitle/tag/etc
     // land closer to EOF (they're the more critical fields for tail reads).
-    if (this.currentSessionLastPrompt) {
-      appendEntryToFile(this.sessionFile, {
+    if (entry?.lastPrompt) {
+      appendEntryToFile(sessionFile, {
         type: 'last-prompt',
-        lastPrompt: this.currentSessionLastPrompt,
+        lastPrompt: entry.lastPrompt,
+        sessionId,
+      })
+    }
+    if (entry?.codeMode !== undefined) {
+      appendEntryToFile(sessionFile, {
+        type: 'code-mode',
+        codeMode: entry.codeMode,
         sessionId,
       })
     }
     // Unconditional: cache was refreshed from tail above; re-append keeps
     // the entry at EOF so compaction-pushed content doesn't evict it.
-    if (this.currentSessionTitle) {
-      appendEntryToFile(this.sessionFile, {
+    if (title) {
+      appendEntryToFile(sessionFile, {
         type: 'custom-title',
-        customTitle: this.currentSessionTitle,
+        customTitle: title,
         sessionId,
       })
     }
-    if (this.currentSessionTag) {
-      appendEntryToFile(this.sessionFile, {
+    if (tag) {
+      appendEntryToFile(sessionFile, {
         type: 'tag',
-        tag: this.currentSessionTag,
+        tag,
         sessionId,
       })
     }
-    if (this.currentSessionAgentName) {
-      appendEntryToFile(this.sessionFile, {
+    if (entry?.agentName) {
+      appendEntryToFile(sessionFile, {
         type: 'agent-name',
-        agentName: this.currentSessionAgentName,
+        agentName: entry.agentName,
         sessionId,
       })
     }
-    if (this.currentSessionAgentColor) {
-      appendEntryToFile(this.sessionFile, {
+    if (entry?.agentColor) {
+      appendEntryToFile(sessionFile, {
         type: 'agent-color',
-        agentColor: this.currentSessionAgentColor,
+        agentColor: entry.agentColor,
         sessionId,
       })
     }
-    if (this.currentSessionAgentSetting) {
-      appendEntryToFile(this.sessionFile, {
+    if (entry?.agentSetting) {
+      appendEntryToFile(sessionFile, {
         type: 'agent-setting',
-        agentSetting: this.currentSessionAgentSetting,
+        agentSetting: entry.agentSetting,
         sessionId,
       })
     }
-    if (this.currentSessionMode) {
-      appendEntryToFile(this.sessionFile, {
+    if (entry?.mode) {
+      appendEntryToFile(sessionFile, {
         type: 'mode',
-        mode: this.currentSessionMode,
+        mode: entry.mode,
         sessionId,
       })
     }
-    if (this.currentSessionWorktree !== undefined) {
-      appendEntryToFile(this.sessionFile, {
+    if (entry?.worktree !== undefined) {
+      appendEntryToFile(sessionFile, {
         type: 'worktree-state',
-        worktreeSession: this.currentSessionWorktree,
+        worktreeSession: entry.worktree,
         sessionId,
       })
     }
     if (
-      this.currentSessionPrNumber !== undefined &&
-      this.currentSessionPrUrl &&
-      this.currentSessionPrRepository
+      entry?.prNumber !== undefined &&
+      entry.prUrl &&
+      entry.prRepository
     ) {
-      appendEntryToFile(this.sessionFile, {
+      appendEntryToFile(sessionFile, {
         type: 'pr-link',
         sessionId,
-        prNumber: this.currentSessionPrNumber,
-        prUrl: this.currentSessionPrUrl,
-        prRepository: this.currentSessionPrRepository,
+        prNumber: entry.prNumber,
+        prUrl: entry.prUrl,
+        prRepository: entry.prRepository,
         timestamp: new Date().toISOString(),
       })
     }
     if (
-      this.currentSessionGoal &&
-      (this.currentSessionGoal.status === 'active' ||
-        this.currentSessionGoal.status === 'paused')
+      entry?.goal &&
+      (entry.goal.status === 'active' || entry.goal.status === 'paused')
     ) {
-      appendEntryToFile(this.sessionFile, {
+      appendEntryToFile(sessionFile, {
         type: 'goal-state',
         sessionId,
-        goal: this.currentSessionGoal,
+        goal: entry.goal,
       })
     }
-    if (this.currentSessionBranch) {
-      appendEntryToFile(this.sessionFile, {
-        ...this.currentSessionBranch,
+    if (entry?.branch) {
+      appendEntryToFile(sessionFile, {
+        ...entry.branch,
         sessionId,
       })
     }
@@ -1578,7 +1716,161 @@ class Project {
     }
   }
 
-  async flush(): Promise<void> {
+  /**
+   * One authoritative metadata state for several cache keys naming the
+   * same transcript. Two SDK contexts with the same session id and an
+   * explicit project directory but different cwds keep separate keys
+   * (see sessionFileKeyForIdentity) — deliberately, so genuinely
+   * separate SDK destinations stay isolated — but with an explicit
+   * project directory those keys are aliases of ONE transcript, and
+   * stamping each in turn replays stale state over fresher state.
+   * The keys themselves are left alone; only the shutdown stamp is
+   * reconciled, so per-context isolation during the turns is untouched.
+   *
+   * Other fields fold defined-wins in cache order, matching the old
+   * per-key stamping where the last alias stamped won for tail-read
+   * fields. The goal and the worktree state are the exceptions: each
+   * resolves last-writer-wins by its sequence (`goalSeq`,
+   * `worktreeSeq`), and an explicit clear (goal: null) or exit
+   * (worktree: null) with the highest sequence is authoritative —
+   * reAppendSessionMetadataForKey writes nothing for a null goal, so
+   * the merged entry's null lets the clear already in the file stand
+   * as the last goal-state entry instead of resurrecting the cleared
+   * goal, and it writes null for a worktree exit so the merged entry's
+   * null lets the exit already in the file stand as the last
+   * worktree-state entry instead of resurrecting the exited worktree.
+   */
+  private reconcileAliasMetadata(keys: string[]): SessionMetadata {
+    let merged: SessionMetadata = {}
+    for (const key of keys) {
+      const entry = this.metadataEntryForKey(key)
+      if (!entry) continue
+      merged = mergeSessionMetadata(merged, entry)
+    }
+    let bestSeq = -1
+    let bestGoal: SessionMetadata['goal'] = undefined
+    let hasGoal = false
+    for (const key of keys) {
+      const entry = this.metadataEntryForKey(key)
+      if (!entry || entry.goal === undefined) continue
+      const seq = entry.goalSeq ?? 0
+      if (seq >= bestSeq) {
+        bestSeq = seq
+        bestGoal = entry.goal
+        hasGoal = true
+      }
+    }
+    if (hasGoal) {
+      merged.goal = bestGoal
+      merged.goalSeq = bestSeq
+    } else {
+      delete merged.goal
+      delete merged.goalSeq
+    }
+    let bestWorktreeSeq = -1
+    let bestWorktree: SessionMetadata['worktree'] = undefined
+    let hasWorktree = false
+    for (const key of keys) {
+      const entry = this.metadataEntryForKey(key)
+      if (!entry || entry.worktree === undefined) continue
+      const seq = entry.worktreeSeq ?? 0
+      if (seq >= bestWorktreeSeq) {
+        bestWorktreeSeq = seq
+        bestWorktree = entry.worktree
+        hasWorktree = true
+      }
+    }
+    if (hasWorktree) {
+      merged.worktree = bestWorktree
+      merged.worktreeSeq = bestWorktreeSeq
+    } else {
+      delete merged.worktree
+      delete merged.worktreeSeq
+    }
+    return merged
+  }
+
+  /**
+   * Shutdown re-append: one stamp per retained transcript, not per
+   * cache key. The shutdown cleanup runs in the host/global context,
+   * after the SDK turns it serves have left their async contexts — the
+   * ambient getters cannot reach those sessions' pointers or metadata,
+   * so without this their titles/tags fall outside the listing windows
+   * (#2489). Only sessions with a retained pointer are covered;
+   * evicted sessions stay out of scope. Called by the process-global
+   * cleanup handler, not by compaction or materialization — those serve
+   * one live session only.
+   *
+   * The ambient pointer is restored first (an evicted session
+   * re-derives it from its existing transcript, as
+   * reAppendSessionMetadata does) so it joins the grouping like any
+   * other retained pointer: a transcript the global context also names
+   * is stamped once, with the same reconciled state, instead of once
+   * per alias. Bounded by the per-context cache bound (see
+   * boundSessionCaches).
+   */
+  reAppendSessionMetadataOnShutdown(): void {
+    if (this.shouldSkipPersistence()) return
+    if (!this.sessionFile) this.restoreEvictedSessionFile()
+    const keysByPath = new Map<string, string[]>()
+    for (const [key, path] of [...this.sessionFiles]) {
+      const resolved = resolvePath(path)
+      const keys = keysByPath.get(resolved) ?? []
+      keys.push(key)
+      keysByPath.set(resolved, keys)
+    }
+    for (const [resolved, keys] of keysByPath) {
+      if (this.isDeletedSessionFile(resolved)) continue
+      // A transcript removed by another process leaves no deletion
+      // marker: isDeletedSessionFile only covers this instance's
+      // forgetDeletedSession, and readFileTailSync returns '' for a
+      // missing file — so without this check the stamp below recreates
+      // the transcript from cached metadata, and the deleted session
+      // reappears in listings (#2489). The check lives here, not in
+      // reAppendSessionMetadataForKey: materializeSessionFile re-appends
+      // before the file exists on purpose, to create it with the cached
+      // startup metadata. (A deletion racing this check is the same
+      // residual micro-race as materializeSessionFile's — see the
+      // deliberate non-fixes on #2489.)
+      if (!existsSync(resolved)) continue
+      const { sessionId } = splitSessionFileKey(keys[0])
+      if (!sessionId) continue
+      // One key: the existing per-key behavior, unchanged. Several keys
+      // for one transcript: stamp once with the reconciled state.
+      if (keys.length === 1) {
+        this.reAppendSessionMetadataForKey(
+          keys[0],
+          resolved,
+          sessionId as UUID,
+        )
+      } else {
+        this.reAppendSessionMetadataForKey(
+          keys[0],
+          resolved,
+          sessionId as UUID,
+          false,
+          this.reconcileAliasMetadata(keys),
+        )
+      }
+    }
+  }
+
+  /**
+   * Drain the queued-write loop (and clear a pending drain timer)
+   * without waiting for tracked writes to finish.
+   *
+   * forgetDeletedSession uses this instead of flush(): a turn parked in
+   * waitForDeletionToSettle holds its tracked-write count while it waits
+   * for the deletion to settle, so flush()'s count wait would deadlock —
+   * the deletion waits for the turn, the turn waits for the deletion,
+   * and nothing bounds the wait. The count wait is not needed here:
+   * queued appends are drained (and dropped for the marked path at write
+   * time, see appendDirectlyToFile), direct appends that already passed
+   * the mark check are awaited separately below via
+   * pendingDirectAppends, and every other write path checks the mark
+   * when it actually writes.
+   */
+  private async drainWriteQueues(): Promise<void> {
     if (this.flushTimer) {
       clearTimeout(this.flushTimer)
       this.flushTimer = null
@@ -1595,6 +1887,10 @@ class Project {
       }
       await this.startDrain()
     }
+  }
+
+  async flush(): Promise<void> {
+    await this.drainWriteQueues()
 
     // Wait for non-queue tracked operations (e.g. removeMessageByUuid)
     if (this.pendingWriteCount === 0) {
@@ -1724,7 +2020,7 @@ class Project {
 
   /**
    * True when test env / cleanupPeriodDays=0 / --no-session-persistence /
-   * CLAUDE_CODE_SKIP_PROMPT_HISTORY should suppress all transcript writes.
+   * OPENCLAUDE_SKIP_PROMPT_HISTORY should suppress all transcript writes.
    * Shared guard for appendEntry and materializeSessionFile so both skip
    * consistently. The env var is set by tmuxSocket.ts so Tungsten-spawned
    * test sessions don't pollute the user's --resume list.
@@ -1757,12 +2053,59 @@ class Project {
     }
   }
 
+  private sidechainWrites = new Map<string, Promise<void>>()
+  // Producer destinations outlive /clear and project/subdirectory overrides.
+  readonly sidechainProducerPaths = new Map<string, Set<string>>()
+
+  private async appendSidechainEntry(agentId: string, path: string, data: string): Promise<void> {
+    await this.appendToFile(path, data)
+    let paths = this.sidechainProducerPaths.get(agentId)
+    if (!paths) {
+      paths = new Set()
+      this.sidechainProducerPaths.set(agentId, paths)
+    }
+    paths.add(resolvePath(path))
+  }
+
+  insertSidechainTranscript(
+    messages: Transcript,
+    agentId?: string,
+    startingParentUuid?: UUID | null,
+    captureDestination = true,
+  ): Promise<void> {
+    // Track the predecessor wait too: shutdown flushes must see queued chains.
+    return this.trackWrite(async () => {
+      if (!agentId) {
+        return this.insertMessageChain(messages, true, agentId, startingParentUuid)
+      }
+      // Handoff can restart the same agent before its old iterator has closed.
+      // Join whole chains; the file lock alone only serializes single appends.
+      const destination: SidechainDestination | undefined = captureDestination ? {
+        path: getAgentTranscriptPath(asAgentId(agentId)),
+        sessionId: getSessionId() as UUID,
+      } : undefined
+      // Live-path producers still serialize chains, without freezing a session.
+      const path = destination?.path ?? `live:${agentId}`
+      const previous = this.sidechainWrites.get(path)
+      const write = (previous?.catch(() => {}) ?? Promise.resolve()).then(() =>
+        this.insertMessageChain(messages, true, agentId, startingParentUuid, undefined, destination),
+      )
+      this.sidechainWrites.set(path, write)
+      try {
+        await write
+      } finally {
+        if (this.sidechainWrites.get(path) === write) this.sidechainWrites.delete(path)
+      }
+    })
+  }
+
   async insertMessageChain(
     messages: Transcript,
     isSidechain: boolean = false,
     agentId?: string,
     startingParentUuid?: UUID | null,
     teamInfo?: { teamName?: string; agentName?: string },
+    sidechainDestination?: SidechainDestination,
   ) {
     return this.trackWrite(async () => {
       let parentUuid: UUID | null = startingParentUuid ?? null
@@ -1784,8 +2127,17 @@ class Project {
       }
 
       // Get slug if one exists for this session (used for plan files, etc.)
-      const sessionId = getSessionId()
+      const sessionId = sidechainDestination?.sessionId ?? getSessionId()
       const slug = getPlanSlugCache().get(sessionId)
+
+      // Resolved parentUuid of each chain participant written in this batch,
+      // keyed by message uuid. Used to detect when the sourceToolAssistantUUID
+      // override would fork a sibling branch off a chain this batch already
+      // extended past the assistant (REPL virtual inner provenance).
+      const resolvedParentByUuid = new Map<UUID, UUID | null>()
+      const persistedParentByUuid = isSidechain
+        ? undefined
+        : (await getSessionMessageIndex(sessionId as UUID)).parents
 
       for (const message of messages) {
         const isCompactBoundary = isCompactBoundaryMessage(message)
@@ -1799,7 +2151,34 @@ class Project {
           message.sourceToolAssistantUUID &&
           !this.removedMessageUuids.has(message.sourceToolAssistantUUID)
         ) {
-          effectiveParentUuid = message.sourceToolAssistantUUID
+          const sourceUuid = message.sourceToolAssistantUUID
+          effectiveParentUuid = sourceUuid
+          // The override exists for late-arriving parallel tool results that
+          // must attach back to their own assistant across separate inserts.
+          // Across one batch or earlier persisted writes it can instead fork
+          // a sibling branch: a Code Mode REPL turn writes the virtual inner
+          // provenance chain off the outer assistant first, then the outer
+          // tool_result last. Pointing the outer result back at the outer
+          // assistant makes it a sibling of the virtual chain root, and
+          // buildConversationChain's single parent walk drops the entire
+          // virtual branch on resume. When the sequential parent already
+          // descends from the source assistant, the linear write-order parent
+          // preserves both the pairing (carried by tool_use_id) and every
+          // intermediate message, so keep it.
+          let cursor: UUID | null = parentUuid
+          const ancestrySeen = new Set<UUID>()
+          while (cursor !== null && !ancestrySeen.has(cursor)) {
+            if (cursor === sourceUuid) {
+              effectiveParentUuid = parentUuid
+              break
+            }
+            ancestrySeen.add(cursor)
+            const next = resolvedParentByUuid.has(cursor)
+              ? resolvedParentByUuid.get(cursor)
+              : persistedParentByUuid?.get(cursor)
+            if (next === undefined) break
+            cursor = next
+          }
         }
 
         const transcriptMessage: TranscriptMessage = {
@@ -1828,7 +2207,7 @@ class Project {
           gitBranch,
           slug,
         }
-        await this.appendEntry(transcriptMessage)
+        await this.appendEntry(transcriptMessage, sidechainDestination?.sessionId, sidechainDestination)
         const shouldTrackReplay = !this.shouldSkipPersistence()
         if (shouldTrackReplay && !isSidechain && message.type === 'user') {
           const content = getFirstMeaningfulUserMessageTextContent([message])
@@ -1943,14 +2322,30 @@ class Project {
         goal,
       }
       if (sessionId === getSessionId()) {
-        this.currentSessionGoal = goal ?? undefined
+        // Keep an explicit clear as null, not undefined: undefined deletes
+        // the field from the cache, erasing the evidence that the goal was
+        // cleared — and a failed-deletion merge would then restore the saved
+        // active goal over it. Null is a real value (see
+        // mergeSessionMetadata) and wins like any other defined field.
+        this.currentSessionGoal = goal
       }
       await this.appendEntry(entry, sessionId)
     })
   }
 
-  async appendEntry(entry: Entry, sessionId: UUID = getSessionId() as UUID) {
+  async appendEntry(
+    entry: Entry,
+    sessionId: UUID = getSessionId() as UUID,
+    sidechainDestination?: SidechainDestination,
+  ) {
     if (this.shouldSkipPersistence()) {
+      return
+    }
+
+    if (sidechainDestination && isTranscriptMessage(entry) && entry.isSidechain && entry.agentId !== undefined) {
+      // The queue key, session stamp and every append belong to the submission,
+      // even if /clear changes the active session while this chain is waiting.
+      await this.appendSidechainEntry(entry.agentId, sidechainDestination.path, jsonStringify(entry) + '\n')
       return
     }
 
@@ -1970,7 +2365,6 @@ class Project {
         buffered.push(entry)
         return
       }
-      sessionFile = this.sessionFile
     } else {
       const existing = await this.getExistingSessionFile(sessionId)
       if (!existing) {
@@ -2025,6 +2419,9 @@ class Project {
     } else if (entry.type === 'mode') {
       // Mode entries can always be appended
       void this.enqueueWrite(sessionFile, entry)
+    } else if (entry.type === 'code-mode') {
+      // Code Mode entries can always be appended
+      void this.enqueueWrite(sessionFile, entry)
     } else if (entry.type === 'worktree-state') {
       void this.enqueueWrite(sessionFile, entry)
     } else if (entry.type === 'content-replacement') {
@@ -2050,7 +2447,8 @@ class Project {
       // Always append. Last-wins on restore — later entries supersede.
       void this.enqueueWrite(sessionFile, entry)
     } else {
-      const messageSet = await getSessionMessages(sessionId)
+      const messageIndex = await getSessionMessageIndex(sessionId)
+      const messageSet = messageIndex.uuids
       if (entry.type === 'queue-operation') {
         // Queue operations are always appended to the session file
         void this.enqueueWrite(sessionFile, entry)
@@ -2082,8 +2480,13 @@ class Project {
         // exhausts retries → gracefulShutdownSync(1). See inc-4718.
         const isNewUuid = !messageSet.has(entry.uuid)
         if (isAgentSidechain || isNewUuid) {
-          // Enqueue write — appendToFile handles ENOENT by creating directories
-          void this.enqueueWrite(targetFile, entry)
+          if (isAgentSidechain) {
+            // Agent completion awaits this producer. Use the existing per-file
+            // append/lock path so unrelated session queues cannot gate output.
+            await this.appendSidechainEntry(entry.agentId!, targetFile, jsonStringify(entry) + '\n')
+          } else {
+            void this.enqueueWrite(targetFile, entry)
+          }
 
           if (!isAgentSidechain) {
             // messageSet is main-file-authoritative. Sidechain entries go to a
@@ -2095,6 +2498,7 @@ class Project {
             // Same constraint for remote (inc-4718 above): sidechain persisting a
             // UUID the main thread hasn't written yet → 409 when main writes it.
             messageSet.add(entry.uuid)
+            messageIndex.parents.set(entry.uuid, entry.parentUuid ?? null)
 
             if (isTranscriptMessage(entry) && !this.removedMessageUuids.has(entry.uuid)) {
               await this.persistToRemote(sessionId, entry)
@@ -2188,6 +2592,22 @@ class Project {
       return targetFile
     } catch (e) {
       if (isFsInaccessible(e)) return null
+      throw e
+    }
+  }
+
+  /**
+   * True when a transcript already exists at exactly this path. Unlike
+   * getExistingSessionFile, this stats the caller's path directly instead of
+   * the sessionId-keyed cache, so a session that moved project directories
+   * cannot mistake another directory's file for this one.
+   */
+  private async transcriptExists(filePath: string): Promise<boolean> {
+    try {
+      await stat(filePath)
+      return true
+    } catch (e) {
+      if (isFsInaccessible(e)) return false
       throw e
     }
   }
@@ -2346,12 +2766,10 @@ export async function recordSidechainTranscript(
   messages: Message[],
   agentId?: string,
   startingParentUuid?: UUID | null,
+  { captureDestination = true }: { captureDestination?: boolean } = {},
 ) {
-  await getProject().insertMessageChain(
-    cleanMessagesForLogging(messages),
-    true,
-    agentId,
-    startingParentUuid,
+  await getProject().insertSidechainTranscript(
+    cleanMessagesForLogging(messages), agentId, startingParentUuid, captureDestination,
   )
 }
 
@@ -2589,6 +3007,9 @@ export async function resetSessionFilePointer() {
 export function adoptResumedSessionFile(): void {
   const project = getProject()
   project.sessionFile = getTranscriptPath()
+  // The resumed session is established, not provisional: mark it started
+  // so a later switch does not migrate its title/agent/worktree away.
+  project.markCurrentSessionStarted()
   project.reAppendSessionMetadata(true)
 }
 
@@ -2831,8 +3252,8 @@ function extractFirstPrompt(transcript: TranscriptMessage[]): string {
 }
 
 /**
- * Gets the last user message that was processed (i.e., before any non-user message appears).
- * Used to determine if a session has valid user interaction.
+ * Returns the first meaningful user text from the transcript, scanning from the start.
+ * Skips meta/compact-summary entries and non-meaningful command or metadata content.
  */
 export function getFirstMeaningfulUserMessageTextContent<T extends Message>(
   transcript: T[],
@@ -3276,7 +3697,9 @@ export function stripPersistedToolUseResultsFromJSONLBuffer(buf: Buffer): Buffer
 function forEachParsedJSONLBufferEntry<T>(
   buf: Buffer,
   visit: (entry: T) => void,
+  logParseContent = true,
 ): void {
+  const parse = logParseContent ? jsonParse : JSON.parse
   const bufLen = buf.length
   let start = 0
 
@@ -3293,7 +3716,7 @@ function forEachParsedJSONLBufferEntry<T>(
     if (!line) continue
 
     try {
-      visit(jsonParse(line) as T)
+      visit(parse(line) as T)
     } catch {
       // Skip malformed lines
     }
@@ -3478,9 +3901,11 @@ function recoverOrphanedParallelToolResults(
     if (a.message.id) anchorByMsgId.set(a.message.id, a)
   }
 
-  // O(n) precompute: sibling groups and TR index.
-  // TRs indexed by parentUuid — insertMessageChain:~894 already wrote that
-  // as the srcUUID, and --fork-session strips srcUUID but keeps parentUuid.
+  // O(n) precompute: sibling groups and TR index. Prefer the result's
+  // sourceToolAssistantUUID over its write parent: a late parallel result can be
+  // parented to another result or an intermediate non-virtual message when the
+  // linear write chain has already moved past its assistant. The source uuid is
+  // the pairing authority; parentUuid is only the legacy/fork fallback.
   const siblingsByMsgId = new Map<string, TranscriptMessage[]>()
   const toolResultsByAsst = new Map<UUID, TranscriptMessage[]>()
   for (const m of messages.values()) {
@@ -3490,13 +3915,16 @@ function recoverOrphanedParallelToolResults(
       else siblingsByMsgId.set(m.message.id, [m])
     } else if (
       m.type === 'user' &&
-      m.parentUuid &&
       Array.isArray(m.message.content) &&
       m.message.content.some(b => b.type === 'tool_result')
     ) {
-      const group = toolResultsByAsst.get(m.parentUuid)
+      const ownerUuid = 'sourceToolAssistantUUID' in m && m.sourceToolAssistantUUID
+        ? m.sourceToolAssistantUUID
+        : m.parentUuid
+      if (!ownerUuid) continue
+      const group = toolResultsByAsst.get(ownerUuid)
       if (group) group.push(m)
-      else toolResultsByAsst.set(m.parentUuid, [m])
+      else toolResultsByAsst.set(ownerUuid, [m])
     }
   }
 
@@ -3588,7 +4016,7 @@ export function checkResumeConsistency(chain: Message[]): void {
 }
 
 /**
- * Builds a filie history snapshot chain from the conversation
+ * Builds a file history snapshot chain from the conversation
  */
 function buildFileHistorySnapshotChain(
   fileHistorySnapshots: Map<UUID, FileHistorySnapshotMessage>,
@@ -3651,6 +4079,7 @@ export async function loadTranscriptFromFile(
       contextCollapseSnapshot,
       leafUuids,
       contentReplacements,
+      codeModes,
       worktreeStates,
       goalStates,
       sessionBranches,
@@ -3700,6 +4129,7 @@ export async function loadTranscriptFromFile(
       worktreeSession: worktreeStates.has(sessionId)
         ? worktreeStates.get(sessionId)
         : undefined,
+      codeMode: codeModes.get(sessionId),
       goal: goalStates.get(sessionId),
       sessionBranch: sessionBranches.get(sessionId),
       forkParentSessionId: forks.get(sessionId)?.forkParentSessionId,
@@ -4118,6 +4548,7 @@ export function restoreSessionMetadata(meta: {
   agentColor?: string
   agentSetting?: string
   mode?: 'coordinator' | 'normal'
+  codeMode?: boolean
   worktreeSession?: PersistedWorktreeSession | null
   prNumber?: number
   prUrl?: string
@@ -4138,6 +4569,7 @@ export function restoreSessionMetadata(meta: {
   if (meta.agentColor) project.currentSessionAgentColor = meta.agentColor
   if (meta.agentSetting) project.currentSessionAgentSetting = meta.agentSetting
   if (meta.mode) project.currentSessionMode = meta.mode
+  project.currentSessionCodeMode = meta.codeMode ?? false
   if (meta.worktreeSession !== undefined)
     project.currentSessionWorktree = meta.worktreeSession
   if (meta.prNumber !== undefined)
@@ -4147,7 +4579,10 @@ export function restoreSessionMetadata(meta: {
   // Unlike display-only metadata, absence of a goal-state entry means this
   // resumed session has no goal. Clear any cached goal so adopt/re-append
   // cannot persist a previous session's active goal into this transcript.
-  project.currentSessionGoal = meta.goal ?? undefined
+  // Keep an explicit null (the transcript's latest goal-state cleared it)
+  // as null rather than deleting the field: the clear is evidence, and a
+  // later snapshot merge must not resurrect the saved active goal over it.
+  project.currentSessionGoal = meta.goal
   // Branch lineage is structural metadata. Absence means this session is not
   // a branch, so clear stale branch cache before it can be re-appended.
   project.currentSessionBranch = meta.sessionBranch ?? undefined
@@ -4183,7 +4618,8 @@ export function clearSessionMetadata(): void {
 /**
  * Re-append cached session metadata (custom title, tag) to the end of the
  * transcript file. Call this after compaction so the metadata stays within
- * the 16KB tail window that readLiteMetadata reads during progressive loading.
+ * the bounded tail window (LITE_READ_BUF_SIZE) that readLiteMetadata scans
+ * during progressive loading.
  * Without this, enough post-compaction messages can push the metadata entry
  * out of the window, causing `--resume` to show the auto-generated firstPrompt
  * instead of the user-set session name.
@@ -4276,6 +4712,15 @@ export function cacheForkParentSessionId(
  */
 export function saveMode(mode: 'coordinator' | 'normal'): void {
   getProject().currentSessionMode = mode
+}
+
+/**
+ * Record whether this interactive session uses Code Mode. The transcript
+ * metadata is the resume contract: a session must be resumed in the same
+ * orchestration mode that wrote it.
+ */
+export function saveCodeModeState(codeMode: boolean): void {
+  getProject().currentSessionCodeMode = codeMode
 }
 
 /**
@@ -4507,13 +4952,34 @@ function extractSearchableField(line: string, field: string): string {
 }
 
 /**
- * Loads full messages for a lite log by reading its JSONL file.
+ * Loads messages and resume metadata from a lite log or an explicit JSONL path.
  * Returns a new LogOption with populated messages array.
- * If the log is already full or loading fails, returns the original log.
+ * Explicit paths select the latest non-sidechain leaf and retain its session ID.
+ * If the log is already full or loading fails, returns the original/empty log.
+ * Set logParseContent to false to keep transcript bytes out of slow diagnostics.
  */
-export async function loadFullLog(log: LogOption): Promise<LogOption> {
+export async function loadFullLog(
+  source: LogOption | string,
+  opts?: { logParseContent?: boolean },
+): Promise<LogOption> {
+  // Explicit file resumes use the same metadata restoration as the picker.
+  // The leaf supplies their identity; filenames may have been renamed.
+  const fromPath = typeof source === 'string'
+  const log: LogOption = fromPath
+    ? {
+        fullPath: source,
+        date: '',
+        messages: [],
+        value: 0,
+        created: new Date(0),
+        modified: new Date(0),
+        firstPrompt: '',
+        messageCount: 0,
+        isSidechain: false,
+      }
+    : source
   // If already full, return as-is
-  if (!isLiteLog(log)) {
+  if (!fromPath && !isLiteLog(log)) {
     return log
   }
 
@@ -4536,6 +5002,7 @@ export async function loadFullLog(log: LogOption): Promise<LogOption> {
       prUrls,
       prRepositories,
       modes,
+      codeModes,
       worktreeStates,
       fileHistorySnapshots,
       attributionSnapshots,
@@ -4546,18 +5013,20 @@ export async function loadFullLog(log: LogOption): Promise<LogOption> {
       contextCollapseCommits,
       contextCollapseSnapshot,
       leafUuids,
-    } = await loadTranscriptFile(sessionFile)
+    } = await loadTranscriptFile(sessionFile, opts)
 
     if (messages.size === 0) {
       return log
     }
 
-    // Find the most recent user/assistant leaf message from the transcript
+    // Keep explicit-path resume on the main chain; preserve picker selection.
     const mostRecentLeaf = findLatestMessage(
       messages.values(),
       msg =>
         leafUuids.has(msg.uuid) &&
-        (msg.type === 'user' || msg.type === 'assistant'),
+        (fromPath
+          ? !msg.isSidechain
+          : msg.type === 'user' || msg.type === 'assistant'),
     )
     if (!mostRecentLeaf) {
       return log
@@ -4570,6 +5039,7 @@ export async function loadFullLog(log: LogOption): Promise<LogOption> {
     const sessionId = mostRecentLeaf.sessionId as UUID | undefined
     return {
       ...log,
+      sessionId: fromPath ? sessionId : log.sessionId,
       messages: removeExtraFields(transcript),
       firstPrompt: extractFirstPrompt(transcript),
       messageCount: countVisibleMessages(transcript),
@@ -4582,6 +5052,7 @@ export async function loadFullLog(log: LogOption): Promise<LogOption> {
       agentColor: sessionId ? agentColors.get(sessionId) : log.agentColor,
       agentSetting: sessionId ? agentSettings.get(sessionId) : log.agentSetting,
       mode: sessionId ? (modes.get(sessionId) as LogOption['mode']) : log.mode,
+      codeMode: sessionId ? codeModes.get(sessionId) : log.codeMode,
       worktreeSession:
         sessionId && worktreeStates.has(sessionId)
           ? worktreeStates.get(sessionId)
@@ -4701,6 +5172,7 @@ const METADATA_TYPE_MARKERS = [
   '"type":"agent-color"',
   '"type":"agent-setting"',
   '"type":"mode"',
+  '"type":"code-mode"',
   '"type":"worktree-state"',
   '"type":"pr-link"',
   '"type":"goal-state"',
@@ -5057,7 +5529,7 @@ function walkChainBeforeParse(buf: Buffer): Buffer {
  */
 export async function loadTranscriptFile(
   filePath: string,
-  opts?: { keepAllLeaves?: boolean },
+  opts?: { keepAllLeaves?: boolean; logParseContent?: boolean },
 ): Promise<{
   messages: Map<UUID, TranscriptMessage>
   summaries: Map<UUID, string>
@@ -5070,6 +5542,7 @@ export async function loadTranscriptFile(
   prUrls: Map<UUID, string>
   prRepositories: Map<UUID, string>
   modes: Map<UUID, string>
+  codeModes: Map<UUID, boolean>
   worktreeStates: Map<UUID, PersistedWorktreeSession | null>
   fileHistorySnapshots: Map<UUID, FileHistorySnapshotMessage>
   attributionSnapshots: Map<UUID, AttributionSnapshotMessage>
@@ -5093,6 +5566,7 @@ export async function loadTranscriptFile(
   const prUrls = new Map<UUID, string>()
   const prRepositories = new Map<UUID, string>()
   const modes = new Map<UUID, string>()
+  const codeModes = new Map<UUID, boolean>()
   const worktreeStates = new Map<UUID, PersistedWorktreeSession | null>()
   const fileHistorySnapshots = new Map<UUID, FileHistorySnapshotMessage>()
   const attributionSnapshots = new Map<UUID, AttributionSnapshotMessage>()
@@ -5125,7 +5599,7 @@ export async function loadTranscriptFile(
     let buf: Buffer | null = null
     let metadataLines: string[] | null = null
     let hasPreservedSegment = false
-    if (!isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_PRECOMPACT_SKIP)) {
+    if (!isEnvTruthy(process.env.OPENCLAUDE_DISABLE_PRECOMPACT_SKIP)) {
       const { size } = await stat(filePath)
       if (size > SKIP_PRECOMPACT_THRESHOLD) {
         const scan = await readTranscriptForLoad(filePath, size)
@@ -5157,14 +5631,14 @@ export async function loadTranscriptFile(
     // preservedSegment (those messages keep their pre-compact parentUuid on
     // disk -- applyPreservedSegmentRelinks splices them in-memory AFTER
     // parse, so a pre-parse chain walk would drop them as orphans), and when
-    // CLAUDE_CODE_DISABLE_PRECOMPACT_SKIP is set (that kill switch means
+    // OPENCLAUDE_DISABLE_PRECOMPACT_SKIP is set (that kill switch means
     // "load everything, skip nothing"; this is another skip-before-parse
     // optimization and the scan it depends on for hasPreservedSegment did
     // not run).
     if (
       !opts?.keepAllLeaves &&
       !hasPreservedSegment &&
-      !isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_PRECOMPACT_SKIP) &&
+      !isEnvTruthy(process.env.OPENCLAUDE_DISABLE_PRECOMPACT_SKIP) &&
       buf.length > SKIP_PRECOMPACT_THRESHOLD
     ) {
       buf = walkChainBeforeParse(buf)
@@ -5197,6 +5671,8 @@ export async function loadTranscriptFile(
           agentSettings.set(entry.sessionId, entry.agentSetting)
         } else if (entry.type === 'mode' && entry.sessionId) {
           modes.set(entry.sessionId, entry.mode)
+        } else if (entry.type === 'code-mode' && entry.sessionId) {
+          codeModes.set(entry.sessionId, entry.codeMode)
         } else if (entry.type === 'worktree-state' && entry.sessionId) {
           worktreeStates.set(entry.sessionId, entry.worktreeSession)
         } else if (entry.type === 'pr-link' && entry.sessionId) {
@@ -5210,7 +5686,7 @@ export async function loadTranscriptFile(
         } else if (entry.type === 'fork' && entry.sessionId) {
           forks.set(entry.sessionId, entry)
         }
-      })
+      }, opts?.logParseContent)
     }
 
     // Bridge map for legacy progress entries: progress_uuid → progress_parent_uuid.
@@ -5267,6 +5743,8 @@ export async function loadTranscriptFile(
         agentSettings.set(entry.sessionId, entry.agentSetting)
       } else if (entry.type === 'mode' && entry.sessionId) {
         modes.set(entry.sessionId, entry.mode)
+      } else if (entry.type === 'code-mode' && entry.sessionId) {
+        codeModes.set(entry.sessionId, entry.codeMode)
       } else if (entry.type === 'worktree-state' && entry.sessionId) {
         worktreeStates.set(entry.sessionId, entry.worktreeSession)
       } else if (entry.type === 'pr-link' && entry.sessionId) {
@@ -5300,7 +5778,7 @@ export async function loadTranscriptFile(
       } else if (entry.type === 'marble-origami-snapshot') {
         contextCollapseSnapshot = entry
       }
-    })
+    }, opts?.logParseContent)
   } catch {
     // File doesn't exist or can't be read
   }
@@ -5333,6 +5811,20 @@ export async function loadTranscriptFile(
 
   // Find all terminal messages (messages with no children)
   const terminalMessages = allMessages.filter(msg => !parentUuids.has(msg.uuid))
+  const resolvedToolUseIds = new Set<string>()
+  for (const msg of allMessages) {
+    if (msg.type !== 'user' || !Array.isArray(msg.message.content)) continue
+    for (const block of msg.message.content) {
+      if (block.type === 'tool_result') resolvedToolUseIds.add(block.tool_use_id)
+    }
+  }
+  const isResumeLeafCandidate = (msg: TranscriptMessage): boolean => {
+    if ((msg.type !== 'user' && msg.type !== 'assistant') || msg.isVirtual === true) return false
+    if (msg.type !== 'assistant' || !Array.isArray(msg.message.content)) return true
+    return msg.message.content.every(block =>
+      block.type !== 'tool_use' || resolvedToolUseIds.has(block.id),
+    )
+  }
 
   const leafUuids = new Set<UUID>()
   let hasCycle = false
@@ -5342,7 +5834,7 @@ export async function loadTranscriptFile(
     // (these are mid-conversation nodes, not dead ends)
     const hasUserAssistantChild = new Set<UUID>()
     for (const msg of allMessages) {
-      if (msg.parentUuid && (msg.type === 'user' || msg.type === 'assistant')) {
+      if (msg.parentUuid && isResumeLeafCandidate(msg)) {
         hasUserAssistantChild.add(msg.parentUuid)
       }
     }
@@ -5360,7 +5852,7 @@ export async function loadTranscriptFile(
           break
         }
         seen.add(current.uuid)
-        if (current.type === 'user' || current.type === 'assistant') {
+        if (isResumeLeafCandidate(current)) {
           if (!hasUserAssistantChild.has(current.uuid)) {
             leafUuids.add(current.uuid)
           }
@@ -5383,7 +5875,7 @@ export async function loadTranscriptFile(
           break
         }
         seen.add(current.uuid)
-        if (current.type === 'user' || current.type === 'assistant') {
+        if (isResumeLeafCandidate(current)) {
           leafUuids.add(current.uuid)
           break
         }
@@ -5410,6 +5902,7 @@ export async function loadTranscriptFile(
     prUrls,
     prRepositories,
     modes,
+    codeModes,
     worktreeStates,
     fileHistorySnapshots,
     attributionSnapshots,
@@ -5425,14 +5918,42 @@ export async function loadTranscriptFile(
 }
 
 /**
+ * Resolved transcript destination whose message UUIDs `getSessionMessages`
+ * caches: the file a session's messages are read from and written to.
+ * For the current session that is `getTranscriptPath()` — the pinned
+ * pointer when one is established — so the dedup set always matches the
+ * file `recordTranscript` and `appendEntry` write to. For any other
+ * session it is the project-directory derivation `loadSessionFile` has
+ * always used. One helper, so the memo key, the load, and the priming
+ * can never drift apart: two sessions sharing an id in different
+ * project directories resolve to different destinations and never
+ * share a UUID set (#2489).
+ */
+function sessionMessagesDestination(sessionId: UUID): string {
+  if (sessionId === getSessionId()) return getTranscriptPath()
+  return join(
+    getSessionProjectDir() ?? getProjectDir(getProjectRoot()),
+    `${sessionId}.jsonl`,
+  )
+}
+
+/**
  * Loads all messages, summaries, file history snapshots, and attribution snapshots from a specific session file.
  */
-async function loadSessionFile(sessionId: UUID): Promise<{
+async function loadSessionFile(
+  sessionId: UUID,
+  // Callers that already resolved the destination pass it in so the load
+  // reads exactly that file: a switchSession during the read must not move
+  // the load (or the priming in getLastSessionLog) to another directory's
+  // transcript. Defaults to the same resolution as before.
+  destination: string = sessionMessagesDestination(sessionId),
+): Promise<{
   messages: Map<UUID, TranscriptMessage>
   summaries: Map<UUID, string>
   customTitles: Map<UUID, string>
   tags: Map<UUID, string>
   agentSettings: Map<UUID, string>
+  codeModes: Map<UUID, boolean>
   worktreeStates: Map<UUID, PersistedWorktreeSession | null>
   fileHistorySnapshots: Map<UUID, FileHistorySnapshotMessage>
   attributionSnapshots: Map<UUID, AttributionSnapshotMessage>
@@ -5451,23 +5972,30 @@ async function loadSessionFile(sessionId: UUID): Promise<{
 }
 
 /**
- * Gets message UUIDs for a specific session without loading all sessions.
- * Memoized to avoid re-reading the same session file multiple times.
+ * Gets message UUIDs and persisted parents for a specific session without
+ * loading all sessions. Memoized per resolved transcript destination, not
+ * per session id, to avoid re-reading the same session file multiple times.
+ * The same id in two project directories is two destinations, so each keeps
+ * its own index.
  */
-const getSessionMessages = memoize(
-  async (sessionId: UUID): Promise<Set<UUID>> => {
+const getSessionMessageIndex = memoize(
+  async (sessionId: UUID): Promise<SessionMessageIndex> => {
     const { messages } = await loadSessionFile(sessionId)
-    return new Set(messages.keys())
+    return buildSessionMessageIndex(messages)
   },
-  (sessionId: UUID) => sessionId,
+  (sessionId: UUID) => sessionMessagesDestination(sessionId),
 )
+
+async function getSessionMessages(sessionId: UUID): Promise<Set<UUID>> {
+  return (await getSessionMessageIndex(sessionId)).uuids
+}
 
 /**
  * Clear the memoized session messages cache.
  * Call after compaction when old message UUIDs are no longer valid.
  */
 export function clearSessionMessagesCache(): void {
-  getSessionMessages.cache.clear?.()
+  getSessionMessageIndex.cache.clear?.()
 }
 
 /**
@@ -5484,6 +6012,15 @@ export async function doesMessageExistInSession(
 export async function getLastSessionLog(
   sessionId: UUID,
 ): Promise<LogOption | null> {
+  // Pin the destination before the load: a switchSession during the read
+  // changes what sessionMessagesDestination resolves to, and priming under
+  // the new directory's key would install this file's UUIDs there — a later
+  // recordTranscript into the new directory would then skip entries its
+  // transcript does not contain (#2489). The load, the priming, and the
+  // returned fullPath all use this one value, so they can never drift apart:
+  // resolving fullPath after the await would pair the old directory's
+  // messages with the new directory's transcript path.
+  const destination = sessionMessagesDestination(sessionId)
   // Single read: load all session data at once instead of reading the file twice
   const {
     messages,
@@ -5491,6 +6028,7 @@ export async function getLastSessionLog(
     customTitles,
     tags,
     agentSettings,
+    codeModes,
     worktreeStates,
     fileHistorySnapshots,
     attributionSnapshots,
@@ -5500,17 +6038,19 @@ export async function getLastSessionLog(
     forks,
     contextCollapseCommits,
     contextCollapseSnapshot,
-  } = await loadSessionFile(sessionId)
+  } = await loadSessionFile(sessionId, destination)
   if (messages.size === 0) return null
   // Prime getSessionMessages cache so recordTranscript (called after REPL
   // mount on --resume) skips a second full file load. -170~227ms on large sessions.
   // Guard: only prime if cache is empty. Mid-session callers (e.g. IssueFeedback)
   // may call getLastSessionLog on the current session — overwriting a live cache
   // with a stale disk snapshot would lose unflushed UUIDs and break dedup.
-  if (!getSessionMessages.cache.has(sessionId)) {
-    getSessionMessages.cache.set(
-      sessionId,
-      Promise.resolve(new Set(messages.keys())),
+  // The cache is keyed by resolved transcript destination, so prime under
+  // the same destination the load read from.
+  if (!getSessionMessageIndex.cache.has(destination)) {
+    getSessionMessageIndex.cache.set(
+      destination,
+      Promise.resolve(buildSessionMessageIndex(messages)),
     )
   }
 
@@ -5533,12 +6073,13 @@ export async function getLastSessionLog(
       customTitle,
       buildFileHistorySnapshotChain(fileHistorySnapshots, transcript),
       tag,
-      getTranscriptPathForSession(sessionId),
+      destination,
       buildAttributionSnapshotChain(attributionSnapshots, transcript),
       agentSetting,
       contentReplacements.get(sessionId) ?? [],
     ),
     worktreeSession: worktreeStates.get(sessionId),
+    codeMode: codeModes.get(sessionId),
     goal: goalStates.get(sessionId),
     sessionBranch: sessionBranches.get(sessionId),
     forkParentSessionId: forks.get(sessionId)?.forkParentSessionId,
@@ -5817,9 +6358,8 @@ export async function getAgentTranscript(agentId: AgentId): Promise<{
   messages: Message[]
   contentReplacements: ContentReplacementRecord[]
 } | null> {
-  const agentFile = getAgentTranscriptPath(agentId)
-
   try {
+    const agentFile = await getAgentTranscriptReadPath(agentId)
     const { messages, agentContentReplacements } =
       await loadTranscriptFile(agentFile)
 
@@ -5983,7 +6523,7 @@ export function isLoggableMessage(m: Message): boolean {
   if (m.type === 'attachment' && getUserType() !== 'ant') {
     if (
       m.attachment.type === 'hook_additional_context' &&
-      isEnvTruthy(process.env.CLAUDE_CODE_SAVE_HOOK_ADDITIONAL_CONTEXT)
+      isEnvTruthy(process.env.OPENCLAUDE_SAVE_HOOK_ADDITIONAL_CONTEXT)
     ) {
       return true
     }
@@ -6007,14 +6547,15 @@ function collectReplIds(messages: readonly Message[]): Set<string> {
 }
 
 /**
- * For external users, make REPL invisible in the persisted transcript: strip
- * REPL tool_use/tool_result pairs and promote isVirtual messages to real. On
- * --resume the model then sees a coherent native-tool-call history (assistant
- * called Bash, got result, called Read, got result) without the REPL wrapper.
- * Ant transcripts keep the wrapper so /share training data sees REPL usage.
+ * Legacy upstream REPL transcripts were hidden from external users by
+ * stripping REPL tool_use/tool_result pairs and promoting isVirtual messages
+ * to real messages. Code Mode must not use that transform: its transcript is
+ * the audit record, so the outer script and the virtual inner tool provenance
+ * both persist unchanged. The legacy transform remains only for a non-Code
+ * Mode session that somehow contains legacy REPL rows.
  *
  * replIds is pre-collected from the FULL session array, not the slice being
- * transformed — recordTranscript receives incremental slices where the REPL
+ * transformed. recordTranscript receives incremental slices where the REPL
  * tool_use (earlier render) and its tool_result (later render, after async
  * execution) land in separate calls. A fresh per-call Set would miss the id
  * and leave an orphaned tool_result on disk.
@@ -6078,7 +6619,7 @@ export function cleanMessagesForLogging(
   allMessages: readonly Message[] = messages,
 ): Transcript {
   const filtered = messages.filter(isLoggableMessage) as Transcript
-  return getUserType() !== 'ant'
+  return getUserType() !== 'ant' && !isReplModeEnabled()
     ? transformMessagesForExternalTranscript(
         filtered,
         collectReplIds(allMessages),
@@ -6376,6 +6917,7 @@ export async function loadAllLogsFromSessionFile(
     prUrls,
     prRepositories,
     modes,
+    codeModes,
     fileHistorySnapshots,
     attributionSnapshots,
     contentReplacements,
@@ -6441,6 +6983,7 @@ export async function loadAllLogsFromSessionFile(
       agentColor: agentColors.get(sessionId),
       agentSetting: agentSettings.get(sessionId),
       mode: modes.get(sessionId) as LogOption['mode'],
+      codeMode: codeModes.get(sessionId),
       prNumber: prNumbers.get(sessionId),
       prUrl: prUrls.get(sessionId),
       prRepository: prRepositories.get(sessionId),

@@ -31,6 +31,7 @@ const StructuredDiffView = StructuredDiff as StructuredDiffComponent
 export type ThemePickerProps = {
   onThemeSelect: (setting: ThemeSetting) => void;
   showIntroText?: boolean;
+  introHeader?: React.ReactNode;
   helpText?: string;
   showHelpTextBelow?: boolean;
   hideEscToCancel?: boolean;
@@ -61,6 +62,7 @@ const DEMO_PATCH: StructuredPatchHunk = {
 export function ThemePicker({
   onThemeSelect,
   showIntroText = false,
+  introHeader,
   helpText = '',
   showHelpTextBelow = false,
   hideEscToCancel = false,
@@ -164,7 +166,7 @@ export function ThemePicker({
 
   const syntaxHint =
     colorModuleUnavailableReason === 'env'
-      ? `Syntax highlighting disabled (via CLAUDE_CODE_SYNTAX_HIGHLIGHT=${process.env.CLAUDE_CODE_SYNTAX_HIGHLIGHT})`
+      ? `Syntax highlighting disabled (via OPENCLAUDE_SYNTAX_HIGHLIGHT=${process.env.OPENCLAUDE_SYNTAX_HIGHLIGHT})`
       : syntaxHighlightingDisabled
         ? `Syntax highlighting disabled (${syntaxToggleShortcut} to enable)`
         : syntaxTheme
@@ -172,7 +174,7 @@ export function ThemePicker({
           : `Syntax highlighting enabled (${syntaxToggleShortcut} to disable)`
 
   const header = showIntroText ? (
-    <Text>{"Let's get started."}</Text>
+    introHeader ?? <Text>{"Let's get started."}</Text>
   ) : (
     <Text bold color="permission">
       Theme

@@ -99,8 +99,8 @@ describe('FileReadTool.validateInput — vision gate (issue #1421)', () => {
 
     const result = await FileReadTool.validateInput(
       { file_path: 'fixture.png' },
-      createToolUseContext('mimo-v2.5', {
-        model: 'mimo-v2.5',
+      createToolUseContext('glm-5.3', {
+        model: 'glm-5.3',
         baseURL: 'https://opencode.ai/zen/go/v1',
         apiKey: 'test-key',
       }),
@@ -114,7 +114,7 @@ describe('FileReadTool.validateInput — vision gate (issue #1421)', () => {
 
     const result = await FileReadTool.validateInput(
       { file_path: 'fixture.png' },
-      createToolUseContext('mimo-v2.5'),
+      createToolUseContext('glm-5.3'),
     )
 
     expect(result).toMatchObject({ result: true })

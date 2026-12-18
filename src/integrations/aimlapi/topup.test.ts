@@ -1,4 +1,4 @@
-import { afterAll, afterEach, expect, mock, test } from 'bun:test'
+import { afterAll, afterEach, expect, jest, mock, spyOn, test } from 'bun:test'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -78,6 +78,7 @@ afterAll(() => {
 })
 
 afterEach(() => {
+  jest.useRealTimers()
   globalThis.fetch = originalFetch
   lastSavedProfileEnv = undefined
   setClaudeConfigHomeDirForTesting(undefined)
@@ -671,7 +672,7 @@ test('a competing claim cannot orphan a key mint already in flight for a differe
       amountUsdMinor: 5000,
       autoTopUp: false,
       partnerId: 'part_test',
-      partnerName: 'Gitlawb',
+      partnerName: 'Twigpine',
       appBaseUrl: 'https://app.example.test',
       inferenceBaseUrl: 'https://api.example.test/v1',
       payBaseUrl: 'https://pay.example.test',
@@ -1023,7 +1024,7 @@ test('CLI retains an already-exchanged checkout and blocks identical retries', a
     amountUsdMinor: 2500,
     autoTopUp: false,
     partnerId: 'part_62yQoGYDq4Yqnrj2R1iGrDNJ',
-    partnerName: 'Gitlawb',
+    partnerName: 'Twigpine',
     appBaseUrl: 'https://app.example.test',
     inferenceBaseUrl: 'https://api.aimlapi.com/v1',
     payBaseUrl: 'https://pay.example.test',
@@ -1034,7 +1035,7 @@ test('CLI retains an already-exchanged checkout and blocks identical retries', a
     amountUsdMinor: 2500,
     autoTopUp: false,
     partnerId: 'part_62yQoGYDq4Yqnrj2R1iGrDNJ',
-    partnerName: 'Gitlawb',
+    partnerName: 'Twigpine',
     appBaseUrl: 'https://app.example.test',
     inferenceBaseUrl: 'https://api.aimlapi.com/v1',
     payBaseUrl: 'https://pay.example.test',
@@ -1168,7 +1169,7 @@ test('a settled interrupted run resumes the profile write without re-provisionin
     amountUsdMinor: 2500,
     autoTopUp: false,
     partnerId: 'part_62yQoGYDq4Yqnrj2R1iGrDNJ',
-    partnerName: 'Gitlawb',
+    partnerName: 'Twigpine',
     appBaseUrl: 'https://app.aimlapi.com',
     inferenceBaseUrl: 'https://api.aimlapi.com/v1',
     payBaseUrl: 'https://pay.aimlapi.com',
@@ -1194,7 +1195,17 @@ test('a settled interrupted run resumes the profile write without re-provisionin
 
   // Retry without --model: the default would be gpt-4o, but the settled receipt
   // must win.
-  await runAimlapiTopup({ email: 'user@example.com', amountUsd: '25', noOpen: true })
+  const output = spyOn(console, 'log').mockImplementation(() => {})
+  try {
+    await runAimlapiTopup({ email: 'user@example.com', amountUsd: '25', noOpen: true })
+    const logged = output.mock.calls.flat().join('\n')
+    expect(logged).toContain('Balance topped up and provider configured.')
+    expect(logged).not.toContain('exchanged-key')
+    expect(logged).not.toContain('exchan')
+    expect(logged).not.toContain('exchanged-id')
+  } finally {
+    output.mockRestore()
+  }
 
   // The retained settled key finished the write — no account check/provisioning,
   // the persisted model is preserved, and the checkout state is cleared.
@@ -1515,7 +1526,7 @@ test('a peer settling mid-wait is resumed from instead of hard-failing the excha
     amountUsdMinor: 2500,
     autoTopUp: false,
     partnerId: 'part_test',
-    partnerName: 'Gitlawb',
+    partnerName: 'Twigpine',
     appBaseUrl: 'https://app.example.test',
     inferenceBaseUrl: 'https://api.example.test/v1',
     payBaseUrl: 'https://pay.example.test',
@@ -1568,7 +1579,7 @@ test('a lease reclaimed mid-wait stops the poll instead of racing the peer to /e
     amountUsdMinor: 2500,
     autoTopUp: false,
     partnerId: 'part_test',
-    partnerName: 'Gitlawb',
+    partnerName: 'Twigpine',
     appBaseUrl: 'https://app.example.test',
     inferenceBaseUrl: 'https://api.example.test/v1',
     payBaseUrl: 'https://pay.example.test',
@@ -1627,7 +1638,7 @@ test('an ambiguous exchange failure that actually committed surfaces alreadyExch
     amountUsdMinor: 2500,
     autoTopUp: false,
     partnerId: 'part_test',
-    partnerName: 'Gitlawb',
+    partnerName: 'Twigpine',
     appBaseUrl: 'https://app.example.test',
     inferenceBaseUrl: 'https://api.example.test/v1',
     payBaseUrl: 'https://pay.example.test',
@@ -1688,7 +1699,7 @@ test('a caller-aborted exchange POST holds the lease instead of releasing it for
     amountUsdMinor: 2500,
     autoTopUp: false,
     partnerId: 'part_test',
-    partnerName: 'Gitlawb',
+    partnerName: 'Twigpine',
     appBaseUrl: 'https://app.example.test',
     inferenceBaseUrl: 'https://api.example.test/v1',
     payBaseUrl: 'https://pay.example.test',
@@ -1950,6 +1961,7 @@ test('a terminal poll error awaits onSession before rejecting, not racing ahead 
 })
 
 test('polling retries a transient transport failure', async () => {
+  jest.useFakeTimers()
   process.env.AIMLAPI_APP_URL = 'https://app.example.test'
   let attempts = 0
   globalThis.fetch = mock(async () => {
@@ -1965,13 +1977,22 @@ test('polling retries a transient transport failure', async () => {
     verificationBaseUrl: 'https://front.example.test',
   })
 
-  await expect(pollUntilPaid(client, 'session')).resolves.toEqual(
+  const polling = pollUntilPaid(client, 'session')
+  // Let the failed request schedule its retry before advancing the poll timer.
+  await new Promise<void>(resolve => setImmediate(resolve))
+  jest.advanceTimersByTime(2999)
+  await new Promise<void>(resolve => setImmediate(resolve))
+  expect(attempts).toBe(1)
+  jest.advanceTimersByTime(1)
+
+  await expect(polling).resolves.toEqual(
     expect.objectContaining({ status: 'paid' }),
   )
   expect(attempts).toBe(2)
 })
 
 test('polling retains and retries the same session after a rate limit', async () => {
+  jest.useFakeTimers()
   process.env.AIMLAPI_APP_URL = 'https://app.example.test'
   let attempts = 0
   globalThis.fetch = mock(async () => {
@@ -1988,9 +2009,23 @@ test('polling retains and retries the same session after a rate limit', async ()
   })
   const sessions: string[] = []
 
-  await expect(
-    pollUntilPaid(client, 'session', undefined, value => { sessions.push(value) }),
-  ).resolves.toEqual(expect.objectContaining({ status: 'paid' }))
+  const setTimeoutSpy = jest.spyOn(globalThis, 'setTimeout')
+  const polling = pollUntilPaid(client, 'session', undefined, value => { sessions.push(value) })
+  try {
+    // Reading the 429 body may take multiple turns before the retry is scheduled.
+    for (let tick = 0; tick < 100 && !setTimeoutSpy.mock.calls.some(call => call[1] === 3000); tick++) {
+      await new Promise<void>(resolve => setImmediate(resolve))
+    }
+    expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 3000)
+  } finally {
+    setTimeoutSpy.mockRestore()
+  }
+  jest.advanceTimersByTime(2999)
+  await new Promise<void>(resolve => setImmediate(resolve))
+  expect(attempts).toBe(1)
+  jest.advanceTimersByTime(1)
+
+  await expect(polling).resolves.toEqual(expect.objectContaining({ status: 'paid' }))
   expect(attempts).toBe(2)
   expect(sessions).toEqual([])
 })

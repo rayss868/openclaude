@@ -19,6 +19,7 @@ import type { ProviderPreset } from '../utils/providerProfiles.js'
 const EXPECTED_PRESETS = [
   'anthropic',
   'atlas-cloud',
+  'gmi-cloud',
   'apismart',
   'aimlapi',
   'openai',
@@ -31,9 +32,13 @@ const EXPECTED_PRESETS = [
   'together',
   'groq',
   'hicap',
+  'merge-gateway',
   'azure-openai',
   'openrouter',
+  'orcarouter',
+  'runcrate',
   'lmstudio',
+  'rapid-mlx',
   'dashscope-cn',
   'dashscope-intl',
   'custom',
@@ -55,9 +60,12 @@ const EXPECTED_PRESETS = [
   'longcat',
   'llmtr',
   'commandcode',
+  'requesty',
+  'straitly',
   'opencode',
   'opencode-go',
   'clinepass',
+  'api-route',
 ] as const satisfies readonly ProviderPreset[]
 
 describe('compatibility mappings', () => {
@@ -102,6 +110,18 @@ describe('compatibility mappings', () => {
       gatewayId: 'atlas-cloud',
       routeId: 'atlas-cloud',
     })
+  })
+
+  test('Twigpine OpenGateway keeps the gitlawb-opengateway preset and route ids for saved profiles', () => {
+    const route = {
+      vendorId: 'openai',
+      gatewayId: 'gitlawb-opengateway',
+      routeId: 'gitlawb-opengateway',
+    }
+    expect(getGateway('gitlawb-opengateway')?.label).toBe('Twigpine OpenGateway')
+    expect(routeForPreset('gitlawb-opengateway')).toEqual(route)
+    expect(resolveProfileRoute('gitlawb-opengateway')).toEqual(route)
+    expect(ORDERED_PROVIDER_PRESETS[0]).toBe('gitlawb-opengateway')
   })
 
   test('Custom Anthropic is modeled as an Anthropic proxy', () => {

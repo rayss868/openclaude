@@ -252,7 +252,6 @@ export async function executeOpenAIRequest(
     params,
     options,
     requestProcessEnv,
-    fastPath,
     shimConfig,
     runtimeShimContext,
     body,
@@ -280,7 +279,8 @@ export async function executeOpenAIRequest(
   // behavior for unrelated providers or generic custom endpoints.
   const supportsConfiguredAuthHeaders =
     (runtimeShimContext.routeId !== 'llmtr' &&
-      runtimeShimContext.routeId !== 'commandcode') ||
+      runtimeShimContext.routeId !== 'commandcode' &&
+      runtimeShimContext.routeId !== 'merge-gateway') ||
     runtimeShimContext.openaiShimConfig.supportsAuthHeaders === true
   const unsupportedCustomHeaderNames = supportsConfiguredAuthHeaders
     ? null
@@ -348,8 +348,10 @@ export async function executeOpenAIRequest(
       requestProcessEnv.VENICE_API_KEY,
       requestProcessEnv.MINIMAX_API_KEY,
       requestProcessEnv.ATLAS_CLOUD_API_KEY,
+      requestProcessEnv.GMI_API_KEY,
       requestProcessEnv.APISMART_API_KEY,
       requestProcessEnv.CONCENTRATE_API_KEY,
+      requestProcessEnv.API_ROUTE_API_KEY,
       requestProcessEnv.NEARAI_API_KEY,
       requestProcessEnv.FIREWORKS_API_KEY,
       requestProcessEnv.LONGCAT_API_KEY,
@@ -797,15 +799,22 @@ export async function executeOpenAIRequest(
       { level: 'warn' },
     )
 
-    throw APIError.generate(
+    const message = buildOpenAICompatibilityErrorMessage(
+      `OpenAI API error ${status}: ${safeErrorBody}${rateHint}`,
+      failureWithUrl,
+    )
+    const apiError = APIError.generate(
       status,
       safeParsedBody,
-      buildOpenAICompatibilityErrorMessage(
-        `OpenAI API error ${status}: ${safeErrorBody}${rateHint}`,
-        failureWithUrl,
-      ),
+      message,
       headersWithRequestUrl(responseHeaders, requestUrl),
     )
+    // The SDK prefers a JSON error body over the supplied message. Retain the
+    // throttle marker needed by withRetry without discarding the error payload.
+    if (status === 403 && failure.category === 'rate_limited') {
+      apiError.message = message
+    }
+    throw apiError
   }
 
   let response: Response | undefined
@@ -1120,7 +1129,9 @@ export async function executeOpenAIRequest(
     const credentialFailureKind =
       failure.category === 'auth_invalid' && !failure.retryable
         ? 'auth'
-        : response.status === 402 || response.status === 429
+        : response.status === 402 ||
+            response.status === 429 ||
+            (response.status === 403 && failure.category === 'rate_limited')
           ? 'cooldown'
           : null
     if (credentialPool && credentialPool.size > 1 && credentialFailureKind) {

@@ -1,4 +1,3 @@
-import { tokenCountWithEstimation } from './tokens.js'
 
 /**
  * Heuristics to detect if the agent intends to continue its task
@@ -306,7 +305,7 @@ export function analyzeContinuationIntent(
   if (hasLateContinuationSignal) {
     // If the sentence is punctuated but has a transition word, only nudge if 
     // it's a strong 1st person intent or open tasks are present.
-    const hasTerminalPunctuation = /[.!??"'`)\]]\s*$/.test(lastText) || lastText.endsWith('`')
+    const hasTerminalPunctuation = /[.!?"'`)\]]\s*$/.test(lastText) || lastText.endsWith('`')
     if (hasTerminalPunctuation) {
       const strongIntent =
         STRONG_CONTINUATION_INTENT.test(lowerText) ||
@@ -378,7 +377,7 @@ export function analyzeContinuationIntent(
   }
 
   // Global fallback for unpunctuated signals (must be a clear transition)
-  const hasTerminalPunctuation = /[.!??"'`)\]]\s*$/.test(lastText) || lastText.endsWith('`')
+  const hasTerminalPunctuation = /[.!?"'`)\]]\s*$/.test(lastText) || lastText.endsWith('`')
   if (
     CONTINUATION_SIGNALS.some(re => re.test(lowerText)) &&
     !hasTerminalPunctuation

@@ -61,7 +61,7 @@ beforeEach(async () => {
 
   originalProjectRoot = getProjectRoot()
   originalConfigDir = getClaudeConfigHomeDirOverrideForTesting()
-  originalClaudeTmpDir = process.env.CLAUDE_CODE_TMPDIR
+  originalClaudeTmpDir = process.env.OPENCLAUDE_TMPDIR
   testRoot = await mkdtemp(join(tmpdir(), 'openclaude-main-session-task-'))
   const projectDir = join(testRoot, 'project')
   await mkdir(projectDir)
@@ -91,9 +91,9 @@ afterEach(async () => {
     setOriginalCwd(originalCwd)
     setProjectRoot(originalProjectRoot)
     if (originalClaudeTmpDir === undefined) {
-      delete process.env.CLAUDE_CODE_TMPDIR
+      delete process.env.OPENCLAUDE_TMPDIR
     } else {
-      process.env.CLAUDE_CODE_TMPDIR = originalClaudeTmpDir
+      process.env.OPENCLAUDE_TMPDIR = originalClaudeTmpDir
     }
     getClaudeTempDir.cache?.clear?.()
     await rm(testRoot, { recursive: true, force: true })

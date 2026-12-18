@@ -1,3 +1,4 @@
+import { feature } from 'bun:bundle'
 import type {
   BetaContentBlock,
   BetaContentBlockParam,
@@ -120,7 +121,6 @@ const autoModeStateModule = feature('TRANSCRIPT_CLASSIFIER')
   ? (require('../../utils/permissions/autoModeState.js') as typeof import('../../utils/permissions/autoModeState.js'))
   : null
 
-import { feature } from 'bun:bundle'
 import type { ClientOptions } from '@anthropic-ai/sdk'
 import {
   APIError,
@@ -202,8 +202,8 @@ import { isMcpInstructionsDeltaEnabled } from 'src/utils/mcpInstructionsDelta.js
 import { calculateUSDCost } from 'src/utils/modelCost.js'
 import { endQueryProfile, queryCheckpoint } from 'src/utils/queryProfiler.js'
 import {
-  modelSupportsAdaptiveThinking,
   shouldUseThinkingForModel,
+  useAdaptiveThinkingForModel,
   type ThinkingConfig,
 } from 'src/utils/thinking.js'
 import {
@@ -224,6 +224,7 @@ import { validateBoundedIntEnvVar } from '../../utils/envValidation.js'
 import { safeParseJSON } from '../../utils/json.js'
 import { getInferenceProfileBackingModel } from '../../utils/model/bedrock.js'
 import {
+  isSamplingParametersRejected,
   normalizeModelStringForAPI,
   parseUserSpecifiedModel,
 } from '../../utils/model/model.js'
@@ -289,7 +290,7 @@ class StreamIdleTimeoutError extends Error {
 
 /**
  * Assemble the extra body parameters for the API request, based on the
- * CLAUDE_CODE_EXTRA_BODY environment variable if present and on any beta
+ * OPENCLAUDE_EXTRA_BODY environment variable if present and on any beta
  * headers (primarily for Bedrock requests).
  *
  * @param betaHeaders - An array of beta headers to include in the request.
@@ -297,7 +298,7 @@ class StreamIdleTimeoutError extends Error {
  */
 export function getExtraBodyParams(betaHeaders?: string[]): JsonObject {
   // Parse user's extra body parameters first
-  const extraBodyStr = process.env.CLAUDE_CODE_EXTRA_BODY
+  const extraBodyStr = process.env.OPENCLAUDE_EXTRA_BODY
   let result: JsonObject = {}
 
   if (extraBodyStr) {
@@ -312,13 +313,13 @@ export function getExtraBodyParams(betaHeaders?: string[]): JsonObject {
         result = { ...(parsed as JsonObject) }
       } else {
         logForDebugging(
-          `CLAUDE_CODE_EXTRA_BODY env var must be a JSON object, but was given ${extraBodyStr}`,
+          `OPENCLAUDE_EXTRA_BODY env var must be a JSON object, but was given ${extraBodyStr}`,
           { level: 'error' },
         )
       }
     } catch (error) {
       logForDebugging(
-        `Error parsing CLAUDE_CODE_EXTRA_BODY: ${errorMessage(error)}`,
+        `Error parsing OPENCLAUDE_EXTRA_BODY: ${errorMessage(error)}`,
         { level: 'error' },
       )
     }
@@ -327,7 +328,7 @@ export function getExtraBodyParams(betaHeaders?: string[]): JsonObject {
   // Anti-distillation: send fake_tools opt-in for 1P CLI only
   if (
     feature('ANTI_DISTILLATION_CC')
-      ? process.env.CLAUDE_CODE_ENTRYPOINT === 'cli' &&
+      ? process.env.OPENCLAUDE_ENTRYPOINT === 'cli' &&
         shouldIncludeFirstPartyOnlyBetas() &&
         getFeatureValue_CACHED_MAY_BE_STALE(
           'tengu_anti_distill_fake_tool_injection',
@@ -362,7 +363,7 @@ export function getPromptCachingEnabled(model: string): boolean {
   // Foundry) reject or flag requests that contain them.
   //
   // Exception: when the GitHub provider is configured in native Anthropic API
-  // mode (CLAUDE_CODE_GITHUB_ANTHROPIC_API=1), requests are sent in Anthropic
+  // mode (OPENCLAUDE_GITHUB_ANTHROPIC_API=1), requests are sent in Anthropic
   // format, so cache_control blocks are supported.
   const provider = getAPIProvider()
   const isNativeGithub = isGithubNativeAnthropicMode(model)
@@ -547,14 +548,14 @@ export function configureTaskBudgetParams(
 export function getAPIMetadata() {
   // https://docs.google.com/document/d/1dURO9ycXXQCBS0V4Vhl4poDBRgkelFc5t2BNPoEgH5Q/edit?tab=t.0#heading=h.5g7nec5b09w5
   let extra: JsonObject = {}
-  const extraStr = process.env.CLAUDE_CODE_EXTRA_METADATA
+  const extraStr = process.env.OPENCLAUDE_EXTRA_METADATA
   if (extraStr) {
     const parsed = safeParseJSON(extraStr, false)
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
       extra = parsed as JsonObject
     } else {
       logForDebugging(
-        `CLAUDE_CODE_EXTRA_METADATA env var must be a JSON object, but was given ${extraStr}`,
+        `OPENCLAUDE_EXTRA_METADATA env var must be a JSON object, but was given ${extraStr}`,
         { level: 'error' },
       )
     }
@@ -600,7 +601,7 @@ export async function verifyApiKey(
             model,
             max_tokens: 1,
             messages,
-            temperature: 1,
+            ...(!isSamplingParametersRejected(model) && { temperature: 1 }),
             ...(betas.length > 0 && { betas }),
             metadata: getAPIMetadata(),
             ...getExtraBodyParams(),
@@ -731,6 +732,7 @@ export type Options = {
   querySource: QuerySource
   agents: AgentDefinition[]
   allowedAgentTypes?: string[]
+  replPrimitiveToolNames?: readonly string[]
   hasAppendSystemPrompt: boolean
   fetchOverride?: ClientOptions['fetch']
   enablePromptCaching?: boolean
@@ -903,7 +905,7 @@ export function getNonstreamingFallbackTimeoutMs(): number {
   // context-specific default (shorter on remote to stay under CCR's idle-kill).
   return getApiTimeoutMs(
     process.env,
-    isEnvTruthy(process.env.CLAUDE_CODE_REMOTE) ? 120_000 : 300_000,
+    isEnvTruthy(process.env.OPENCLAUDE_REMOTE) ? 120_000 : 300_000,
   )
 }
 
@@ -1405,6 +1407,7 @@ async function* queryModel(
         tools,
         agents: options.agents,
         allowedAgentTypes: options.allowedAgentTypes,
+        replPrimitiveToolNames: options.replPrimitiveToolNames,
         model: options.model,
         deferLoading: willDefer(tool),
       }),
@@ -1785,10 +1788,7 @@ async function* queryModel(
     // without notifying the model launch DRI and research. This is a sensitive
     // setting that can greatly affect model quality and bashing.
     if (hasThinking) {
-      if (
-        !isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING) &&
-        modelSupportsAdaptiveThinking(retryContext.model)
-      ) {
+      if (useAdaptiveThinkingForModel(retryContext.model)) {
         // For models that support adaptive thinking, always use adaptive
         // thinking without a budget.
         thinking = {
@@ -1923,9 +1923,14 @@ async function* queryModel(
 
     // Only send temperature when thinking is disabled — the API requires
     // temperature: 1 when thinking is enabled, which is already the default.
-    const temperature = !hasThinking
-      ? (options.temperatureOverride ?? 1)
-      : undefined
+    // Opus 5, Opus 5.5, Sonnet 5.5, Fable 5.2, and Haiku 5.5 reject the
+    // field entirely, including when thinking is omitted.
+    const temperature =
+      hasThinking ||
+      isSamplingParametersRejected(retryContext.model) ||
+      isSamplingParametersRejected(options.model)
+        ? undefined
+        : (options.temperatureOverride ?? 1)
 
     lastRequestBetas = betasParams
 
@@ -1975,6 +1980,10 @@ async function* queryModel(
   let partialMessage: BetaMessage | undefined = undefined
   const contentBlocks: (BetaContentBlock | ConnectorTextBlock)[] = []
   let usage: NonNullableUsage = EMPTY_USAGE
+  // One key per stream attempt, set when the attempt starts: a stream can
+  // report usage in several message_delta events, which the local usage
+  // ledger merges into one.
+  let usageLedgerKey: string | undefined
   let costUSD = 0
   let stopReason: BetaStopReason | null = null
   // Whether the final SSE completion event was received. A well-formed stream
@@ -2144,6 +2153,7 @@ async function* queryModel(
     partialMessage = undefined
     contentBlocks.length = 0
     usage = EMPTY_USAGE
+    usageLedgerKey = randomUUID()
     stopReason = null
     isAdvisorInProgress = false
 
@@ -2157,11 +2167,11 @@ async function* queryModel(
     // the OpenAI/Codex shims. A silently dropped Anthropic
     // stream now aborts and falls back to a non-streaming retry within
     // STREAM_IDLE_TIMEOUT_MS, instead of hanging until QueryGuard's 5-minute
-    // idle timeout. Opt out with CLAUDE_DISABLE_STREAM_WATCHDOG=1 (or by
-    // explicitly setting CLAUDE_ENABLE_STREAM_WATCHDOG to a falsy value).
+    // idle timeout. Opt out with OPENCLAUDE_DISABLE_STREAM_WATCHDOG=1 (or by
+    // explicitly setting OPENCLAUDE_ENABLE_STREAM_WATCHDOG to a falsy value).
     const streamWatchdogEnabled =
-      !isEnvTruthy(process.env.CLAUDE_DISABLE_STREAM_WATCHDOG) &&
-      !isEnvDefinedFalsy(process.env.CLAUDE_ENABLE_STREAM_WATCHDOG)
+      !isEnvTruthy(process.env.OPENCLAUDE_DISABLE_STREAM_WATCHDOG) &&
+      !isEnvDefinedFalsy(process.env.OPENCLAUDE_ENABLE_STREAM_WATCHDOG)
     const STREAM_IDLE_TIMEOUT_MS = getStreamIdleTimeoutMs()
     const STREAM_IDLE_WARNING_MS = STREAM_IDLE_TIMEOUT_MS / 2
     let streamIdleAborted = false
@@ -2686,6 +2696,12 @@ async function* queryModel(
               costUSDForPart,
               usage,
               options.model,
+              {
+                querySource: options.querySource,
+                agentId: options.agentId,
+                providerOverride: options.providerOverride,
+                requestKey: usageLedgerKey,
+              },
             )
 
             const refusalMessage = getErrorMessageIfRefusal(
@@ -2705,7 +2721,7 @@ async function* queryModel(
               yield createAssistantAPIErrorMessage({
                 content: `${API_ERROR_MESSAGE_PREFIX}: ${providerNoun} response exceeded the ${
                   maxOutputTokens
-                } output token maximum. To configure this behavior, set the CLAUDE_CODE_MAX_OUTPUT_TOKENS environment variable.`,
+                } output token maximum. To configure this behavior, set the OPENCLAUDE_MAX_OUTPUT_TOKENS environment variable.`,
                 apiError: 'max_output_tokens',
                 error: 'max_output_tokens',
               })
@@ -2966,7 +2982,7 @@ async function* queryModel(
       // starts a tool, then the non-streaming retry produces the same tool_use
       // and runs it again. See inc-4258.
       const disableFallback =
-        isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK) ||
+        isEnvTruthy(process.env.OPENCLAUDE_DISABLE_NONSTREAMING_FALLBACK) ||
         getFeatureValue_CACHED_MAY_BE_STALE(
           'tengu_disable_streaming_to_non_streaming_fallback',
           false,
@@ -3421,6 +3437,11 @@ async function* queryModel(
         fallbackCost,
         fallbackUsage,
         options.model,
+        {
+          querySource: options.querySource,
+          agentId: options.agentId,
+          providerOverride: options.providerOverride,
+        },
       )
     }
   }
@@ -3541,6 +3562,9 @@ export function updateUsage(
         ? partUsage.cache_read_input_tokens
         : usage.cache_read_input_tokens,
     output_tokens: partUsage.output_tokens ?? usage.output_tokens,
+    output_tokens_details:
+      partUsage.output_tokens_details ?? usage.output_tokens_details,
+    fallback_credit: partUsage.fallback_credit ?? usage.fallback_credit,
     server_tool_use: {
       web_search_requests:
         partUsage.server_tool_use?.web_search_requests ??
@@ -3599,6 +3623,11 @@ export function accumulateUsage(
     cache_read_input_tokens:
       totalUsage.cache_read_input_tokens + messageUsage.cache_read_input_tokens,
     output_tokens: totalUsage.output_tokens + messageUsage.output_tokens,
+    output_tokens_details: {
+      thinking_tokens:
+        totalUsage.output_tokens_details.thinking_tokens +
+        messageUsage.output_tokens_details.thinking_tokens,
+    },
     server_tool_use: {
       web_search_requests:
         totalUsage.server_tool_use.web_search_requests +
@@ -3608,6 +3637,7 @@ export function accumulateUsage(
         messageUsage.server_tool_use.web_fetch_requests,
     },
     service_tier: messageUsage.service_tier, // Use the most recent service tier
+    fallback_credit: messageUsage.fallback_credit, // Use the most recent outcome
     cache_creation: {
       ephemeral_1h_input_tokens:
         totalUsage.cache_creation.ephemeral_1h_input_tokens +
@@ -4001,14 +4031,14 @@ export function getMaxOutputTokensForModel(model: string): number {
   // Requests hitting the cap get one clean retry at 64k (query.ts
   // max_output_tokens_escalate). Math.min keeps models with lower native
   // defaults (e.g. claude-3-opus at 4k) at their native value. Applied
-  // before the env-var override so CLAUDE_CODE_MAX_OUTPUT_TOKENS still wins.
+  // before the env-var override so OPENCLAUDE_MAX_OUTPUT_TOKENS still wins.
   const defaultTokens = isMaxTokensCapEnabled()
     ? Math.min(maxOutputTokens.default, CAPPED_DEFAULT_MAX_TOKENS)
     : maxOutputTokens.default
 
   const result = validateBoundedIntEnvVar(
-    'CLAUDE_CODE_MAX_OUTPUT_TOKENS',
-    process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS,
+    'OPENCLAUDE_MAX_OUTPUT_TOKENS',
+    process.env.OPENCLAUDE_MAX_OUTPUT_TOKENS,
     defaultTokens,
     maxOutputTokens.upperLimit,
   )

@@ -8,6 +8,8 @@ import {
   getRouteProviderTypeLabel,
   isApismartBaseUrl,
   isCanonicalApismartInferenceBaseUrl,
+  isCanonicalRequestyInferenceBaseUrl,
+  isCanonicalStraitlyInferenceBaseUrl,
   isCloudflareBaseUrl,
   isConcentrateBaseUrl,
   isLongcatBaseUrl,
@@ -102,6 +104,9 @@ test('resolveActiveRouteIdFromEnv keeps generic OpenAI credentials ahead of env-
 test('getRouteProviderTypeLabel uses descriptor transport kinds for provider labels', () => {
   expect(getRouteProviderTypeLabel('anthropic')).toBe('Anthropic native API')
   expect(getRouteProviderTypeLabel('gemini')).toBe('Gemini API')
+  expect(getRouteProviderTypeLabel('gemini-vertex')).toBe(
+    'Google Vertex AI Gemini API',
+  )
   expect(getRouteProviderTypeLabel('bedrock')).toBe(
     'AWS Bedrock Claude API',
   )
@@ -180,7 +185,7 @@ test('custom Anthropic credentials stay native and resolve to their proxy route'
 
   expect(
     resolveActiveRouteIdFromEnv({
-      CLAUDE_CODE_USE_OPENAI: '1',
+      OPENCLAUDE_USE_OPENAI: '1',
       OPENAI_BASE_URL: 'https://api.openai.com/v1',
       OPENAI_API_KEY: 'openai-key',
       ANTHROPIC_BASE_URL: 'https://tenant.example/v1',
@@ -244,6 +249,12 @@ test('getRouteCredentialEnvVars omits the openai fallback for dedicatedCredentia
       ATLAS_CLOUD_API_KEY: 'atlas-key',
     }),
   ).toBe('atlas-key')
+  expect(getRouteCredentialEnvVars('gmi-cloud')).toEqual(['GMI_API_KEY'])
+  expect(
+    getRouteCredentialValue('gmi-cloud', {
+      OPENAI_API_KEY: 'sk-openai-generic',
+    }),
+  ).toBeUndefined()
   expect(getRouteCredentialEnvVars('apismart')).toEqual(['APISMART_API_KEY'])
   expect(
     getRouteCredentialValue('apismart', {
@@ -316,7 +327,7 @@ test('route credential discovery reads OPENAI_API_KEYS before singular fallback'
     resolveRouteCredentialValue({
       baseUrl: 'https://api.openai.com/v1',
       processEnv: {
-        CLAUDE_CODE_USE_OPENAI: '1',
+        OPENCLAUDE_USE_OPENAI: '1',
         OPENAI_API_KEYS: 'sk-openai-a,sk-openai-b',
       },
     }),
@@ -343,7 +354,7 @@ test('route credential discovery ignores placeholder OpenAI credentials', () => 
     resolveRouteCredentialValue({
       baseUrl: 'https://api.openai.com/v1',
       processEnv: {
-        CLAUDE_CODE_USE_OPENAI: '1',
+        OPENCLAUDE_USE_OPENAI: '1',
         OPENAI_API_KEYS: 'SUA_CHAVE',
         OPENAI_API_KEY: 'SUA_CHAVE',
       },
@@ -409,13 +420,13 @@ test('active Z.AI profiles honor the Coding Plan endpoint boundary', () => {
 
   expect(
     resolveActiveRouteIdFromEnv(
-      { CLAUDE_CODE_USE_OPENAI: '1', OPENAI_BASE_URL: codingPlanUrl },
+      { OPENCLAUDE_USE_OPENAI: '1', OPENAI_BASE_URL: codingPlanUrl },
       { activeProfileProvider: 'zai', activeProfileBaseUrl: codingPlanUrl },
     ),
   ).toBe('zai')
   expect(
     resolveActiveRouteIdFromEnv(
-      { CLAUDE_CODE_USE_OPENAI: '1', OPENAI_BASE_URL: generalUrl },
+      { OPENCLAUDE_USE_OPENAI: '1', OPENAI_BASE_URL: generalUrl },
       { activeProfileProvider: 'zai', activeProfileBaseUrl: generalUrl },
     ),
   ).toBe('custom')
@@ -423,7 +434,7 @@ test('active Z.AI profiles honor the Coding Plan endpoint boundary', () => {
     expect(
       resolveActiveRouteIdFromEnv(
         {
-          CLAUDE_CODE_USE_OPENAI: '1',
+          OPENCLAUDE_USE_OPENAI: '1',
           OPENAI_BASE_URL: invalidPrimary,
           OPENAI_API_BASE: generalUrl,
         },
@@ -433,19 +444,19 @@ test('active Z.AI profiles honor the Coding Plan endpoint boundary', () => {
   }
   expect(
     resolveActiveRouteIdFromEnv(
-      { CLAUDE_CODE_USE_OPENAI: '1', OPENAI_BASE_URL: generalUrl },
+      { OPENCLAUDE_USE_OPENAI: '1', OPENAI_BASE_URL: generalUrl },
       { activeProfileProvider: 'zai', activeProfileBaseUrl: codingPlanUrl },
     ),
   ).toBe('custom')
   expect(
     resolveActiveRouteIdFromEnv(
-      { CLAUDE_CODE_USE_OPENAI: '1', OPENAI_BASE_URL: customUrl },
+      { OPENCLAUDE_USE_OPENAI: '1', OPENAI_BASE_URL: customUrl },
       { activeProfileProvider: 'zai', activeProfileBaseUrl: codingPlanUrl },
     ),
   ).toBe('custom')
   expect(
     resolveActiveRouteIdFromEnv(
-      { CLAUDE_CODE_USE_OPENAI: '1' },
+      { OPENCLAUDE_USE_OPENAI: '1' },
       { activeProfileProvider: 'zai' },
     ),
   ).toBe('zai')
@@ -505,6 +516,156 @@ test('isCanonicalApismartInferenceBaseUrl requires the exact /v1 inference path'
   expect(isApismartBaseUrl('https://gw.apismart.ai')).toBe(true)
 })
 
+test('isCanonicalRequestyInferenceBaseUrl accepts only the https /v1 hosts', () => {
+  for (const baseUrl of [
+    'https://router.requesty.ai/v1',
+    'https://router.requesty.ai/v1/',
+    'https://router.eu.requesty.ai/v1',
+    'https://router.us.requesty.ai/v1',
+    'https://router.ap.requesty.ai/v1',
+  ]) {
+    expect(isCanonicalRequestyInferenceBaseUrl(baseUrl)).toBe(true)
+  }
+
+  for (const baseUrl of [
+    undefined,
+    '',
+    'not a url',
+    'http://router.requesty.ai/v1',
+    'https://router.requesty.ai:8443/v1',
+    'https://user:pass@router.requesty.ai/v1',
+    'https://router.requesty.ai/v1?x=1',
+    'https://router.requesty.ai/v1#fragment',
+    'https://router.requesty.ai',
+    'https://router.requesty.ai/v1/models',
+    'https://router.requesty.ai.evil.example/v1',
+    'https://evil-router.requesty.ai/v1',
+    'https://requesty.ai/v1',
+  ]) {
+    expect(isCanonicalRequestyInferenceBaseUrl(baseUrl)).toBe(false)
+  }
+})
+
+test('Requesty regional hosts resolve to the requesty route', () => {
+  expect(resolveRouteIdFromBaseUrl('https://router.requesty.ai/v1')).toBe(
+    'requesty',
+  )
+  expect(resolveRouteIdFromBaseUrl('https://router.eu.requesty.ai/v1')).toBe(
+    'requesty',
+  )
+  expect(
+    resolveRouteIdFromBaseUrl('https://router.requesty.ai.evil.example/v1'),
+  ).toBe(null)
+})
+
+test('Requesty credential is limited to the canonical inference base URLs', () => {
+  const processEnv = {
+    REQUESTY_API_KEY: 'requesty-secret',
+    OPENAI_API_KEY: 'sk-openai-fallback',
+  }
+
+  expect(
+    resolveRouteCredentialValue({
+      routeId: 'requesty',
+      baseUrl: 'https://router.eu.requesty.ai/v1',
+      processEnv,
+    }),
+  ).toBe('requesty-secret')
+  expect(
+    resolveRouteCredentialValue({
+      routeId: 'requesty',
+      baseUrl: 'https://router.requesty.ai/v1',
+      processEnv: { OPENAI_API_KEY: 'sk-openai-fallback' },
+    }),
+  ).toBe('sk-openai-fallback')
+  expect(
+    resolveRouteCredentialValue({
+      routeId: 'requesty',
+      baseUrl: 'http://router.requesty.ai/v1',
+      processEnv,
+    }),
+  ).toBeUndefined()
+  expect(
+    resolveRouteCredentialValue({
+      routeId: 'requesty',
+      baseUrl: 'https://router.requesty.ai/v1/models',
+      processEnv,
+    }),
+  ).toBeUndefined()
+})
+
+test('isCanonicalStraitlyInferenceBaseUrl accepts only https://api.straitly.ai/v1', () => {
+  for (const baseUrl of [
+    'https://api.straitly.ai/v1',
+    'https://api.straitly.ai/v1/',
+  ]) {
+    expect(isCanonicalStraitlyInferenceBaseUrl(baseUrl)).toBe(true)
+  }
+
+  for (const baseUrl of [
+    undefined,
+    '',
+    'not a url',
+    'http://api.straitly.ai/v1',
+    'https://api.straitly.ai:8443/v1',
+    'https://user:pass@api.straitly.ai/v1',
+    'https://api.straitly.ai/v1?x=1',
+    'https://api.straitly.ai/v1#fragment',
+    'https://api.straitly.ai',
+    'https://api.straitly.ai/v1/models',
+    'https://api.straitly.ai.evil.example/v1',
+    'https://evil-api.straitly.ai/v1',
+    'https://straitly.ai/v1',
+  ]) {
+    expect(isCanonicalStraitlyInferenceBaseUrl(baseUrl)).toBe(false)
+  }
+})
+
+test('Straitly host resolves to the straitly route', () => {
+  expect(resolveRouteIdFromBaseUrl('https://api.straitly.ai/v1')).toBe(
+    'straitly',
+  )
+  expect(
+    resolveRouteIdFromBaseUrl('https://api.straitly.ai.evil.example/v1'),
+  ).toBe(null)
+})
+
+test('Straitly credential is limited to the canonical inference base URL', () => {
+  const processEnv = {
+    STRAITLY_API_KEY: 'straitly-secret',
+    OPENAI_API_KEY: 'sk-openai-fallback',
+  }
+
+  expect(
+    resolveRouteCredentialValue({
+      routeId: 'straitly',
+      baseUrl: 'https://api.straitly.ai/v1',
+      processEnv,
+    }),
+  ).toBe('straitly-secret')
+  expect(
+    resolveRouteCredentialValue({
+      routeId: 'straitly',
+      baseUrl: 'https://api.straitly.ai/v1',
+      processEnv: { OPENAI_API_KEY: 'sk-openai-fallback' },
+    }),
+  ).toBe('sk-openai-fallback')
+  expect(
+    resolveRouteCredentialValue({
+      routeId: 'straitly',
+      baseUrl: 'http://api.straitly.ai/v1',
+      processEnv,
+    }),
+  ).toBeUndefined()
+  expect(
+    resolveRouteCredentialValue({
+      routeId: 'straitly',
+      baseUrl: 'https://api.straitly.ai/v1/models',
+      processEnv,
+    }),
+  ).toBeUndefined()
+})
+
 test('AI/ML API route credential discovery ignores placeholder dedicated key', () => {
   expect(
     resolveRouteCredentialValue({
@@ -558,7 +719,7 @@ test('resolveActiveRouteIdFromEnv does not claim cloudflare for a retargeted clo
   const gatewayUrl = 'https://gateway.ai.cloudflare.com/v1/abc/gw/openai'
   expect(
     resolveActiveRouteIdFromEnv(
-      { CLAUDE_CODE_USE_OPENAI: '1', OPENAI_BASE_URL: gatewayUrl },
+      { OPENCLAUDE_USE_OPENAI: '1', OPENAI_BASE_URL: gatewayUrl },
       { activeProfileProvider: 'cloudflare', activeProfileBaseUrl: gatewayUrl },
     ),
   ).toBe('custom')
@@ -566,7 +727,7 @@ test('resolveActiveRouteIdFromEnv does not claim cloudflare for a retargeted clo
   const restUrl = 'https://api.cloudflare.com/client/v4/user/tokens/verify'
   expect(
     resolveActiveRouteIdFromEnv(
-      { CLAUDE_CODE_USE_OPENAI: '1', OPENAI_BASE_URL: restUrl },
+      { OPENCLAUDE_USE_OPENAI: '1', OPENAI_BASE_URL: restUrl },
       { activeProfileProvider: 'cloudflare', activeProfileBaseUrl: restUrl },
     ),
   ).toBe('custom')
@@ -579,7 +740,7 @@ test('resolveActiveRouteIdFromEnv still resolves cloudflare for a real Workers A
     'https://api.cloudflare.com/client/v4/accounts/real123/ai/v1'
   expect(
     resolveActiveRouteIdFromEnv(
-      { CLAUDE_CODE_USE_OPENAI: '1' },
+      { OPENCLAUDE_USE_OPENAI: '1' },
       {
         activeProfileProvider: 'cloudflare',
         activeProfileBaseUrl: workersUrl,
@@ -594,6 +755,24 @@ test('Xiaomi MiMo route metadata uses official OpenAI-compatible defaults', () =
   expect(resolveRouteIdFromBaseUrl('https://api.xiaomimimo.com/v1')).toBe('xiaomi-mimo')
   expect(resolveRouteIdFromBaseUrl('https://api.xiaomimimo.com/v1/chat/completions')).toBe('xiaomi-mimo')
   expect(resolveRouteIdFromBaseUrl('https://api.mimo-v2.com/v1')).toBe('xiaomi-mimo')
+})
+
+test('resolveActiveRouteIdFromEnv resolves gemini-vertex when OPENCLAUDE_USE_GEMINI_VERTEX is enabled', () => {
+  expect(
+    resolveActiveRouteIdFromEnv({
+      OPENCLAUDE_USE_GEMINI_VERTEX: '1',
+    }),
+  ).toBe('gemini-vertex')
+})
+
+test('resolveActiveRouteIdFromEnv gives gemini-vertex precedence over gemini and vertex flags', () => {
+  expect(
+    resolveActiveRouteIdFromEnv({
+      OPENCLAUDE_USE_GEMINI_VERTEX: '1',
+      OPENCLAUDE_USE_GEMINI: '1',
+      OPENCLAUDE_USE_VERTEX: '1',
+    }),
+  ).toBe('gemini-vertex')
 })
 
 test('resolveActiveRouteIdFromEnv treats Xiaomi MiMo credential-only env as Xiaomi MiMo', () => {
@@ -618,6 +797,16 @@ test('resolveActiveRouteIdFromEnv treats Anthropic-compatible MiniMax profile en
       ANTHROPIC_BASE_URL: 'https://api.minimax.io/anthropic',
       ANTHROPIC_API_KEY: 'minimax-key',
       ANTHROPIC_MODEL: 'MiniMax-M2.7',
+    }),
+  ).toBe('minimax')
+})
+
+test('resolveActiveRouteIdFromEnv recognizes the mainland China MiniMax endpoint', () => {
+  expect(
+    resolveActiveRouteIdFromEnv({
+      ANTHROPIC_BASE_URL: 'https://api.minimaxi.com/anthropic',
+      ANTHROPIC_API_KEY: 'minimax-key',
+      ANTHROPIC_MODEL: 'MiniMax-M3',
     }),
   ).toBe('minimax')
 })
@@ -715,7 +904,7 @@ test('resolveActiveRouteIdFromEnv prefers ApiSmart over AI/ML API when both dedi
 test('resolveActiveRouteIdFromEnv refines generic OpenAI profile by ApiSmart base URL', () => {
   expect(
     resolveActiveRouteIdFromEnv({
-      CLAUDE_CODE_USE_OPENAI: '1',
+      OPENCLAUDE_USE_OPENAI: '1',
       OPENAI_API_KEY: 'sk-openai-generic',
       OPENAI_BASE_URL: 'https://gw.apismart.ai/v1',
     }),
@@ -726,7 +915,7 @@ test('resolveActiveRouteIdFromEnv does not retain ApiSmart identity for a retarg
   const baseUrl = 'https://proxy.example/v1'
   expect(
     resolveActiveRouteIdFromEnv(
-      { CLAUDE_CODE_USE_OPENAI: '1', OPENAI_BASE_URL: baseUrl },
+      { OPENCLAUDE_USE_OPENAI: '1', OPENAI_BASE_URL: baseUrl },
       { activeProfileProvider: 'apismart', activeProfileBaseUrl: baseUrl },
     ),
   ).toBe('custom')
@@ -766,7 +955,7 @@ test('resolveActiveRouteIdFromEnv keeps explicit OpenAI mode compatible with AI/
   expect(
     resolveActiveRouteIdFromEnv({
       AIMLAPI_API_KEY: 'aimlapi-key',
-      CLAUDE_CODE_USE_OPENAI: '1',
+      OPENCLAUDE_USE_OPENAI: '1',
     }),
   ).toBe('aimlapi')
 })
@@ -775,7 +964,7 @@ test('resolveActiveRouteIdFromEnv keeps explicit OpenAI mode compatible with Api
   expect(
     resolveActiveRouteIdFromEnv({
       APISMART_API_KEY: 'apismart-key',
-      CLAUDE_CODE_USE_OPENAI: '1',
+      OPENCLAUDE_USE_OPENAI: '1',
     }),
   ).toBe('apismart')
 })
@@ -794,7 +983,7 @@ test('resolveActiveRouteIdFromEnv keeps an explicit non-OpenAI provider over AI/
   expect(
     resolveActiveRouteIdFromEnv({
       AIMLAPI_API_KEY: 'aimlapi-key',
-      CLAUDE_CODE_USE_GEMINI: '1',
+      OPENCLAUDE_USE_GEMINI: '1',
     }),
   ).toBe('gemini')
 })
@@ -844,7 +1033,7 @@ test('resolveActiveRouteIdFromEnv prefers xAI when env-only keys compete', () =>
 test('resolveActiveRouteIdFromEnv lets explicit MiniMax model beat ambient OpenAI-compatible env', () => {
   expect(
     resolveActiveRouteIdFromEnv({
-      CLAUDE_CODE_USE_OPENAI: '1',
+      OPENCLAUDE_USE_OPENAI: '1',
       OPENAI_API_KEY: 'openai-key',
       XAI_API_KEY: 'xai-key',
       MINIMAX_API_KEY: 'minimax-key',
@@ -856,7 +1045,7 @@ test('resolveActiveRouteIdFromEnv lets explicit MiniMax model beat ambient OpenA
 test('resolveActiveRouteIdFromEnv does not use MiniMax when OpenAI base conflicts', () => {
   expect(
     resolveActiveRouteIdFromEnv({
-      CLAUDE_CODE_USE_OPENAI: '1',
+      OPENCLAUDE_USE_OPENAI: '1',
       OPENAI_API_KEY: 'openai-key',
       MINIMAX_API_KEY: 'minimax-key',
       OPENAI_BASE_URL: 'https://api.openai.com/v1',
@@ -901,8 +1090,8 @@ test.each([
     expect(
       resolveActiveRouteIdFromEnv(
         {
-          CLAUDE_CODE_USE_OPENAI: '1',
-          CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED: '1',
+          OPENCLAUDE_USE_OPENAI: '1',
+          OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED: '1',
           OPENAI_BASE_URL: baseUrl,
           OPENAI_MODEL: model,
         },
@@ -916,7 +1105,7 @@ test('resolveActiveRouteIdFromEnv refines generic OpenAI profile by ClinePass ba
   expect(
     resolveActiveRouteIdFromEnv(
       {
-        CLAUDE_CODE_USE_OPENAI: '1',
+        OPENCLAUDE_USE_OPENAI: '1',
         OPENAI_BASE_URL: 'https://api.cline.bot/api/v1',
         OPENAI_MODEL: 'cline-pass/deepseek-v4-flash',
       },
@@ -934,7 +1123,7 @@ test('resolveActiveRouteIdFromEnv resolves ClinePass profile provider without en
   ).toBe('clinepass')
 })
 
-test('resolveActiveRouteIdFromEnv resolves ClinePass profile provider without CLAUDE_CODE_USE_OPENAI', () => {
+test('resolveActiveRouteIdFromEnv resolves ClinePass profile provider without OPENCLAUDE_USE_OPENAI', () => {
   expect(
     resolveActiveRouteIdFromEnv(
       {
@@ -983,7 +1172,7 @@ test('resolveActiveRouteIdFromEnv resolves openai profile provider via ClinePass
   expect(
     resolveActiveRouteIdFromEnv(
       {
-        CLAUDE_CODE_USE_OPENAI: '1',
+        OPENCLAUDE_USE_OPENAI: '1',
       },
       {
         activeProfileProvider: 'openai',
@@ -997,7 +1186,7 @@ test('resolveActiveRouteIdFromEnv lets explicit OPENAI_BASE_URL override saved C
   expect(
     resolveActiveRouteIdFromEnv(
       {
-        CLAUDE_CODE_USE_OPENAI: '1',
+        OPENCLAUDE_USE_OPENAI: '1',
         OPENAI_BASE_URL: 'https://openrouter.ai/api/v1',
       },
       {
@@ -1009,7 +1198,7 @@ test('resolveActiveRouteIdFromEnv lets explicit OPENAI_BASE_URL override saved C
   expect(
     resolveActiveRouteIdFromEnv(
       {
-        CLAUDE_CODE_USE_OPENAI: '1',
+        OPENCLAUDE_USE_OPENAI: '1',
         OPENAI_BASE_URL: 'https://proxy.example.test/v1',
       },
       {
@@ -1062,7 +1251,7 @@ test('resolveActiveRouteIdFromEnv does not infer Near AI with explicit provider 
     resolveActiveRouteIdFromEnv({
       NEARAI_API_KEY: 'nearai-key',
       OPENAI_API_KEY: 'openai-key',
-      CLAUDE_CODE_USE_GEMINI: '1',
+      OPENCLAUDE_USE_GEMINI: '1',
     }),
   ).toBe('gemini')
 })
@@ -1204,7 +1393,7 @@ test('resolveActiveRouteIdFromEnv does not infer Concentrate with a conflicting 
 test('resolveActiveRouteIdFromEnv does not infer Concentrate from a same-host noncanonical base URL', () => {
   expect(
     resolveActiveRouteIdFromEnv({
-      CLAUDE_CODE_USE_OPENAI: '1',
+      OPENCLAUDE_USE_OPENAI: '1',
       OPENAI_BASE_URL: 'https://api.concentrate.ai/staging/v1',
     }),
   ).toBe('custom')
@@ -1214,19 +1403,28 @@ test('resolveActiveRouteIdFromEnv keeps an explicit non-OpenAI provider over Con
   expect(
     resolveActiveRouteIdFromEnv({
       CONCENTRATE_API_KEY: 'concentrate-key',
-      CLAUDE_CODE_USE_GEMINI: '1',
+      OPENCLAUDE_USE_GEMINI: '1',
     }),
   ).toBe('gemini')
 })
 
 test('resolveActiveRouteIdFromEnv honors an explicit OpenAI opt-out over Concentrate', () => {
-  expect(resolveActiveRouteIdFromEnv({ CLAUDE_CODE_USE_OPENAI: '0', CONCENTRATE_API_KEY: 'concentrate-key' })).not.toBe('concentrate')
+  expect(resolveActiveRouteIdFromEnv({ OPENCLAUDE_USE_OPENAI: '0', CONCENTRATE_API_KEY: 'concentrate-key' })).not.toBe('concentrate')
+})
+
+test('resolveActiveRouteIdFromEnv honors an explicit OpenAI opt-out over API Route', () => {
+  expect(
+    resolveActiveRouteIdFromEnv({
+      OPENCLAUDE_USE_OPENAI: '0',
+      API_ROUTE_API_KEY: 'api-route-key',
+    }),
+  ).not.toBe('api-route')
 })
 
 test('resolveActiveRouteIdFromEnv refines generic OpenAI profile by Concentrate base URL', () => {
   expect(
     resolveActiveRouteIdFromEnv({
-      CLAUDE_CODE_USE_OPENAI: '1',
+      OPENCLAUDE_USE_OPENAI: '1',
       OPENAI_BASE_URL: 'https://api.concentrate.ai/v1',
     }),
   ).toBe('concentrate')
@@ -1254,10 +1452,93 @@ test('getRouteCredentialEnvVars supports documented generic OpenAI Concentrate s
 test('resolveActiveRouteIdFromEnv does not let a stale Concentrate model override generic OpenAI', () => {
   expect(
     resolveActiveRouteIdFromEnv({
-      CLAUDE_CODE_USE_OPENAI: '1',
+      OPENCLAUDE_USE_OPENAI: '1',
       OPENAI_BASE_URL: 'https://api.openai.com/v1',
       OPENAI_API_KEY: 'generic-openai-key',
       CONCENTRATE_MODEL: 'deepseek-v4-flash-0731',
     }),
   ).toBe('openai')
+})
+
+test('rapid-mlx does not globally claim port 8000 from generic or vLLM URLs', () => {
+  expect(resolveRouteIdFromBaseUrl('http://localhost:8000/v1')).toBeNull()
+  expect(resolveRouteIdFromBaseUrl('http://127.0.0.1:8000/v1')).toBeNull()
+  expect(
+    resolveRouteIdFromBaseUrl('http://localhost:8000/v1', {
+      requireDiscovery: true,
+    }),
+  ).toBeNull()
+
+  expect(
+    resolveActiveRouteIdFromEnv({
+      OPENCLAUDE_USE_OPENAI: '1',
+      OPENAI_BASE_URL: 'http://localhost:8000/v1',
+    }),
+  ).toBe('custom')
+  expect(
+    resolveActiveRouteIdFromEnv(
+      {
+        OPENCLAUDE_USE_OPENAI: '1',
+        OPENAI_BASE_URL: 'http://localhost:8000/v1',
+      },
+      {
+        activeProfileProvider: 'custom',
+        activeProfileBaseUrl: 'http://localhost:8000/v1',
+      },
+    ),
+  ).toBe('custom')
+})
+
+test('resolveActiveRouteIdFromEnv honors explicit rapid-mlx selection without overriding other URLs', () => {
+  expect(
+    resolveActiveRouteIdFromEnv({
+      OPENCLAUDE_USE_OPENAI: '1',
+      OPENAI_BASE_URL: 'http://localhost:8000/v1',
+      OPENCLAUDE_PROVIDER_ROUTE_ID: 'rapid-mlx',
+    }),
+  ).toBe('rapid-mlx')
+
+  expect(
+    resolveActiveRouteIdFromEnv(
+      {
+        OPENCLAUDE_USE_OPENAI: '1',
+        OPENAI_BASE_URL: 'http://localhost:8000/v1',
+      },
+      {
+        activeProfileProvider: 'rapid-mlx',
+        activeProfileBaseUrl: 'http://localhost:8000/v1',
+      },
+    ),
+  ).toBe('rapid-mlx')
+
+  // An explicit shell URL override away from the saved rapid-mlx profile falls back to custom/matched route.
+  expect(
+    resolveActiveRouteIdFromEnv(
+      {
+        OPENCLAUDE_USE_OPENAI: '1',
+        OPENAI_BASE_URL: 'http://localhost:9000/v1',
+      },
+      {
+        activeProfileProvider: 'rapid-mlx',
+        activeProfileBaseUrl: 'http://localhost:8000/v1',
+      },
+    ),
+  ).toBe('custom')
+
+  expect(
+    resolveActiveRouteIdFromEnv({
+      OPENCLAUDE_USE_OPENAI: '1',
+      OPENAI_BASE_URL: 'https://openrouter.ai/api/v1',
+      OPENCLAUDE_PROVIDER_ROUTE_ID: 'rapid-mlx',
+    }),
+  ).toBe('openrouter')
+
+  // Explicit OpenAI opt-out still wins over a stamped rapid-mlx route id.
+  expect(
+    resolveActiveRouteIdFromEnv({
+      OPENCLAUDE_USE_OPENAI: '0',
+      OPENAI_BASE_URL: 'http://localhost:8000/v1',
+      OPENCLAUDE_PROVIDER_ROUTE_ID: 'rapid-mlx',
+    }),
+  ).toBe('anthropic')
 })

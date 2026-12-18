@@ -19,6 +19,7 @@ import {
 } from './registry.js'
 import {
   getRouteDescriptor,
+  isAzureStyleBaseUrl,
   isCanonicalXaiInferenceBaseUrl,
   resolveRouteCredentialValue,
   resolveActiveRouteIdFromEnv,
@@ -55,7 +56,7 @@ function normalizeModelApiName(
   return baseModel ? baseModel.toLowerCase() : null
 }
 
-function getBaseModelApiName(value: string | undefined): string | null {
+export function getBaseModelApiName(value: string | undefined): string | null {
   const trimmed = value?.trim()
   if (!trimmed) {
     return null
@@ -318,16 +319,28 @@ export function resolveOpenAIShimRuntimeContext(options?: {
       : null
   const effectiveBaseUrl =
     options?.baseUrl ?? runtimeEnv.OPENAI_BASE_URL ?? runtimeEnv.OPENAI_API_BASE
+  const staticEntry = findCatalogEntryForApiName(
+    routeId, options?.model, runtimeEnv, options?.baseUrl,
+  )
+  // Hybrid routes may only learn a model's transport contract through
+  // discovery (e.g. OpenCode Go's `/messages` models). Fall back to the cached
+  // discovered entry so those overrides reach request planning too, not just
+  // runtime limits. Keep the static entry separate: the name-based GLM shim
+  // inference deliberately skips catalog-backed models, and a discovered row
+  // without transport overrides must not silently drop that inferred shim.
   const catalogEntry =
-    descriptor && routeId
-      ? getCatalogEntryForModel(routeId, options?.model)
-      : null
+    staticEntry ??
+    (descriptor && routeId
+      ? findCachedCatalogEntryForApiName(routeId, options?.model, runtimeEnv, {
+          includeStale: true,
+        })
+      : null)
   const inferredConfig =
     options?.treatAsLocal === true
       ? {
           maxTokensField: 'max_tokens' as const,
         }
-      : inferRemoteModelOpenAIShimConfig(options?.model, catalogEntry)
+      : inferRemoteModelOpenAIShimConfig(options?.model, staticEntry)
 
   return {
     routeId,
@@ -448,18 +461,39 @@ function findModelDescriptorForApiName(
 function findCatalogEntryForApiName(
   routeId: string | null,
   modelApiName: string | undefined,
+  runtimeEnv: NodeJS.ProcessEnv,
+  explicitBaseUrl?: string,
 ): ModelCatalogEntry | null {
-  if (!routeId || routeId === 'anthropic') {
-    return null
-  }
+  const entry = routeId && routeId !== 'anthropic'
+    ? getCatalogEntryForModel(routeId, modelApiName)
+    : null
+  if (entry || !modelApiName) return entry
 
-  return getCatalogEntryForModel(routeId, modelApiName)
+  // Explicit requests can inherit a native parent. Only consult its override
+  // URL in that case, never ambient OpenAI settings from another profile.
+  const nativeOverride = routeId === 'anthropic' && !!explicitBaseUrl
+  const baseUrl = explicitBaseUrl ?? (runtimeEnv.OPENAI_BASE_URL?.trim() || runtimeEnv.OPENAI_API_BASE)
+  // Azure deployments named after an API model can borrow its catalog
+  // contract without changing route identity, endpoint or credentials.
+  if (
+    (routeId === 'custom' || routeId === 'azure-openai' || routeId === null || nativeOverride) &&
+    baseUrl &&
+    (isAzureStyleBaseUrl(baseUrl, runtimeEnv) ||
+      (nativeOverride && resolveRouteIdFromBaseUrl(baseUrl) === 'openai'))
+  ) {
+    const openAIEntry = getCatalogEntryForModel('openai', modelApiName)
+    if (getModelDescriptorForCatalogEntry(openAIEntry)?.runtimeMetadataScope === 'catalog') {
+      return openAIEntry
+    }
+  }
+  return null
 }
 
 function findCachedCatalogEntryForApiName(
   routeId: string | null,
   modelApiName: string | undefined,
   runtimeEnv: NodeJS.ProcessEnv,
+  options?: { includeStale?: boolean },
 ): ModelCatalogEntry | null {
   const normalizedModel = normalizeModelApiName(modelApiName)
   if (!routeId || routeId === 'anthropic' || !normalizedModel) {
@@ -485,12 +519,15 @@ function findCachedCatalogEntryForApiName(
     cacheIdentity = getXaiDiscoveryCacheIdentity(credentials) ?? apiKey
   }
   const cacheKey = getDiscoveryCacheKey(routeId, {
+    processEnv: runtimeEnv,
     baseUrl,
     apiKey,
     cacheKey: cacheIdentity,
     headers: parseCustomHeadersEnv(runtimeEnv.ANTHROPIC_CUSTOM_HEADERS),
   })
-  const cached = getCachedModelsSync(cacheKey, getDiscoveryCacheTtlMs(routeId))
+  const cached = getCachedModelsSync(cacheKey, getDiscoveryCacheTtlMs(routeId), {
+    includeStale: options?.includeStale === true,
+  })
 
   return (
     cached?.models.find(entry =>
@@ -499,6 +536,14 @@ function findCachedCatalogEntryForApiName(
   )
 }
 
+export type ModelContextWindowSource =
+  | 'env-exact'
+  | 'route-catalog'
+  | 'env-prefix'
+  | 'model-limits'
+  | 'discovery'
+  | 'model-descriptor'
+
 export function resolveModelRuntimeLimits(options: {
   model: string
   processEnv?: NodeJS.ProcessEnv
@@ -506,6 +551,22 @@ export function resolveModelRuntimeLimits(options: {
   activeProfileProvider?: string
   resolvedRouteId?: string | null
 }): ModelRuntimeLimits {
+  const { contextWindow, maxOutputTokens } =
+    resolveModelRuntimeLimitsWithSource(options)
+  return { contextWindow, maxOutputTokens }
+}
+
+/**
+ * Same resolution as resolveModelRuntimeLimits, also reporting which candidate
+ * supplied the context window (for diagnostics such as /ctx).
+ */
+export function resolveModelRuntimeLimitsWithSource(options: {
+  model: string
+  processEnv?: NodeJS.ProcessEnv
+  baseUrl?: string
+  activeProfileProvider?: string
+  resolvedRouteId?: string | null
+}): ModelRuntimeLimits & { contextWindowSource?: ModelContextWindowSource } {
   const processEnv = options.processEnv ?? process.env
   const runtimeEnv: NodeJS.ProcessEnv = { ...processEnv }
   if (options.baseUrl !== undefined) {
@@ -519,7 +580,9 @@ export function resolveModelRuntimeLimits(options: {
       activeProfileBaseUrl: options?.baseUrl,
     })
   const modelApiName = getBaseModelApiName(options.model) ?? options.model
-  const catalogEntry = findCatalogEntryForApiName(routeId, modelApiName)
+  const catalogEntry = findCatalogEntryForApiName(
+    routeId, modelApiName, runtimeEnv, options.baseUrl,
+  )
   const cachedCatalogEntry = findCachedCatalogEntryForApiName(
     routeId,
     modelApiName,
@@ -592,11 +655,14 @@ export function usesAnthropicNativeMessageFormat(options?: {
     | 'foundry'
     | 'openai'
     | 'gemini'
+    | 'gemini-vertex'
     | 'github'
     | 'codex'
     | 'nvidia-nim'
     | 'minimax'
     | 'mistral'
+    | 'xai'
+    | 'xiaomi-mimo'
 }): boolean {
   const processEnv = options?.processEnv ?? process.env
   const providerCategory = options?.providerCategory

@@ -24,6 +24,13 @@ import type { ThemeName } from './theme.js';
 import { getKnownProviderSecretEnvKeys, redactSecretSubstringsForDisplay, redactSecretValueForDisplay, sanitizeApiKey, type SecretValueSource } from './providerSecrets.js';
 import { redactPathForStatus, redactUrlForStatus } from './redaction.js';
 import {
+  geminiVertexAdcWillResolveProject,
+  getGeminiVertexLocation,
+  getGeminiVertexModel,
+  getGeminiVertexProjectId,
+  resolveGeminiVertexAuthMode,
+} from './geminiAuth.js';
+import {
   getRouteCredentialEnvVars,
   getRouteDefaultBaseUrl,
   getRouteDefaultModel,
@@ -44,6 +51,7 @@ const API_PROVIDER_LABELS: Partial<Record<APIProvider, string>> = {
   openai: 'OpenAI-compatible',
   codex: 'Codex',
   gemini: 'Google AI / Gemini',
+  'gemini-vertex': 'Google Vertex AI (Gemini)',
   github: 'GitHub Models',
   'nvidia-nim': 'NVIDIA NIM',
   minimax: 'MiniMax',
@@ -677,7 +685,7 @@ export function buildAPIProviderProperties(): Property[] {
       label: 'AWS region',
       value: getAWSRegion()
     });
-    if (isEnvTruthy(process.env.CLAUDE_CODE_SKIP_BEDROCK_AUTH)) {
+    if (isEnvTruthy(process.env.OPENCLAUDE_SKIP_BEDROCK_AUTH)) {
       properties.push({
         value: 'AWS auth skipped'
       });
@@ -700,7 +708,7 @@ export function buildAPIProviderProperties(): Property[] {
       label: 'Default region',
       value: getDefaultVertexRegion()
     });
-    if (isEnvTruthy(process.env.CLAUDE_CODE_SKIP_VERTEX_AUTH)) {
+    if (isEnvTruthy(process.env.OPENCLAUDE_SKIP_VERTEX_AUTH)) {
       properties.push({
         value: 'GCP auth skipped'
       });
@@ -719,7 +727,7 @@ export function buildAPIProviderProperties(): Property[] {
         value: foundryResource
       });
     }
-    if (isEnvTruthy(process.env.CLAUDE_CODE_SKIP_FOUNDRY_AUTH)) {
+    if (isEnvTruthy(process.env.OPENCLAUDE_SKIP_FOUNDRY_AUTH)) {
       properties.push({
         value: 'Microsoft Foundry auth skipped'
       });
@@ -773,6 +781,29 @@ export function buildAPIProviderProperties(): Property[] {
     pushRedactedUrlProperty(properties, 'Gemini base URL', geminiBaseUrl, secretSource);
     const geminiModel = process.env.GEMINI_MODEL;
     pushRedactedProperty(properties, 'Model', geminiModel, secretSource);
+  } else if (apiProvider === 'gemini-vertex') {
+    // Mirror the /provider summary's native Vertex endpoint/model display. By the
+    // time /status runs the explicit provider env has been applied to
+    // process.env, matching getAnthropicClient's env-only routing.
+    const location = getGeminiVertexLocation(process.env);
+    const project = getGeminiVertexProjectId(process.env);
+    // An explicit ADC credential lets the native client derive the project at
+    // runtime; show a neutral placeholder there instead of an actionable hint.
+    const projectSegment =
+      project ??
+      (geminiVertexAdcWillResolveProject(process.env)
+        ? '<ADC-resolved project>'
+        : '<set GEMINI_VERTEX_PROJECT>');
+    const endpoint = `https://aiplatform.googleapis.com/v1/projects/${projectSegment}/locations/${location}`;
+    pushRedactedUrlProperty(properties, 'Vertex endpoint', endpoint, secretSource);
+    pushRedactedProperty(properties, 'Model', getGeminiVertexModel(process.env), secretSource);
+    properties.push({
+      label: 'Credential',
+      value:
+        resolveGeminiVertexAuthMode(process.env) === 'access-token'
+          ? 'access token'
+          : 'Google ADC',
+    });
   } else if (apiProvider === 'mistral') {
     const mistralBaseUrl = process.env.MISTRAL_BASE_URL;
     pushRedactedUrlProperty(properties, 'Mistral base URL', mistralBaseUrl, secretSource);
@@ -789,13 +820,13 @@ export function buildAPIProviderProperties(): Property[] {
     });
   }
   if (mtlsConfig) {
-    if (mtlsConfig.cert && process.env.CLAUDE_CODE_CLIENT_CERT) {
+    if (mtlsConfig.cert && process.env.OPENCLAUDE_CLIENT_CERT) {
       properties.push({
         label: 'mTLS client cert',
-        value: redactPathForStatus(process.env.CLAUDE_CODE_CLIENT_CERT)
+        value: redactPathForStatus(process.env.OPENCLAUDE_CLIENT_CERT)
       });
     }
-    if (mtlsConfig.key && process.env.CLAUDE_CODE_CLIENT_KEY) {
+    if (mtlsConfig.key && process.env.OPENCLAUDE_CLIENT_KEY) {
       properties.push({
         label: 'mTLS client key',
         value: 'configured'

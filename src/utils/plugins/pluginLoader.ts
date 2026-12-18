@@ -32,6 +32,7 @@
  * - Error collection and reporting
  */
 
+import { createHash } from 'crypto'
 import {
   copyFile,
   readdir,
@@ -46,6 +47,7 @@ import {
 } from 'fs/promises'
 import memoize from 'lodash-es/memoize.js'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'path'
+import { Range, valid } from 'semver'
 import { getInlinePlugins } from '../../bootstrap/state.js'
 import {
   BUILTIN_MARKETPLACE_NAME,
@@ -74,13 +76,14 @@ import { gitExe } from '../git.js'
 import { lazySchema } from '../lazySchema.js'
 import { logError } from '../log.js'
 import { getSettings_DEPRECATED } from '../settings/settings.js'
+import { getPublicBuildVersion } from '../version.js'
 import {
   clearPluginSettingsBase,
   getPluginSettingsBase,
   resetSettingsCache,
   setPluginSettingsBase,
 } from '../settings/settingsCache.js'
-import type { HooksSettings } from '../settings/types.js'
+import type { HooksSettings, SettingsJson } from '../settings/types.js'
 import { SettingsSchema } from '../settings/types.js'
 import { jsonParse, jsonStringify } from '../slowOperations.js'
 import { getAddDirEnabledPlugins } from './addDirPluginSettings.js'
@@ -674,7 +677,7 @@ async function installFromGitHub(
     )
   }
   // Use HTTPS for CCR (no SSH keys), SSH for normal CLI
-  const gitUrl = isEnvTruthy(process.env.CLAUDE_CODE_REMOTE)
+  const gitUrl = isEnvTruthy(process.env.OPENCLAUDE_REMOTE)
     ? `https://github.com/${repo}.git`
     : `git@github.com:${repo}.git`
   return installFromGit(gitUrl, targetPath, ref, sha)
@@ -683,12 +686,12 @@ async function installFromGitHub(
 /**
  * Resolve a git-subdir `url` field to a clonable git URL.
  * Accepts GitHub owner/repo shorthand (converted to ssh or https depending on
- * CLAUDE_CODE_REMOTE) or any URL that passes validateGitUrl (https, http,
+ * OPENCLAUDE_REMOTE) or any URL that passes validateGitUrl (https, http,
  * file, git@ ssh).
  */
 function resolveGitSubdirUrl(url: string): string {
   if (/^[a-zA-Z0-9-_.]+\/[a-zA-Z0-9-_.]+$/.test(url)) {
-    return isEnvTruthy(process.env.CLAUDE_CODE_REMOTE)
+    return isEnvTruthy(process.env.OPENCLAUDE_REMOTE)
       ? `https://github.com/${url}.git`
       : `git@github.com:${url}.git`
   }
@@ -915,74 +918,12 @@ export function generateTemporaryCacheNameForPlugin(
 /**
  * Cache a plugin from an external source
  */
-export async function cachePlugin(
+async function readCachedManifest(
+  tempPath: string,
+  tempName: string,
   source: PluginSource,
-  options?: {
-    manifest?: PluginManifest
-  },
-): Promise<{ path: string; manifest: PluginManifest; gitCommitSha?: string }> {
-  const cachePath = getPluginCachePath()
-
-  await getFsImplementation().mkdir(cachePath)
-
-  const tempName = generateTemporaryCacheNameForPlugin(source)
-  const tempPath = join(cachePath, tempName)
-
-  let shouldCleanup = false
-  let gitCommitSha: string | undefined
-
-  try {
-    logForDebugging(
-      `Caching plugin from source: ${jsonStringify(source)} to temporary path ${tempPath}`,
-    )
-
-    shouldCleanup = true
-
-    if (typeof source === 'string') {
-      await installFromLocal(source, tempPath)
-    } else {
-      switch (source.source) {
-        case 'npm':
-          await installFromNpm(source.package, tempPath, {
-            registry: source.registry,
-            version: source.version,
-          })
-          break
-        case 'github':
-          await installFromGitHub(source.repo, tempPath, source.ref, source.sha)
-          break
-        case 'url':
-          await installFromGit(source.url, tempPath, source.ref, source.sha)
-          break
-        case 'git-subdir':
-          gitCommitSha = await installFromGitSubdir(
-            source.url,
-            tempPath,
-            source.path,
-            source.ref,
-            source.sha,
-          )
-          break
-        case 'pip':
-          throw new Error('Python package plugins are not yet supported')
-        default:
-          throw new Error(`Unsupported plugin source type`)
-      }
-    }
-  } catch (error) {
-    if (shouldCleanup && (await pathExists(tempPath))) {
-      logForDebugging(`Cleaning up failed installation at ${tempPath}`)
-      try {
-        await rm(tempPath, { recursive: true, force: true })
-      } catch (cleanupError) {
-        logForDebugging(`Failed to clean up installation: ${cleanupError}`, {
-          level: 'error',
-        })
-      }
-    }
-    throw error
-  }
-
+  manifestOption: PluginManifest | undefined,
+): Promise<PluginManifest> {
   const manifestPath = join(tempPath, '.claude-plugin', 'plugin.json')
   const legacyManifestPath = join(tempPath, 'plugin.json')
   let manifest: PluginManifest
@@ -1079,10 +1020,102 @@ export async function cachePlugin(
       )
     }
   } else {
-    manifest = options?.manifest || {
+    manifest = manifestOption || {
       name: tempName,
       description: `Plugin cached from ${typeof source === 'string' ? source : source.source}`,
     }
+  }
+  return manifest
+}
+
+export async function cachePlugin(
+  source: PluginSource,
+  options?: {
+    manifest?: PluginManifest
+  },
+): Promise<{ path: string; manifest: PluginManifest; gitCommitSha?: string }> {
+  const cachePath = getPluginCachePath()
+
+  await getFsImplementation().mkdir(cachePath)
+
+  const tempName = generateTemporaryCacheNameForPlugin(source)
+  const tempPath = join(cachePath, tempName)
+
+  let shouldCleanup = false
+  let gitCommitSha: string | undefined
+
+  const cleanupTempInstall = async () => {
+    if (shouldCleanup && (await pathExists(tempPath))) {
+      logForDebugging(`Cleaning up failed installation at ${tempPath}`)
+      try {
+        await rm(tempPath, { recursive: true, force: true })
+      } catch (cleanupError) {
+        logForDebugging(`Failed to clean up installation: ${cleanupError}`, {
+          level: 'error',
+        })
+      }
+    }
+  }
+
+  try {
+    logForDebugging(
+      `Caching plugin from source: ${jsonStringify(source)} to temporary path ${tempPath}`,
+    )
+
+    shouldCleanup = true
+
+    if (typeof source === 'string') {
+      await installFromLocal(source, tempPath)
+    } else {
+      switch (source.source) {
+        case 'npm':
+          await installFromNpm(source.package, tempPath, {
+            registry: source.registry,
+            version: source.version,
+          })
+          break
+        case 'github':
+          await installFromGitHub(source.repo, tempPath, source.ref, source.sha)
+          break
+        case 'url':
+          await installFromGit(source.url, tempPath, source.ref, source.sha)
+          break
+        case 'git-subdir':
+          gitCommitSha = await installFromGitSubdir(
+            source.url,
+            tempPath,
+            source.path,
+            source.ref,
+            source.sha,
+          )
+          break
+        case 'pip':
+          throw new Error('Python package plugins are not yet supported')
+        default:
+          throw new Error(`Unsupported plugin source type`)
+      }
+    }
+  } catch (error) {
+    await cleanupTempInstall()
+    throw error
+  }
+
+  let manifest: PluginManifest
+  try {
+    manifest = await readCachedManifest(
+      tempPath,
+      tempName,
+      source,
+      options?.manifest,
+    )
+    const enginesError = pluginEnginesIncompatibility(manifest)
+    if (enginesError) {
+      logForDebugging(enginesError, { level: 'error' })
+      throw new Error(enginesError)
+    }
+  } catch (error) {
+    await cleanupTempInstall()
+    throw error
   }
 
   const finalName = manifest.name.replace(/[^a-zA-Z0-9-_]/g, '-')
@@ -1128,6 +1161,43 @@ export async function cachePlugin(
  * }
  * ```
  */
+
+/**
+ * Returns a human-readable reason a plugin's manifest `engines` field
+ * excludes the running host version, or null when the plugin is compatible
+ * (including manifests with no engines or only unknown engine names).
+ * The upstream parity key is "claude-code"; its range is compared against
+ * the OpenClaude build version.
+ */
+export function pluginEnginesIncompatibility(
+  manifest: PluginManifest,
+  appVersion: string = getPublicBuildVersion(),
+): string | null {
+  const range = manifest.engines?.['claude-code']?.trim()
+  if (range === undefined || range === '*' || range.toLowerCase() === 'x') {
+    return null
+  }
+  const invalidRangeError = `Plugin ${manifest.name} declares an invalid claude-code engine range "${range}"`
+  // Range treats an empty alternative as unrestricted and strips build
+  // metadata before parsing. Check that metadata decorates a complete version.
+  if (
+    range.split('||').some(alternative => alternative.trim() === '') ||
+    range.split(/\|\||\s+/).some(token =>
+      token.includes('+') && !valid(token.replace(/^[<>=~^]+/, '')),
+    )
+  ) {
+    return invalidRangeError
+  }
+  try {
+    // Use one parser for admission and comparison on both Node and Bun.
+    if (new Range(range).test(appVersion)) {
+      return null
+    }
+  } catch {
+    return invalidRangeError
+  }
+  return `Plugin ${manifest.name} requires claude-code ${range} but the running version is ${appVersion}`
+}
 
 /**
  * Loads and validates a plugin manifest from a JSON file.
@@ -2063,16 +2133,18 @@ export function mergeHooksSettings(
  */
 async function loadPluginsFromMarketplaces({
   cacheOnly,
+  workspace,
 }: {
   cacheOnly: boolean
+  workspace?: { directory: string; settings: SettingsJson }
 }): Promise<{
   plugins: LoadedPlugin[]
   errors: PluginError[]
 }> {
-  const settings = getSettings_DEPRECATED()
+  const settings = workspace?.settings ?? getSettings_DEPRECATED()
   // Merge --add-dir plugins at lowest priority; standard settings win on conflict
   const enabledPlugins = {
-    ...getAddDirEnabledPlugins(),
+    ...(workspace === undefined && getAddDirEnabledPlugins()),
     ...(settings.enabledPlugins || {}),
   }
   const plugins: LoadedPlugin[] = []
@@ -2224,7 +2296,13 @@ async function loadPluginsFromMarketplaces({
       // installed_plugins.json records what's actually cached on disk
       // (version for the full loader's first-pass probe, installPath for
       // the cache-only loader's direct read).
-      const installEntry = installedPluginsData.plugins[pluginId]?.[0]
+      const installations = installedPluginsData.plugins[pluginId]
+      const installEntry = workspace === undefined
+        ? installations?.[0]
+        : installations?.find(entry => entry.scope === 'managed') ??
+          installations?.find(entry => entry.scope === 'local' && entry.projectPath === workspace.directory) ??
+          installations?.find(entry => entry.scope === 'project' && entry.projectPath === workspace.directory) ??
+          installations?.find(entry => entry.scope === 'user')
       return cacheOnly
         ? loadPluginFromMarketplaceEntryCacheOnly(
             result.entry,
@@ -2233,6 +2311,7 @@ async function loadPluginsFromMarketplaces({
             enabledValue === true,
             errors,
             installEntry?.installPath,
+            workspace?.directory,
           )
         : loadPluginFromMarketplaceEntry(
             result.entry,
@@ -2278,6 +2357,7 @@ async function loadPluginFromMarketplaceEntryCacheOnly(
   enabled: boolean,
   errorsOut: PluginError[],
   installPath: string | undefined,
+  workspaceDirectory?: string,
 ): Promise<LoadedPlugin | null> {
   let pluginPath: string
 
@@ -2318,8 +2398,11 @@ async function loadPluginFromMarketplaceEntryCacheOnly(
   // Zip cache extraction — must still happen in cacheOnly mode (invariant 4)
   if (isPluginZipCacheEnabled() && pluginPath.endsWith('.zip')) {
     const sessionDir = await getSessionPluginCachePath()
+    const workspaceCache = workspaceDirectory === undefined
+      ? sessionDir
+      : join(sessionDir, createHash('sha256').update(workspaceDirectory).digest('hex'))
     const extractDir = join(
-      sessionDir,
+      workspaceCache,
       pluginId.replace(/[^a-zA-Z0-9@\-_]/g, '-'),
     )
     try {
@@ -3156,6 +3239,20 @@ async function finishLoadingPluginFromPath(
     }
   }
 
+  // Engines compatibility is checked on the effective manifest: when the
+  // plugin ships no plugin.json, the marketplace entry stands in for the
+  // manifest above, and its engines field must apply too.
+  const enginesError = pluginEnginesIncompatibility(plugin.manifest)
+  if (enginesError) {
+    logForDebugging(enginesError, { level: 'error' })
+    errorsOut.push({
+      type: 'generic-error',
+      source: pluginId,
+      error: enginesError,
+    })
+    return null
+  }
+
   errorsOut.push(...errors)
   return plugin
 }
@@ -3208,6 +3305,16 @@ async function loadSessionOnlyPlugins(
       // Update source to use the actual plugin name from manifest
       plugin.source = `${plugin.name}@inline`
       plugin.repository = `${plugin.name}@inline`
+
+      const enginesError = pluginEnginesIncompatibility(plugin.manifest)
+      if (enginesError) {
+        errors.push({
+          type: 'generic-error',
+          source: plugin.source,
+          error: enginesError,
+        })
+        continue
+      }
 
       plugins.push(plugin)
       errors.push(...pluginErrors)
@@ -3403,7 +3510,7 @@ export const loadAllPlugins = memoize(async (): Promise<PluginLoadResult> => {
  * plugins. Use loadAllPlugins() in explicit refresh paths (/plugins,
  * refresh.ts, headlessPluginInstall) where fresh source is the intent.
  *
- * CLAUDE_CODE_SYNC_PLUGIN_INSTALL=1 delegates to the full loader — that
+ * OPENCLAUDE_SYNC_PLUGIN_INSTALL=1 delegates to the full loader — that
  * mode explicitly opts into blocking install before first query, and
  * main.tsx's getClaudeCodeMcpConfigs()/getInitialSettings().agent run
  * BEFORE runHeadless() can warm this cache. First-run CCR/headless has
@@ -3419,7 +3526,7 @@ export const loadAllPlugins = memoize(async (): Promise<PluginLoadResult> => {
  */
 export const loadAllPluginsCacheOnly = memoize(
   async (): Promise<PluginLoadResult> => {
-    if (isEnvTruthy(process.env.CLAUDE_CODE_SYNC_PLUGIN_INSTALL)) {
+    if (isEnvTruthy(process.env.OPENCLAUDE_SYNC_PLUGIN_INSTALL)) {
       return loadAllPlugins()
     }
     return assemblePluginLoadResult(() =>
@@ -3427,6 +3534,18 @@ export const loadAllPluginsCacheOnly = memoize(
     )
   },
 )
+
+/** Load plugin MCP providers for an explicitly selected workspace. The host
+ * caches its inventory, so this does not use the launch-session memo. */
+export function loadWorkspacePluginsCacheOnly(workspace: {
+  directory: string
+  settings: SettingsJson
+}): Promise<PluginLoadResult> {
+  return assemblePluginLoadResult(
+    () => loadPluginsFromMarketplaces({ cacheOnly: true, workspace }),
+    workspace.settings,
+  )
+}
 
 /**
  * Shared body of loadAllPlugins and loadAllPluginsCacheOnly.
@@ -3440,6 +3559,7 @@ async function assemblePluginLoadResult(
     plugins: LoadedPlugin[]
     errors: PluginError[]
   }>,
+  workspaceSettings?: SettingsJson,
 ): Promise<PluginLoadResult> {
   // Load marketplace plugins and session-only plugins in parallel.
   // getInlinePlugins() is a synchronous state read with no dependency on
@@ -3452,7 +3572,7 @@ async function assemblePluginLoadResult(
       : Promise.resolve({ plugins: [], errors: [] }),
   ])
   // 3. Load built-in plugins that ship with the CLI
-  const builtinResult = getBuiltinPlugins()
+  const builtinResult = getBuiltinPlugins(workspaceSettings)
 
   // Session plugins (--plugin-dir) override installed ones by name,
   // UNLESS the installed plugin is locked by managed settings
@@ -3484,7 +3604,7 @@ async function assemblePluginLoadResult(
   )
 
   // 3. Cache plugin settings for synchronous access by the settings cascade
-  cachePluginSettings(enabledPlugins)
+  if (workspaceSettings === undefined) cachePluginSettings(enabledPlugins)
 
   return {
     enabled: enabledPlugins,

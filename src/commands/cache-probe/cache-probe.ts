@@ -167,17 +167,17 @@ async function sendProbe(
       .filter(Boolean)
 
     if (isResponses) {
-      const eventLine = lines.find((l) => l.startsWith('event: '))
-      const dataLines = lines.filter((l) => l.startsWith('data: '))
+      const eventLine = lines.find((l) => l.startsWith('event:'))
+      const dataLines = lines.filter((l) => l.startsWith('data:'))
       if (!eventLine || !dataLines.length) continue
-      const event = eventLine.slice(7).trim()
+      const event = eventLine.slice(6).trim()
       if (
         event === 'response.completed' ||
         event === 'response.incomplete'
       ) {
         try {
           const data = JSON.parse(
-            dataLines.map((l) => l.slice(6)).join('\n'),
+            dataLines.map((l) => l.slice(5).replace(/^ /, '')).join('\n'),
           )
           usage = (data?.response?.usage as Record<string, unknown>) ?? null
           responseId = (data?.response?.id as string) ?? null
@@ -185,8 +185,8 @@ async function sendProbe(
       }
     } else {
       for (const line of lines) {
-        if (!line.startsWith('data: ')) continue
-        const raw = line.slice(6).trim()
+        if (!line.startsWith('data:')) continue
+        const raw = line.slice(5).trim()
         if (raw === '[DONE]') continue
         try {
           const data = JSON.parse(raw) as Record<string, unknown>
@@ -238,7 +238,7 @@ export const call: LocalCommandCall = async (args) => {
   const modelOverride = parts.find((p) => !p.startsWith('--')) || undefined
   const modelStr = modelOverride ?? getMainLoopModel()
   const request = resolveProviderRequest({ model: modelStr })
-  const isGithub = isEnvTruthy(process.env.CLAUDE_CODE_USE_GITHUB)
+  const isGithub = isEnvTruthy(process.env.OPENCLAUDE_USE_GITHUB)
 
   // Resolve API key the same way the active provider path does.
   if (isGithub) {

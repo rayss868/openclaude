@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, expect, test } from 'bun:test'
+import { afterAll, afterEach, beforeEach, expect, test } from 'bun:test'
 import { mock } from 'bun:test'
+import { snapshotEnv } from '../../test/envSnapshot.js'
 
 import { resetModelStringsForTestingOnly } from '../../bootstrap/state.js'
 import {
@@ -14,33 +15,45 @@ import {
 // loaded in the same `bun test` invocation. See `src/utils/user.test.ts` for
 // the canonical pattern; this is the same lesson as the 2026-04-30 mock-leak
 // note in lessons_learned.md.
-import * as actualProviderProfiles from '../providerProfiles.js'
-import * as actualProviders from './providers.js'
-import * as actualAuth from '../auth.js'
-import * as actualProviderConfig from '../../services/api/providerConfig.js'
-import * as actualSettings from '../settings/settings.js'
-import * as actualModelAllowlist from './modelAllowlist.js'
-import * as actualOllamaModels from './ollamaModels.js'
-import * as actualNvidiaModels from './nvidiaNimModels.js'
-import * as actualMiniMaxModels from './minimaxModels.js'
-import * as actualXiaomiModels from './xiaomi-mimoModels.js'
 import type { ModelOption } from './modelOptions.js'
 import type { ProviderProfile } from '../config.js'
 import type { SettingsJson } from '../settings/types.js'
 
-// Snapshot the real modules before any mock.module runs. bun live-repoints the
-// `actual*` namespaces to the active mock, so these plain-object copies are the
-// stable handle on the genuine implementations.
-const realProviderProfiles = { ...actualProviderProfiles }
-const realProviders = { ...actualProviders }
-const realAuth = { ...actualAuth }
-const realProviderConfig = { ...actualProviderConfig }
-const realSettings = { ...actualSettings }
-const realModelAllowlist = { ...actualModelAllowlist }
-const realOllamaModels = { ...actualOllamaModels }
-const realNvidiaModels = { ...actualNvidiaModels }
-const realMiniMaxModels = { ...actualMiniMaxModels }
-const realXiaomiModels = { ...actualXiaomiModels }
+const providerSpecifier = './providers.js'
+const realNonce = `${Date.now()}-${Math.random()}`
+const realProvidersForCleanup = {
+  ...await import(
+    `${providerSpecifier}?real=${realNonce}`
+  ),
+}
+
+// Snapshot the real modules with cache-busted imports before any mock.module
+// runs. bun live-repoints bare-import namespaces to the active mock, so these
+// plain-object copies bypass earlier mocks and keep the genuine implementations.
+const realProviderProfiles = { ...await import(`../providerProfiles.js?real=${realNonce}`) }
+const realProviders = realProvidersForCleanup
+const realAuth = { ...await import(`../auth.js?real=${realNonce}`) }
+const realProviderConfig = { ...await import(`../../services/api/providerConfig.js?real=${realNonce}`) }
+const realSettings = { ...await import(`../settings/settings.js?real=${realNonce}`) }
+const realModelAllowlist = { ...await import(`./modelAllowlist.js?real=${realNonce}`) }
+const realOllamaModels = { ...await import(`./ollamaModels.js?real=${realNonce}`) }
+const realNvidiaModels = { ...await import(`./nvidiaNimModels.js?real=${realNonce}`) }
+const realMiniMaxModels = { ...await import(`./minimaxModels.js?real=${realNonce}`) }
+const realXiaomiModels = { ...await import(`./xiaomi-mimoModels.js?real=${realNonce}`) }
+
+afterAll(() => {
+  mock.restore()
+  mock.module(providerSpecifier, () => realProvidersForCleanup)
+  mock.module('../providerProfiles.js', () => realProviderProfiles)
+  mock.module('../auth.js', () => realAuth)
+  mock.module('../../services/api/providerConfig.js', () => realProviderConfig)
+  mock.module('../settings/settings.js', () => realSettings)
+  mock.module('./modelAllowlist.js', () => realModelAllowlist)
+  mock.module('./ollamaModels.js', () => realOllamaModels)
+  mock.module('./nvidiaNimModels.js', () => realNvidiaModels)
+  mock.module('./minimaxModels.js', () => realMiniMaxModels)
+  mock.module('./xiaomi-mimoModels.js', () => realXiaomiModels)
+})
 
 // bun's mock.module is process-wide and mock.restore() does NOT undo it, so
 // per-test mocks installed in a harness would persist and leak into later
@@ -50,7 +63,7 @@ const realXiaomiModels = { ...actualXiaomiModels }
 // actively running. afterEach clears the flag, so the persisted mock becomes a
 // transparent passthrough for every other file. Same pattern as the
 // cross-spawn/file-suggestions leak fix (#1667).
-let activeProfilesOverride: Partial<typeof actualProviderProfiles> | null = null
+let activeProfilesOverride: Partial<typeof import('../providerProfiles.js')> | null = null
 // Overrides getAdditionalModelOptionsCacheScope (used by getModelOptions to pick
 // the openai-scope branch) only while a test sets it. Keeps the full
 // providerConfig surface so the persisted mock doesn't strip resolveProviderRequest
@@ -214,7 +227,7 @@ function buildProviderProfileFixture(
 }
 
 async function importFreshModelOptionsModule(
-  providerProfilesMock: Partial<typeof actualProviderProfiles>,
+  providerProfilesMock: Partial<typeof import('../providerProfiles.js')>,
 ) {
   activeProfilesOverride = providerProfilesMock
   const nonce = `${Date.now()}-${Math.random()}`
@@ -403,8 +416,8 @@ test('getModelOptionsBase: 3P path includes inactive profile options when env ap
     model: 'glm-5.1',
   })
 
-  const previousFlag = process.env.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED
-  process.env.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED = '1'
+  const previousFlag = process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED
+  process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED = '1'
   try {
     const { getModelOptions, parseSwitchProfileValue } =
       await importFreshModelOptionsModule({
@@ -426,9 +439,9 @@ test('getModelOptionsBase: 3P path includes inactive profile options when env ap
     })
   } finally {
     if (previousFlag === undefined) {
-      delete process.env.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED
+      delete process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED
     } else {
-      process.env.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED = previousFlag
+      process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED = previousFlag
     }
   }
 })
@@ -452,8 +465,8 @@ test('getModelOptionsBase: local OpenAI-compatible scope still appends inactive 
     model: 'glm-5.1',
   })
 
-  const previousFlag = process.env.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED
-  process.env.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED = '1'
+  const previousFlag = process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED
+  process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED = '1'
   // Force the local OpenAI-compatible branch by pinning the scope getter to
   // an `openai:` value (via the gated override installed at module load, which
   // keeps the rest of providerConfig real so it can't leak into other suites).
@@ -479,14 +492,14 @@ test('getModelOptionsBase: local OpenAI-compatible scope still appends inactive 
     })
   } finally {
     if (previousFlag === undefined) {
-      delete process.env.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED
+      delete process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED
     } else {
-      process.env.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED = previousFlag
+      process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED = previousFlag
     }
   }
 })
 
-test('getModelOptionsBase: active Ollama profile still surfaces inactive profile options', async () => {
+test.each(['llama3.2', 'minimax-m3.1-flash:cloud', 'minimax-m3:cloud', 'minimax-m2.7:cloud'])('getModelOptionsBase: active Ollama profile offers discovered %s and inactive profiles', async discoveredModel => {
   // Regression for #1164: the `isOllamaProvider()` early return ran before the
   // inactive-profile compute, so a user whose active profile is a local Ollama
   // endpoint only saw the Ollama models and lost the cross-profile switcher,
@@ -496,7 +509,7 @@ test('getModelOptionsBase: active Ollama profile still surfaces inactive profile
     id: 'profile_ollama',
     name: 'Local Ollama',
     baseUrl: 'http://localhost:11434/v1',
-    model: 'llama3.2',
+    model: 'qwen3:latest',
   })
   const inactive = buildProviderProfileFixture({
     id: 'profile_remote',
@@ -505,13 +518,13 @@ test('getModelOptionsBase: active Ollama profile still surfaces inactive profile
     model: 'glm-5.1',
   })
 
-  const previousFlag = process.env.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED
-  process.env.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED = '1'
+  const previousFlag = process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED
+  process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED = '1'
   // Force the Ollama branch with a non-empty cached-model list so it takes the
   // `[default, ...ollamaModels, ...inactiveProfileOptions]` return path.
   activeOllamaOverride = {
     cachedModels: [
-      { value: 'llama3.2', label: 'llama3.2', description: 'Local Ollama' },
+      { value: discoveredModel, label: discoveredModel, description: 'Local Ollama' },
     ],
   }
   try {
@@ -526,7 +539,7 @@ test('getModelOptionsBase: active Ollama profile still surfaces inactive profile
 
     const options = getModelOptions(false)
     // The Ollama model is still present...
-    expect(options.some(o => o.value === 'llama3.2')).toBe(true)
+    expect(options.some(o => o.value === discoveredModel)).toBe(true)
     // ...and the inactive profile now appears as a switch option.
     const switchOptions = options.filter(o => o.switchToProfileId !== undefined)
     expect(switchOptions.length).toBeGreaterThan(0)
@@ -535,10 +548,79 @@ test('getModelOptionsBase: active Ollama profile still surfaces inactive profile
     expect(parsed).toEqual({ profileId: 'profile_remote', model: 'glm-5.1' })
   } finally {
     if (previousFlag === undefined) {
-      delete process.env.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED
+      delete process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED
     } else {
-      process.env.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED = previousFlag
+      process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED = previousFlag
     }
+  }
+})
+
+test.each([
+  ['ollama', 'http://localhost:11434/v1'],
+  ['lmstudio', 'http://localhost:1234/v1'],
+  ['atomic-chat', 'http://127.0.0.1:1337/v1'],
+  ['custom', 'http://localhost:8080/v1'],
+])('getModelOptions appends scoped %s discoveries when the prefetch cache is empty', async (provider, baseUrl) => {
+  const restoreEnv = snapshotEnv(['OPENCLAUDE_USE_OPENAI', 'OPENAI_BASE_URL', 'OPENAI_API_BASE', 'OPENAI_MODEL', 'OLLAMA_BASE_URL'])
+  const { getGlobalConfig, saveGlobalConfig } = await import('../config.js')
+  const previousOptions = getGlobalConfig().additionalModelOptionsCache
+  const previousScope = getGlobalConfig().additionalModelOptionsCacheScope
+  const models = ['minimax-m3.1-flash:cloud', 'minimax-m3:cloud', 'minimax-m2.7:cloud', 'minimaxai/minimax-m2.7', 'minimax-m3.1-flash-q4_k_m']
+  if (provider === 'ollama') activeOllamaOverride = { cachedModels: [] }
+  activeCacheScopeOverride = `openai:${baseUrl}:fixture`
+  try {
+    process.env.OPENCLAUDE_USE_OPENAI = '1'
+    process.env.OPENAI_BASE_URL = baseUrl
+    process.env.OPENAI_MODEL = 'qwen3:latest'
+    delete process.env.OPENAI_API_BASE
+    delete process.env.OLLAMA_BASE_URL
+    saveGlobalConfig(current => ({
+      ...current,
+      additionalModelOptionsCache: models.map(value => ({ value, label: value, description: `Discovered from ${provider}` })),
+      additionalModelOptionsCacheScope: activeCacheScopeOverride!,
+    }))
+    const { getModelOptions } = await importFreshModelOptionsModule({
+      getProviderProfiles: () => [],
+      getActiveProviderProfile: () => undefined,
+    })
+    const values = getModelOptions(false).map(option => option.value)
+    for (const model of models) expect(values).toContain(model)
+  } finally {
+    saveGlobalConfig(current => ({
+      ...current,
+      additionalModelOptionsCache: previousOptions,
+      additionalModelOptionsCacheScope: previousScope,
+    }))
+    restoreEnv()
+  }
+})
+
+test.each(['firstParty', 'openai:http://localhost:11434/v1:fixture'])('getModelOptions ignores malformed bootstrap values in %s scope', async scope => {
+  const { getGlobalConfig, saveGlobalConfig } = await import('../config.js')
+  const previousOptions = getGlobalConfig().additionalModelOptionsCache
+  const previousScope = getGlobalConfig().additionalModelOptionsCacheScope
+  activeCacheScopeOverride = scope
+  activeApiProviderOverride = scope === 'firstParty' ? 'firstParty' : 'openai'
+  saveGlobalConfig(current => ({
+    ...current,
+    additionalModelOptionsCacheScope: scope,
+    additionalModelOptionsCache: JSON.parse('[{},{"value":42},{"value":false},{"value":{}},{"value":[]},{"value":null},{"value":"valid-cache-control","label":"control","description":"control"}]'),
+  }))
+  try {
+    const { getModelOptions } = await importFreshModelOptionsModule({
+      getProviderProfiles: () => [],
+      getActiveProviderProfile: () => undefined,
+    })
+    const values = getModelOptions(false).map(option => option.value)
+    expect(values).toContain(null)
+    expect(values).toContain('valid-cache-control')
+    expect(values.every(value => value === null || typeof value === 'string')).toBe(true)
+  } finally {
+    saveGlobalConfig(current => ({
+      ...current,
+      additionalModelOptionsCache: previousOptions,
+      additionalModelOptionsCacheScope: previousScope,
+    }))
   }
 })
 
@@ -551,8 +633,8 @@ test('getModelOptionsBase: 3P path omits inactive profile options when env NOT a
     name: 'GLM',
     model: 'glm-5.1',
   })
-  const previousFlag = process.env.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED
-  delete process.env.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED
+  const previousFlag = process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED
+  delete process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED
   try {
     const { getModelOptions } = await importFreshModelOptionsModule({
       getProviderProfiles: () => [inactive],
@@ -565,7 +647,7 @@ test('getModelOptionsBase: 3P path omits inactive profile options when env NOT a
     expect(options.every(o => o.switchToProfileId === undefined)).toBe(true)
   } finally {
     if (previousFlag !== undefined) {
-      process.env.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED = previousFlag
+      process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED = previousFlag
     }
   }
 })
@@ -603,8 +685,8 @@ test('getModelOptions: allowlist filters cross-profile options by the decoded ta
     availableModels: ['kimi-k2.6', 'glm-5.1'],
   } as SettingsJson
 
-  const previousFlag = process.env.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED
-  process.env.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED = '1'
+  const previousFlag = process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED
+  process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED = '1'
   try {
     const { getModelOptions } = await importFreshModelOptionsModule({
       getProviderProfiles: () => [active, allowedInactive, deniedInactive],
@@ -624,9 +706,9 @@ test('getModelOptions: allowlist filters cross-profile options by the decoded ta
     expect(switchTargets).not.toContain('profile_denied')
   } finally {
     if (previousFlag === undefined) {
-      delete process.env.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED
+      delete process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED
     } else {
-      process.env.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED = previousFlag
+      process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED = previousFlag
     }
   }
 })
@@ -650,15 +732,15 @@ function activeAndInactivePair() {
 }
 
 async function withProfileEnvApplied(run: () => Promise<void>) {
-  const previousFlag = process.env.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED
-  process.env.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED = '1'
+  const previousFlag = process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED
+  process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED = '1'
   try {
     await run()
   } finally {
     if (previousFlag === undefined) {
-      delete process.env.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED
+      delete process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED
     } else {
-      process.env.CLAUDE_CODE_PROVIDER_PROFILE_ENV_APPLIED = previousFlag
+      process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED = previousFlag
     }
   }
 }
@@ -730,8 +812,11 @@ test('getModelOptionsBase: Claude subscriber branch appends inactive profile opt
 
 test('getModelOptionsBase: MiniMax catalog branch appends inactive profile options', async () => {
   const { active, inactive } = activeAndInactivePair()
+  active.provider = 'minimax'
+  active.baseUrl = 'https://api.minimax.io/anthropic'
   activeMiniMaxOverride = {
     cachedModels: [
+      { value: 'MiniMax-M3.1-Flash', label: 'MiniMax-M3.1-Flash', description: 'MiniMax' },
       { value: 'MiniMax-M2.7', label: 'MiniMax-M2.7', description: 'MiniMax' },
     ],
   }
@@ -744,13 +829,67 @@ test('getModelOptionsBase: MiniMax catalog branch appends inactive profile optio
       ],
     })
     const options = getModelOptions(false)
-    expect(options.some(o => o.value === 'MiniMax-M2.7')).toBe(true)
+    expect(options.some(o => o.value === 'MiniMax-M3.1-Flash')).toBe(true)
+    expect(options.some(o => o.value === 'MiniMax-M2.7')).toBe(false)
     expect(
       options
         .filter(o => o.switchToProfileId !== undefined)
         .map(o => o.switchToProfileId),
     ).toContain('profile_remote')
   })
+})
+
+test.each(['MiniMax-M2.7', 'minimax-m3-free', 'minimax-m3.1-flash-free'])('MiniMax picker keeps saved %s without restoring other retired suggestions', async savedModel => {
+  const { active, inactive } = activeAndInactivePair()
+  active.provider = 'minimax'
+  active.baseUrl = 'https://api.minimax.io/anthropic'
+  active.model = savedModel
+  activeMiniMaxOverride = {
+    cachedModels: ['MiniMax-M3.1-Flash', 'MiniMax-M3', 'MiniMax-M2.5', 'minimax-m3-free', 'minimax-m3.1-flash-free'].map(value => ({ value, label: value, description: 'MiniMax' })),
+  }
+  await withProfileEnvApplied(async () => {
+    const { getModelOptions } = await importFreshModelOptionsModule({
+      getProviderProfiles: () => [active, inactive],
+      getActiveProviderProfile: () => active,
+      getProfileModelOptions: profile => [
+        { value: profile.model, label: profile.model, description: profile.name },
+      ],
+    })
+    const values = getModelOptions(false).map(option => option.value)
+    expect(values).toContain('MiniMax-M3.1-Flash')
+    expect(values).toContain('MiniMax-M3')
+    expect(values).toContain(savedModel)
+    expect(values).not.toContain('MiniMax-M2.5')
+    for (const retired of ['minimax-m3-free', 'minimax-m3.1-flash-free']) {
+      if (retired !== savedModel) expect(values).not.toContain(retired)
+    }
+    expect(active.model).toBe(savedModel)
+  })
+})
+
+test.each([
+  ['https://opencode.ai/zen/v1', 'gpt-5.4', 'minimax-m2.7'],
+  ['https://opencode.ai/zen/go/v1', 'glm-5.3', 'minimax-m3'],
+])('getModelOptions retains available MiniMax gateway choices on %s', async (baseUrl, model, miniMaxModel) => {
+  const restoreEnv = snapshotEnv([
+    'OPENCLAUDE_USE_OPENAI', 'OPENAI_BASE_URL', 'OPENAI_API_BASE', 'OPENAI_MODEL',
+    'OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED', 'OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED_ID',
+  ], { clear: true })
+  try {
+    process.env.OPENCLAUDE_USE_OPENAI = '1'
+    process.env.OPENAI_BASE_URL = baseUrl
+    process.env.OPENAI_MODEL = model
+    const { getModelOptions } = await importFreshModelOptionsModule({
+      getProviderProfiles: () => [],
+      getActiveProviderProfile: () => undefined,
+    })
+    const values = getModelOptions(false).map(option => option.value)
+    expect(values).toContain(miniMaxModel)
+    expect(values).not.toContain('minimax-m3-free')
+    expect(values).not.toContain('minimax-m3.1-flash-free')
+  } finally {
+    restoreEnv()
+  }
 })
 
 test('getModelOptionsBase: Xiaomi MiMo catalog branch appends inactive profile options', async () => {
@@ -918,4 +1057,326 @@ test('getModelOptions: allowlist checks a non-switch custom id verbatim, not dec
     const values = getModelOptions(false).map(o => o.value)
     expect(values).toContain(literal)
   })
+})
+
+// #1119 Piece 1: the hardcoded GPT/Codex catalog must not leak into /model
+// when the active profile is an OpenAI-compatible vendor route, not
+// OpenAI/Codex itself. Mirrors getCodexModelOptions() in modelOptions.ts.
+const CODEX_MODEL_VALUES = [
+  'gpt-5.6-sol',
+  'gpt-5.6-terra',
+  'gpt-5.6-luna',
+  'gpt-5.5',
+  'gpt-5.4',
+  'gpt-5.3-codex',
+  'gpt-5.3-codex-spark',
+  'codexspark',
+  'gpt-5.2-codex',
+  'gpt-5.1-codex-max',
+  'gpt-5.1-codex-mini',
+  'gpt-5.5-mini',
+  'gpt-5.4-mini',
+]
+
+function expectNoCodexModels(values: readonly unknown[]) {
+  for (const model of CODEX_MODEL_VALUES) {
+    expect(values).not.toContain(model)
+  }
+}
+
+function expectCodexModels(values: readonly unknown[]) {
+  for (const model of CODEX_MODEL_VALUES) {
+    expect(values).toContain(model)
+  }
+}
+
+test('getModelOptionsBase: excludes Codex models for Foundry with an unapplied saved OpenAI profile', async () => {
+  const saved = buildProviderProfileFixture({
+    baseUrl: 'https://api.openai.com/v1',
+    model: 'gpt-5.5',
+  })
+  const restoreEnv = snapshotEnv([
+    ...Object.keys(process.env).filter(key => key.startsWith('OPENCLAUDE_USE_')),
+    'OPENCLAUDE_USE_FOUNDRY',
+    'OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED',
+    'ANTHROPIC_BASE_URL',
+    'OPENAI_BASE_URL',
+    'OPENAI_API_BASE',
+    'USER_TYPE',
+  ], { clear: true })
+  process.env.OPENCLAUDE_USE_FOUNDRY = '1'
+  try {
+    // Keep the real runtime's Foundry selection while the existing harness
+    // supplies the saved-but-unapplied profile to the picker.
+    activeApiProviderOverride = realProviders.getAPIProvider()
+    expect(activeApiProviderOverride).toBe('foundry')
+    const { getModelOptions } = await importFreshModelOptionsModule({
+      getProviderProfiles: () => [saved],
+      getActiveProviderProfile: () => saved,
+    })
+    const values = getModelOptions(false).map(option => option.value)
+    expectNoCodexModels(values)
+  } finally {
+    restoreEnv()
+  }
+})
+
+test('getModelOptionsBase: suppresses hardcoded Codex models for a Kimi profile (issue shape, #1119)', async () => {
+  // Repro for #1119 Piece 1: the profile from the issue itself — provider
+  // 'openai' with a Kimi base URL. getAPIProvider() reports 'openai' for it,
+  // so the old unconditional check injected the whole GPT/Codex catalog.
+  const active = buildProviderProfileFixture({
+    id: 'profile_kimi_k26',
+    name: 'Kimi',
+    provider: 'openai',
+    baseUrl: 'https://api.kimi.com/coding/',
+    model: 'kimi-k2.6',
+  })
+  await withProfileEnvApplied(async () => {
+    const { getModelOptions } = await importFreshModelOptionsModule({
+      getProviderProfiles: () => [active],
+      getActiveProviderProfile: () => active,
+      getProfileModelOptions: profile => [
+        { value: profile.model, label: profile.model, description: profile.name },
+      ],
+    })
+    const values = getModelOptions(false).map(option => option.value)
+    expectNoCodexModels(values)
+    // The profile's own model still surfaces.
+    expect(values).toContain('kimi-k2.6')
+  })
+})
+
+test('getModelOptionsBase: suppresses hardcoded Codex models for an OpenRouter profile (#1119)', async () => {
+  const active = buildProviderProfileFixture({
+    id: 'profile_openrouter',
+    name: 'OpenRouter',
+    provider: 'openai',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    model: 'deepseek/deepseek-v4-flash',
+  })
+  await withProfileEnvApplied(async () => {
+    const { getModelOptions } = await importFreshModelOptionsModule({
+      getProviderProfiles: () => [active],
+      getActiveProviderProfile: () => active,
+      getProfileModelOptions: profile => [
+        { value: profile.model, label: profile.model, description: profile.name },
+      ],
+    })
+    const values = getModelOptions(false).map(option => option.value)
+    expectNoCodexModels(values)
+    expect(values).toContain('deepseek/deepseek-v4-flash')
+  })
+})
+
+test('getModelOptionsBase: suppresses hardcoded Codex models for a Kimi preset profile (#1119)', async () => {
+  // Same vendor reached via the preset id instead of provider 'openai'.
+  const active = buildProviderProfileFixture({
+    id: 'profile_kimi_code',
+    name: 'Kimi Code',
+    provider: 'kimi-code',
+    baseUrl: 'https://api.kimi.com/coding/v1',
+    model: 'kimi-k2.6',
+  })
+  await withProfileEnvApplied(async () => {
+    const { getModelOptions } = await importFreshModelOptionsModule({
+      getProviderProfiles: () => [active],
+      getActiveProviderProfile: () => active,
+      getProfileModelOptions: profile => [
+        { value: profile.model, label: profile.model, description: profile.name },
+      ],
+    })
+    const values = getModelOptions(false).map(option => option.value)
+    expectNoCodexModels(values)
+    expect(values).toContain('kimi-k2.6')
+  })
+})
+
+test('getModelOptionsBase: suppresses hardcoded Codex models for a Z.AI profile (issue shape, #1119)', async () => {
+  const active = buildProviderProfileFixture({
+    id: 'profile_glm',
+    name: 'GLM-5.1 (Z.AI)',
+    provider: 'openai',
+    baseUrl: 'https://api.z.ai/api/anthropic',
+    model: 'glm-5.1',
+  })
+  await withProfileEnvApplied(async () => {
+    const { getModelOptions } = await importFreshModelOptionsModule({
+      getProviderProfiles: () => [active],
+      getActiveProviderProfile: () => active,
+      getProfileModelOptions: profile => [
+        { value: profile.model, label: profile.model, description: profile.name },
+      ],
+    })
+    const values = getModelOptions(false).map(option => option.value)
+    expectNoCodexModels(values)
+    expect(values).toContain('glm-5.1')
+  })
+})
+
+test('getModelOptionsBase: keeps hardcoded Codex models for a standard OpenAI profile (#1119)', async () => {
+  const active = buildProviderProfileFixture({
+    id: 'profile_openai',
+    name: 'OpenAI',
+    provider: 'openai',
+    baseUrl: 'https://api.openai.com/v1',
+    model: 'gpt-5.5',
+  })
+  await withProfileEnvApplied(async () => {
+    const { getModelOptions } = await importFreshModelOptionsModule({
+      getProviderProfiles: () => [active],
+      getActiveProviderProfile: () => active,
+      getProfileModelOptions: profile => [
+        { value: profile.model, label: profile.model, description: profile.name },
+      ],
+    })
+    const values = getModelOptions(false).map(option => option.value)
+    expectCodexModels(values)
+  })
+})
+
+test('getModelOptionsBase: keeps hardcoded Codex models for the Codex backend (#1119)', async () => {
+  // The Codex backend (ChatGPT OAuth) has no manifest routeId, so it must
+  // not lose its catalog to the suppression — getAPIProvider() === 'codex'
+  // is the runtime's own Codex-backend detector.
+  const active = buildProviderProfileFixture({
+    id: 'profile_codex',
+    name: 'Codex',
+    provider: 'openai',
+    baseUrl: 'https://chatgpt.com/backend-api/codex',
+    model: 'gpt-5.6-sol',
+  })
+  activeApiProviderOverride = 'codex'
+  await withProfileEnvApplied(async () => {
+    const { getModelOptions } = await importFreshModelOptionsModule({
+      getProviderProfiles: () => [active],
+      getActiveProviderProfile: () => active,
+      getProfileModelOptions: profile => [
+        { value: profile.model, label: profile.model, description: profile.name },
+      ],
+    })
+    const values = getModelOptions(false).map(option => option.value)
+    expectCodexModels(values)
+  })
+})
+
+test('getModelOptionsBase: keeps hardcoded Codex models with no profile configured (env-only fallback, #1119)', async () => {
+  // No provider profile: preserve today's env-only behaviour for users who
+  // haven't migrated to provider profiles yet.
+  const previousFlag = process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED
+  delete process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED
+  try {
+    const { getModelOptions } = await importFreshModelOptionsModule({
+      getProviderProfiles: () => [],
+      getActiveProviderProfile: () => undefined,
+    })
+    const values = getModelOptions(false).map(option => option.value)
+    expectCodexModels(values)
+  } finally {
+    if (previousFlag !== undefined) {
+      process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED = previousFlag
+    }
+  }
+})
+
+test('getModelOptionsBase: keeps hardcoded Codex models for an env-only endpoint when a saved profile env is NOT applied (#1119)', async () => {
+  // CodeRabbit #2495: a saved profile disabled the env-only fallback even
+  // though its env was inactive — getActiveProviderProfile() falls back to
+  // profiles[0], so `!activeProfile` was false and the hardcoded GPT/Codex
+  // alternatives vanished for an env-only OpenAI-compatible endpoint with an
+  // unrecognized remote URL. The fallback must key on whether the profile env
+  // is actually applied, not on whether a profile is saved.
+  const saved = buildProviderProfileFixture({
+    id: 'profile_saved',
+    name: 'Saved',
+    provider: 'openai',
+    baseUrl: 'https://api.example.com/v1',
+    model: 'example-model',
+  })
+  const previousFlag = process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED
+  const previousUseOpenAI = process.env.OPENCLAUDE_USE_OPENAI
+  const previousBaseUrl = process.env.OPENAI_BASE_URL
+  delete process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
+  process.env.OPENAI_BASE_URL = 'https://api.example.com/v1'
+  try {
+    const { getModelOptions } = await importFreshModelOptionsModule({
+      getProviderProfiles: () => [saved],
+      // Real getActiveProviderProfile() falls back to profiles[0] when no
+      // active id is configured, even though the profile env is not applied.
+      getActiveProviderProfile: () => saved,
+      getProfileModelOptions: profile => [
+        { value: profile.model, label: profile.model, description: profile.name },
+      ],
+    })
+    const values = getModelOptions(false).map(option => option.value)
+    expectCodexModels(values)
+  } finally {
+    if (previousFlag === undefined) {
+      delete process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED
+    } else {
+      process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED = previousFlag
+    }
+    if (previousUseOpenAI === undefined) {
+      delete process.env.OPENCLAUDE_USE_OPENAI
+    } else {
+      process.env.OPENCLAUDE_USE_OPENAI = previousUseOpenAI
+    }
+    if (previousBaseUrl === undefined) {
+      delete process.env.OPENAI_BASE_URL
+    } else {
+      process.env.OPENAI_BASE_URL = previousBaseUrl
+    }
+  }
+})
+
+test('getModelOptionsBase: suppresses hardcoded Codex models for a custom endpoint when the saved profile env IS applied (#1119)', async () => {
+  // ChatGPT #2495 follow-up: the test above covers the same custom endpoint
+  // with the profile env NOT applied (fallback keeps the catalog). With the
+  // env applied, the profile is genuinely active, its routeId resolves to
+  // 'custom' (unrecognized remote URL), and the fallback no longer applies —
+  // so the hardcoded GPT/Codex catalog must be suppressed, matching the
+  // Kimi/OpenRouter/Z.AI suppression above. The profile's own model still
+  // surfaces via profileModelOptions.
+  const saved = buildProviderProfileFixture({
+    id: 'profile_saved',
+    name: 'Saved',
+    provider: 'openai',
+    baseUrl: 'https://api.example.com/v1',
+    model: 'example-model',
+  })
+  const previousFlag = process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED
+  const previousUseOpenAI = process.env.OPENCLAUDE_USE_OPENAI
+  const previousBaseUrl = process.env.OPENAI_BASE_URL
+  process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
+  process.env.OPENAI_BASE_URL = 'https://api.example.com/v1'
+  try {
+    const { getModelOptions } = await importFreshModelOptionsModule({
+      getProviderProfiles: () => [saved],
+      getActiveProviderProfile: () => saved,
+      getProfileModelOptions: profile => [
+        { value: profile.model, label: profile.model, description: profile.name },
+      ],
+    })
+    const values = getModelOptions(false).map(option => option.value)
+    expectNoCodexModels(values)
+    expect(values).toContain('example-model')
+  } finally {
+    if (previousFlag === undefined) {
+      delete process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED
+    } else {
+      process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED = previousFlag
+    }
+    if (previousUseOpenAI === undefined) {
+      delete process.env.OPENCLAUDE_USE_OPENAI
+    } else {
+      process.env.OPENCLAUDE_USE_OPENAI = previousUseOpenAI
+    }
+    if (previousBaseUrl === undefined) {
+      delete process.env.OPENAI_BASE_URL
+    } else {
+      process.env.OPENAI_BASE_URL = previousBaseUrl
+    }
+  }
 })

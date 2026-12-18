@@ -12,6 +12,11 @@ import {
   acquireSharedMutationLock,
   releaseSharedMutationLock,
 } from '../../test/sharedMutationLock.js'
+import {
+  expectGatewayCatalog,
+  type GatewayCatalogExpectations,
+} from '../../test/gatewayCatalogTestHelpers.js'
+import { mapOpenCodeGoModel } from './opencode-go.js'
 
 beforeEach(async () => {
   await acquireSharedMutationLock('integrations/gateways/opencode.test.ts')
@@ -28,6 +33,57 @@ afterEach(() => {
   }
 })
 
+describe('OpenCode gateway catalogs', () => {
+  describe.each([
+    {
+      routeId: 'opencode',
+      expected: {
+        baseUrl: 'https://opencode.ai/zen/v1',
+        defaultModel: 'gpt-5.4',
+        category: 'aggregating',
+        setup: {
+          requiresAuth: true,
+          authMode: 'api-key',
+          credentialEnvVars: ['OPENCODE_API_KEY'],
+        },
+        preset: {
+          id: 'opencode',
+          vendorId: 'openai',
+          apiKeyEnvVars: ['OPENCODE_API_KEY'],
+        },
+        validation: { kind: 'credential-env' },
+        usage: { supported: false },
+        catalogSource: 'static',
+      } satisfies GatewayCatalogExpectations,
+    },
+    {
+      routeId: 'opencode-go',
+      expected: {
+        baseUrl: 'https://opencode.ai/zen/go/v1',
+        defaultModel: 'glm-5.3',
+        category: 'aggregating',
+        setup: {
+          requiresAuth: true,
+          authMode: 'api-key',
+          credentialEnvVars: ['OPENCODE_API_KEY'],
+        },
+        preset: {
+          id: 'opencode-go',
+          vendorId: 'openai',
+          apiKeyEnvVars: ['OPENCODE_API_KEY'],
+        },
+        catalogSource: 'hybrid',
+        discoveryRefreshMode: 'background-if-stale',
+        allowManualRefresh: true,
+      } satisfies GatewayCatalogExpectations,
+    },
+  ])('$routeId catalog', ({ routeId, expected }) => {
+    test('satisfies the registered gateway catalog contract', () => {
+      expectGatewayCatalog(routeId, expected)
+    })
+  })
+})
+
 // ---------------------------------------------------------------------------
 // Zen Gateway Descriptor Tests
 // ---------------------------------------------------------------------------
@@ -39,76 +95,10 @@ describe('OpenCode Zen gateway descriptor', () => {
     expect(gateway!.id).toBe('opencode')
   })
 
-  test('has correct label', () => {
-    const gateway = getGateway('opencode')
-    expect(gateway!.label).toBe('OpenCode Zen')
-  })
-
-  test('has aggregating category', () => {
-    const gateway = getGateway('opencode')
-    expect(gateway!.category).toBe('aggregating')
-  })
-
-  test('has correct default base URL', () => {
-    const gateway = getGateway('opencode')
-    expect(gateway!.defaultBaseUrl).toBe('https://opencode.ai/zen/v1')
-  })
-
-  test('has correct default model', () => {
-    const gateway = getGateway('opencode')
-    expect(gateway!.defaultModel).toBe('gpt-5.4')
-  })
-
-  test('requires auth', () => {
-    const gateway = getGateway('opencode')
-    expect(gateway!.setup.requiresAuth).toBe(true)
-  })
-
-  test('uses api-key auth mode', () => {
-    const gateway = getGateway('opencode')
-    expect(gateway!.setup.authMode).toBe('api-key')
-  })
-
-  test('has OPENCODE_API_KEY in credential env vars', () => {
-    const gateway = getGateway('opencode')
-    expect(gateway!.setup.credentialEnvVars).toContain('OPENCODE_API_KEY')
-  })
-
-  test('has openai-compatible transport kind', () => {
-    const gateway = getGateway('opencode')
-    expect(gateway!.transportConfig.kind).toBe('openai-compatible')
-  })
-
-  test('has preset metadata', () => {
-    const gateway = getGateway('opencode')
-    expect(gateway!.preset).toBeDefined()
-    expect(gateway!.preset!.id).toBe('opencode')
-    expect(gateway!.preset!.vendorId).toBe('openai')
-    expect(gateway!.preset!.apiKeyEnvVars).toContain('OPENCODE_API_KEY')
-  })
-
-  test('has validation metadata', () => {
-    const gateway = getGateway('opencode')
-    expect(gateway!.validation).toBeDefined()
-    expect(gateway!.validation!.kind).toBe('credential-env')
-  })
-
-  test('has catalog with static source', () => {
-    const gateway = getGateway('opencode')
-    expect(gateway!.catalog).toBeDefined()
-    expect(gateway!.catalog!.source).toBe('static')
-  })
-
   test('has static models in catalog', () => {
     const gateway = getGateway('opencode')
     expect(gateway!.catalog!.models).toBeDefined()
     expect(gateway!.catalog!.models!.length).toBeGreaterThan(0)
-  })
-
-  test('has usage metadata', () => {
-    const gateway = getGateway('opencode')
-    expect(gateway!.usage).toBeDefined()
-    expect(gateway!.usage!.supported).toBe(false)
   })
 })
 
@@ -121,60 +111,6 @@ describe('OpenCode Go gateway descriptor', () => {
     const gateway = getGateway('opencode-go')
     expect(gateway).not.toBeNull()
     expect(gateway!.id).toBe('opencode-go')
-  })
-
-  test('has correct label', () => {
-    const gateway = getGateway('opencode-go')
-    expect(gateway!.label).toBe('OpenCode Go')
-  })
-
-  test('has aggregating category', () => {
-    const gateway = getGateway('opencode-go')
-    expect(gateway!.category).toBe('aggregating')
-  })
-
-  test('has correct default base URL', () => {
-    const gateway = getGateway('opencode-go')
-    expect(gateway!.defaultBaseUrl).toBe('https://opencode.ai/zen/go/v1')
-  })
-
-  test('has correct default model', () => {
-    const gateway = getGateway('opencode-go')
-    expect(gateway!.defaultModel).toBe('glm-5.1')
-  })
-
-  test('requires auth', () => {
-    const gateway = getGateway('opencode-go')
-    expect(gateway!.setup.requiresAuth).toBe(true)
-  })
-
-  test('uses api-key auth mode', () => {
-    const gateway = getGateway('opencode-go')
-    expect(gateway!.setup.authMode).toBe('api-key')
-  })
-
-  test('has OPENCODE_API_KEY in credential env vars', () => {
-    const gateway = getGateway('opencode-go')
-    expect(gateway!.setup.credentialEnvVars).toContain('OPENCODE_API_KEY')
-  })
-
-  test('has openai-compatible transport kind', () => {
-    const gateway = getGateway('opencode-go')
-    expect(gateway!.transportConfig.kind).toBe('openai-compatible')
-  })
-
-  test('has preset metadata with vendorId openai', () => {
-    const gateway = getGateway('opencode-go')
-    expect(gateway!.preset).toBeDefined()
-    expect(gateway!.preset!.id).toBe('opencode-go')
-    expect(gateway!.preset!.vendorId).toBe('openai')
-    expect(gateway!.preset!.apiKeyEnvVars).toContain('OPENCODE_API_KEY')
-  })
-
-  test('has catalog with static source', () => {
-    const gateway = getGateway('opencode-go')
-    expect(gateway!.catalog).toBeDefined()
-    expect(gateway!.catalog!.source).toBe('static')
   })
 
   test('has static models in catalog', () => {
@@ -282,57 +218,6 @@ describe('OpenCode model catalog', () => {
     }
   })
 
-  test('zen model count matches expected', () => {
-    const models = getCatalogEntriesForRoute('opencode')
-    expect(models.length).toBe(48)
-  })
-
-  test('go model count matches expected', () => {
-    const models = getCatalogEntriesForRoute('opencode-go')
-    expect(models.length).toBe(13)
-  })
-
-  test('go model set matches opencode.ai/go catalog exactly', () => {
-    const models = getCatalogEntriesForRoute('opencode-go')
-    const expectedIds = new Set([
-      'opencode-go-glm-5.2',
-      'opencode-go-qwen3.7-max',
-      'opencode-go-kimi-k2.7-code',
-      'opencode-go-mimo-v2.5-pro',
-      'opencode-go-deepseek-v4-pro',
-      'opencode-go-qwen3.7-plus',
-      'opencode-go-minimax-m3',
-      'opencode-go-mimo-v2.5',
-      'opencode-go-deepseek-v4-flash',
-      'opencode-go-glm-5.1',
-      'opencode-go-kimi-k2.6',
-      'opencode-go-qwen3.6-plus',
-      'opencode-go-minimax-m2.7',
-    ])
-    const actualIds = new Set(models.map(m => m.id))
-    // All expected IDs present
-    for (const id of expectedIds) {
-      expect(actualIds.has(id)).toBe(true)
-    }
-    // No removed or unexpected IDs remain
-    for (const id of actualIds) {
-      expect(expectedIds.has(id)).toBe(true)
-    }
-    // Explicitly verify removed models are not included
-    const removedIds = [
-      'opencode-go-minimax-m2.5',
-      'opencode-go-kimi-k2.5',
-      'opencode-go-glm-5',
-      'opencode-go-qwen3.5-plus',
-      'opencode-go-mimo-v2-pro',
-      'opencode-go-mimo-v2-omni',
-      'opencode-go-hy3-preview',
-    ];
-    for (const id of removedIds) {
-      expect(actualIds.has(id)).toBe(false);
-    }
-  })
-
   test('all zen gpt models have modelDescriptorId', () => {
     const models = getCatalogEntriesForRoute('opencode')
     const gptModels = models.filter(m => m.apiName.startsWith('gpt-'))
@@ -359,14 +244,74 @@ describe('OpenCode model catalog', () => {
     }
   })
 
+  test('go catalog excludes removed model ids', () => {
+    const models = getCatalogEntriesForRoute('opencode-go')
+    const ids = models.map(m => m.id)
+    const removedModelIds = [
+      'opencode-go-minimax-m2.5',
+      'opencode-go-minimax-m2.7',
+      'opencode-go-kimi-k2.5',
+      'opencode-go-kimi-k2.6',
+      'opencode-go-glm-5',
+      'opencode-go-glm-5.1',
+      'opencode-go-glm-5.2',
+      'opencode-go-qwen3.5-plus',
+      'opencode-go-qwen3.6-plus',
+      'opencode-go-qwen3.7-max',
+      'opencode-go-mimo-v2-pro',
+      'opencode-go-mimo-v2-omni',
+      'opencode-go-mimo-v2.5',
+      'opencode-go-mimo-v2.5-pro',
+      'opencode-go-deepseek-v4-flash',
+      'opencode-go-hy3-preview',
+    ]
+    for (const id of removedModelIds) {
+      expect(ids).not.toContain(id)
+    }
+  })
+
+  test('go catalog includes the current free models', () => {
+    const models = getCatalogEntriesForRoute('opencode-go')
+    const ids = models.map(m => m.id)
+    for (const id of [
+      'opencode-go-beam-free',
+      'opencode-go-hy4-flash-free',
+      'opencode-go-iceman-contributor-free',
+      'opencode-go-hungerg-free',
+    ]) {
+      expect(ids).toContain(id)
+    }
+    for (const model of models.filter(m => m.id.endsWith('-free'))) {
+      expect(model.notes).toBe('Free')
+    }
+  })
+
+  test('go default model is part of the current catalog', () => {
+    const gateway = getGateway('opencode-go')
+    const ids = getCatalogEntriesForRoute('opencode-go').map(m => m.apiName)
+    expect(gateway!.defaultModel).toBeDefined()
+    expect(ids).toContain(gateway!.defaultModel ?? '')
+  })
+
+  test('go catalog uses live discovery alongside the offline floor', () => {
+    const gateway = getGateway('opencode-go')
+    expect(gateway!.catalog!.source).toBe('hybrid')
+    expect(gateway!.catalog!.discovery).toMatchObject({
+      kind: 'openai-compatible',
+      requiresAuth: false,
+    })
+    expect(typeof gateway!.catalog!.discovery!.mapModel).toBe('function')
+  })
+
   test('go Anthropic-format models use the messages endpoint with x-api-key auth', () => {
     const models = getCatalogEntriesForRoute('opencode-go')
     const messagesModelIds = [
       'opencode-go-minimax-m3',
-      'opencode-go-minimax-m2.7',
-      'opencode-go-qwen3.7-max',
+      'opencode-go-claude-haiku-5-5',
       'opencode-go-qwen3.7-plus',
-      'opencode-go-qwen3.6-plus',
+      'opencode-go-qwen3.8-max',
+      'opencode-go-qwen3.8-flash',
+      'opencode-go-qwen4-max',
     ]
     for (const id of messagesModelIds) {
       const model = models.find(m => m.id === id)
@@ -379,6 +324,125 @@ describe('OpenCode model catalog', () => {
         },
       })
     }
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Live Model Mapping Tests
+// ---------------------------------------------------------------------------
+
+describe('OpenCode Go live model mapping', () => {
+  const baseRow = {
+    id: 'deepseek-v4.1-flash',
+    type: 'chat',
+    name: 'DeepSeek V4.1 Flash 1017',
+    api: { 'chat-completions': { base_url: 'https://opencode.ai/inference/go/openai/v1' } },
+    capabilities: {
+      tools: { supported: true },
+      reasoning: { supported: true, effort: ['low', 'high', 'max'] },
+      structured_output: true,
+    },
+    modalities: { input: ['text', 'image/png'], output: ['text'] },
+    limit: { context: 1_000_000, output: 384_000 },
+  }
+
+  test('maps chat-completions models with limits and capabilities', () => {
+    const entry = mapOpenCodeGoModel(baseRow)
+
+    expect(entry).toMatchObject({
+      id: 'opencode-go-deepseek-v4.1-flash',
+      apiName: 'deepseek-v4.1-flash',
+      label: 'DeepSeek V4.1 Flash 1017',
+      contextWindow: 1_000_000,
+      maxOutputTokens: 384_000,
+      capabilities: {
+        supportsVision: true,
+        supportsFunctionCalling: true,
+        supportsReasoning: true,
+        supportsJsonMode: true,
+      },
+    })
+    expect(entry?.transportOverrides).toBeUndefined()
+  })
+
+  test('maps messages models to the messages endpoint', () => {
+    const entry = mapOpenCodeGoModel({
+      ...baseRow,
+      id: 'claude-haiku-5-5',
+      name: 'Claude Haiku 5.5',
+      api: { messages: { base_url: 'https://opencode.ai/inference/go/anthropic/v1' } },
+    })
+
+    expect(entry?.transportOverrides?.openaiShim).toMatchObject({
+      endpointPath: '/messages',
+      defaultAuthHeader: { name: 'x-api-key', scheme: 'raw' },
+    })
+  })
+
+  test('applies the Z.A.I shim to GLM models', () => {
+    const entry = mapOpenCodeGoModel({
+      ...baseRow,
+      id: 'glm-5.3',
+      name: 'GLM-5.3',
+    })
+
+    expect(entry?.reasoning?.wireFormat).toBe('zai_compatible')
+    expect(entry?.reasoning?.levels).toEqual(['low', 'high', 'max'])
+    expect(entry?.transportOverrides?.openaiShim?.thinkingRequestFormat).toBe(
+      'zai-compatible',
+    )
+  })
+
+  test('prefers chat-completions when a model advertises multiple routes', () => {
+    const entry = mapOpenCodeGoModel({
+      ...baseRow,
+      id: 'multi-route-model',
+      api: { messages: {}, 'chat-completions': {} },
+    })
+
+    expect(entry?.apiName).toBe('multi-route-model')
+    expect(entry?.transportOverrides).toBeUndefined()
+  })
+
+  test('detects free tiers from zero-cost metadata without a suffix', () => {
+    const entry = mapOpenCodeGoModel({
+      ...baseRow,
+      id: 'zero-cost-model',
+      name: 'Zero Cost Model',
+      cost: { text: { input: { price: 0 }, output: { price: 0 } } },
+    })
+
+    expect(entry?.notes).toBe('Free')
+  })
+
+  test('marks free models', () => {
+    const entry = mapOpenCodeGoModel({
+      ...baseRow,
+      id: 'hy4-flash-free',
+      name: 'Hy4 flash Free',
+    })
+
+    expect(entry?.notes).toBe('Free')
+  })
+
+  test.each([
+    ['responses models', { ...baseRow, id: 'gpt-6-luna', api: { responses: {} } }],
+    ['generate-content models', {
+      ...baseRow,
+      id: 'gemini-4-argon',
+      api: { 'generate-content': {}, interactions: {} },
+    }],
+    ['decision models', { ...baseRow, id: 'jev-1.14', type: 'decision', api: { systemone: {} } }],
+    ['embedding models', {
+      ...baseRow,
+      id: 'text-embedding-3-small',
+      type: 'embedding',
+      api: { embeddings: {} },
+    }],
+    ['rows without an id', { ...baseRow, id: undefined }],
+    ['non-record rows', null],
+  ])('drops %s', (_label, row) => {
+    expect(mapOpenCodeGoModel(row)).toBeNull()
   })
 })
 
@@ -516,8 +580,8 @@ describe('OpenCode edge cases', () => {
 
     expect(models.get('opencode-qwen3.6-plus')?.contextWindow).toBe(262_144)
     expect(models.get('opencode-deepseek-v4-pro')?.maxOutputTokens).toBe(384_000)
-    expect(models.get('opencode-go-minimax-m2.7')?.maxOutputTokens).toBe(131_072)
-    expect(models.get('opencode-go-mimo-v2.5')?.contextWindow).toBe(1_000_000)
+    expect(models.get('opencode-go-minimax-m3')?.maxOutputTokens).toBe(131_072)
+    expect(models.get('opencode-go-mimo-v2.6-pro')?.contextWindow).toBe(1_048_576)
   })
 
   test('zen gateway validation message mentions OPENCODE_API_KEY', () => {

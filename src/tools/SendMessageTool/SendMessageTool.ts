@@ -199,7 +199,7 @@ async function handleBroadcast(
 
   if (!teamName) {
     throw new Error(
-      'Not in a team context. Create a team with Teammate spawnTeam first, or set CLAUDE_CODE_TEAM_NAME.',
+      'Not in a team context. Create a team with Teammate spawnTeam first, or set OPENCLAUDE_TEAM_NAME.',
     )
   }
 
@@ -212,7 +212,7 @@ async function handleBroadcast(
     getAgentName() || (isTeammate() ? 'teammate' : TEAM_LEAD_NAME)
   if (!senderName) {
     throw new Error(
-      'Cannot broadcast: sender name is required. Set CLAUDE_CODE_AGENT_NAME.',
+      'Cannot broadcast: sender name is required. Set OPENCLAUDE_AGENT_NAME.',
     )
   }
 
@@ -812,11 +812,18 @@ export const SendMessageTool: Tool<InputSchema, SendMessageToolOutput> =
           const task = appState.tasks[agentId]
           if (isLocalAgentTask(task) && !isMainSessionTask(task)) {
             if (task.status === 'running') {
-              queuePendingMessage(
+              if (!queuePendingMessage(
                 agentId,
                 input.message,
                 context.setAppStateForTasks ?? context.setAppState,
-              )
+              )) {
+                return {
+                  data: {
+                    success: false,
+                    message: `${input.to} is finishing its output. Please retry after it completes.`,
+                  },
+                }
+              }
               return {
                 data: {
                   success: true,
@@ -831,11 +838,18 @@ export const SendMessageTool: Tool<InputSchema, SendMessageToolOutput> =
             // the task reference (the first resume changes status to 'running').
             const freshTask = context.getAppState().tasks[agentId]
             if (isLocalAgentTask(freshTask) && freshTask.status === 'running') {
-              queuePendingMessage(
+              if (!queuePendingMessage(
                 agentId,
                 input.message,
                 context.setAppStateForTasks ?? context.setAppState,
-              )
+              )) {
+                return {
+                  data: {
+                    success: false,
+                    message: `${input.to} is finishing its output. Please retry after it completes.`,
+                  },
+                }
+              }
               return {
                 data: {
                   success: true,

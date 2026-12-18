@@ -1,5 +1,5 @@
 // Mirrors the provider preset manifest in
-// src/integrations/generated/integrationManifest.generated.ts (v0.26.0)
+// src/integrations/generated/integrationManifest.generated.ts (v0.29.1)
 // plus the OAuth/special entries injected by the /provider picker.
 
 export type ProviderGroup =
@@ -116,11 +116,11 @@ export const providers: Provider[] = [
   // ── gateways ─────────────────────────────────────────────────────────
   {
     id: 'opengateway',
-    name: 'Gitlawb Opengateway',
+    name: 'Twigpine OpenGateway',
     group: 'gateways',
     setup: 'startup default, /provider, or env vars',
     envVars: ['OPENGATEWAY_API_KEY'],
-    notes: 'Smart gateway at https://opengateway.gitlawb.com/v1 with auto smart-routing, MiMo, MiniMax, Qwen, GLM, Gemini — plus free models (Nemotron 3 Ultra, Ling 3.0 Flash, Tencent HY3). Keys at gitlawb.com/opengateway/keys.',
+    notes: 'Smart gateway at https://api.twigpine.com/v1 with auto smart-routing, MiMo, MiniMax, Qwen, GLM, Gemini. Current models and pricing: api.twigpine.com/v1/models. Keys at twigpine.com/console/gateway/keys.',
     badge: 'recommended',
   },
   {
@@ -141,12 +141,52 @@ export const providers: Provider[] = [
     notes: 'OpenAI-compatible aggregation across hundreds of hosted models.',
   },
   {
+    id: 'requesty',
+    name: 'Requesty',
+    group: 'gateways',
+    setup: '/provider or OpenAI-compatible env vars',
+    envVars: ['REQUESTY_API_KEY', 'OPENAI_API_KEY'],
+    notes: 'OpenAI-compatible gateway at https://router.requesty.ai/v1 (regional: https://router.eu.requesty.ai/v1, https://router.us.requesty.ai/v1, https://router.ap.requesty.ai/v1); /provider and --provider requesty default to openai/gpt-5-mini, while raw env setup must set OPENCLAUDE_USE_OPENAI=1, OPENAI_BASE_URL, and OPENAI_MODEL. REQUESTY_API_KEY is sent only to these Requesty URLs; any other OPENAI_BASE_URL uses OPENAI_API_KEY. Uses public discovery of chat models.',
+  },
+  {
+    id: 'straitly',
+    name: 'Straitly',
+    group: 'gateways',
+    setup: '/provider or OpenAI-compatible env vars',
+    envVars: ['STRAITLY_API_KEY', 'OPENAI_API_KEY'],
+    notes: 'OpenAI-compatible gateway at https://api.straitly.ai/v1 with access to more than 100 models; /provider and --provider straitly default to deepseek/deepseek-v4-1-flash-1017, while raw env setup must set OPENCLAUDE_USE_OPENAI=1, OPENAI_BASE_URL, and OPENAI_MODEL. STRAITLY_API_KEY is sent only to https://api.straitly.ai/v1; any other OPENAI_BASE_URL uses OPENAI_API_KEY. Uses public discovery of chat models.',
+  },
+  {
     id: 'llmtr',
     name: 'LLMTR',
     group: 'gateways',
     setup: '/provider or OpenAI-compatible env vars',
     envVars: ['LLMTR_API_KEY', 'OPENAI_API_KEY'],
     notes: '/provider and --provider llmtr default to deepseek/deepseek-v4-flash; raw env setup must set OPENAI_BASE_URL=https://llmtr.com/v1 and OPENAI_MODEL. Uses public discovery of tool-capable chat models.',
+  },
+  {
+    id: 'merge-gateway',
+    name: 'Merge Gateway',
+    group: 'gateways',
+    setup: '/provider or env vars',
+    envVars: ['MERGE_GATEWAY_API_KEY'],
+    notes: 'Multi-provider model router with Chat Completions, Responses, authenticated catalog discovery, and routing policies.',
+  },
+  {
+    id: 'orcarouter',
+    name: 'OrcaRouter',
+    group: 'gateways',
+    setup: '/provider or ORCAROUTER_API_KEY with --provider orcarouter',
+    envVars: ['ORCAROUTER_API_KEY'],
+    notes: 'OpenAI-compatible model routing gateway with named auto routing. Existing environment setups must replace OPENAI_API_KEY with ORCAROUTER_API_KEY, even when a custom authentication header supplies the request credential. Custom headers remain supported.',
+  },
+  {
+    id: 'runcrate',
+    name: 'Runcrate',
+    group: 'gateways',
+    setup: '/provider or RUNCRATE_API_KEY with --provider runcrate',
+    envVars: ['RUNCRATE_API_KEY'],
+    notes: 'OpenAI-compatible aggregating gateway at https://api.runcrate.ai/v1; defaults to deepseek-ai/DeepSeek-V4.1-Flash with curated open models (DeepSeek, GLM, Qwen, GPT-OSS). Existing environment setups must replace OPENAI_API_KEY with RUNCRATE_API_KEY. Custom headers remain supported.',
   },
   {
     id: 'near-ai',
@@ -162,7 +202,7 @@ export const providers: Provider[] = [
     group: 'gateways',
     setup: '/provider or env vars',
     envVars: ['OPENCODE_API_KEY'],
-    notes: 'Pay-as-you-go gateway (Zen, 48 models) and a $10/mo subscription for open models (Go); one key for both.',
+    notes: 'Pay-as-you-go gateway (Zen) and a $10/mo subscription for open models (Go); one key for both.',
   },
   {
     id: 'clinepass',
@@ -197,12 +237,28 @@ export const providers: Provider[] = [
     notes: 'OpenAI-compatible hosted open models with reasoning support at https://api.atlascloud.ai/v1.',
   },
   {
+    id: 'gmi-cloud',
+    name: 'GMI Cloud',
+    group: 'gateways',
+    setup: '/provider or env vars',
+    envVars: ['GMI_API_KEY', 'GMI_MODEL'],
+    notes: 'OpenAI-compatible inference at https://api.gmi-serving.com/v1; defaults to Qwen/Qwen3.8-Max with hybrid /v1/models discovery.',
+  },
+  {
     id: 'apismart',
     name: 'ApiSmart',
     group: 'gateways',
     setup: '/provider or env vars',
     envVars: ['APISMART_API_KEY', 'APISMART_MODEL'],
     notes: 'Unified OpenAI-compatible gateway at https://gw.apismart.ai/v1; defaults to DEEPSEEK_V4_FLASH with hybrid /v1/models discovery.',
+  },
+  {
+    id: 'api-route',
+    name: 'API Route',
+    group: 'gateways',
+    setup: '/provider or env vars',
+    envVars: ['API_ROUTE_API_KEY', 'API_ROUTE_MODEL'],
+    notes: 'OpenAI-compatible multi-model gateway at https://global.api-route.com/v1; defaults to claude-sonnet-4-6 with hybrid /v1/models discovery.',
   },
   {
     id: 'cloudflare',
@@ -268,7 +324,7 @@ export const providers: Provider[] = [
     group: 'vendors',
     setup: '/provider or env vars',
     envVars: ['MINIMAX_API_KEY'],
-    notes: 'Anthropic-compatible MiniMax endpoint; defaults to MiniMax-M3.',
+    notes: 'Anthropic-compatible MiniMax endpoint; defaults to MiniMax-M3.1-Flash.',
   },
   {
     id: 'longcat',

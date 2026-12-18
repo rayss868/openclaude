@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -7,11 +7,22 @@ import {
   releaseSharedMutationLock,
 } from '../test/sharedMutationLock.js'
 
+import * as policyLimits from '../services/policyLimits/index.js'
+
+// mock.module registrations are process-global and mock.restore() does not
+// undo them, so the real modules are re-registered after every test to keep
+// the partial mocks from leaking into other files that share this process.
+const realEvents = await import(`./telemetry/events.js?real=${Date.now()}`)
+const realAnalytics = await import(
+	`../services/analytics/index.js?real=${Date.now()}`
+)
+
 type HookChainsModule = typeof import('./hookChains.js')
 
 const tempDirs: string[] = []
-const originalHookChainsEnabled = process.env.CLAUDE_CODE_ENABLE_HOOK_CHAINS
+const originalHookChainsEnabled = process.env.OPENCLAUDE_ENABLE_HOOK_CHAINS
 
+/** Write a hook-chain fixture configuration in a temporary directory owned by the test. */
 async function makeConfigFile(config: unknown): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), 'openclaude-hook-chains-'))
   tempDirs.push(dir)
@@ -20,6 +31,7 @@ async function makeConfigFile(config: unknown): Promise<string> {
   return filePath
 }
 
+/** Load a fresh hook-chain module with deterministic policy and telemetry behavior. */
 async function importHookChainsModule(options?: {
   allowRemoteSessions?: boolean
 }): Promise<HookChainsModule> {
@@ -35,26 +47,26 @@ async function importHookChainsModule(options?: {
     logOTelEvent: async () => {},
   }))
 
-  mock.module('../services/policyLimits/index.js', () => ({
-    isPolicyAllowed: () => allowRemoteSessions,
-  }))
+  spyOn(policyLimits, 'isPolicyAllowed').mockImplementation(() => allowRemoteSessions)
 
   return import(`./hookChains.js?test=${Date.now()}-${Math.random()}`)
 }
 
 beforeEach(async () => {
   await acquireSharedMutationLock('utils/hookChains.test.ts')
-  process.env.CLAUDE_CODE_ENABLE_HOOK_CHAINS = '1'
+  process.env.OPENCLAUDE_ENABLE_HOOK_CHAINS = '1'
 })
 
 afterEach(async () => {
   try {
     mock.restore()
+    mock.module('./telemetry/events.js', () => realEvents)
+    mock.module('../services/analytics/index.js', () => realAnalytics)
 
     if (originalHookChainsEnabled === undefined) {
-      delete process.env.CLAUDE_CODE_ENABLE_HOOK_CHAINS
+      delete process.env.OPENCLAUDE_ENABLE_HOOK_CHAINS
     } else {
-      process.env.CLAUDE_CODE_ENABLE_HOOK_CHAINS = originalHookChainsEnabled
+      process.env.OPENCLAUDE_ENABLE_HOOK_CHAINS = originalHookChainsEnabled
     }
 
     await Promise.all(
@@ -67,7 +79,7 @@ afterEach(async () => {
 
 describe('hookChains schema validation', () => {
   test('returns disabled config when env gate is unset', async () => {
-    delete process.env.CLAUDE_CODE_ENABLE_HOOK_CHAINS
+    delete process.env.OPENCLAUDE_ENABLE_HOOK_CHAINS
     const mod = await importHookChainsModule()
 
     const configPath = await makeConfigFile({

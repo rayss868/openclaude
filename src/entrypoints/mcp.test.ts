@@ -10,10 +10,10 @@ import {
 await acquireSharedMutationLock('entrypoints/mcp.test.ts')
 
 const originalDisableExperimentalBetas =
-  process.env.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS
+  process.env.OPENCLAUDE_DISABLE_EXPERIMENTAL_BETAS
 
 // Mock the MCP client service to control the tools and connections returned
-const mockGetMcpToolsCommandsAndResources = mock(async (onConnectionAttempt: any) => {})
+const mockGetMcpToolsCommandsAndResources = mock(async (onConnectionAttempt: Parameters<typeof import('../services/mcp/client.js').getMcpToolsCommandsAndResources>[0]) => {})
 const realMcpClient = await import(
   `../services/mcp/client.js?real=${Date.now()}-${Math.random()}`
 )
@@ -27,10 +27,14 @@ const { getCombinedTools, loadReexposedMcpTools } = await import('./mcp.js')
 afterAll(() => {
   try {
     mock.restore()
+    // mock.restore() does not undo mock.module(): re-register the real client
+    // so the stub cannot leak into later test files in the same process
+    // (resourceTemplates.test.ts calls the real getMcpToolsCommandsAndResources).
+    mock.module('../services/mcp/client.js', () => realMcpClient)
     if (originalDisableExperimentalBetas === undefined) {
-      delete process.env.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS
+      delete process.env.OPENCLAUDE_DISABLE_EXPERIMENTAL_BETAS
     } else {
-      process.env.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS =
+      process.env.OPENCLAUDE_DISABLE_EXPERIMENTAL_BETAS =
         originalDisableExperimentalBetas
     }
   } finally {

@@ -1,3 +1,6 @@
+import { createUserMessage } from '../../utils/messages.js'
+import type { Message } from '../../types/message.js'
+import { createFileStateCacheWithSizeLimit } from '../../utils/fileStateCache.js'
 import { describe, expect, test } from 'bun:test'
 
 import {
@@ -11,15 +14,15 @@ import { clearConversation } from './conversation.js'
 
 describe('/clear goal lifecycle', () => {
   test('/clear clears active goal state', async () => {
-    const previousBareMode = process.env.CLAUDE_CODE_SIMPLE
+    const previousBareMode = process.env.OPENCLAUDE_SIMPLE
     const previousSessionId = getSessionId()
     const previousSessionProjectDir = getSessionProjectDir()
-    process.env.CLAUDE_CODE_SIMPLE = '1'
+    process.env.OPENCLAUDE_SIMPLE = '1'
     let state: AppState = {
       ...getDefaultAppState(),
       goal: createGoalState('finish implementation'),
     }
-    let messages: any[] = [{ type: 'user', uuid: 'user-1' }]
+    let messages: Message[] = [createUserMessage({ content: 'hello' })]
     let sawEmptyMessages = false
 
     try {
@@ -28,7 +31,7 @@ describe('/clear goal lifecycle', () => {
           messages = updater(messages)
           if (messages.length === 0) sawEmptyMessages = true
         },
-        readFileState: new Map() as any,
+        readFileState: createFileStateCacheWithSizeLimit(100),
         getAppState: () => state,
         setAppState: updater => {
           state = updater(state)
@@ -36,9 +39,9 @@ describe('/clear goal lifecycle', () => {
       })
     } finally {
       if (previousBareMode === undefined) {
-        delete process.env.CLAUDE_CODE_SIMPLE
+        delete process.env.OPENCLAUDE_SIMPLE
       } else {
-        process.env.CLAUDE_CODE_SIMPLE = previousBareMode
+        process.env.OPENCLAUDE_SIMPLE = previousBareMode
       }
       switchSession(previousSessionId, previousSessionProjectDir)
     }

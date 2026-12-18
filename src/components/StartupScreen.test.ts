@@ -1,3 +1,4 @@
+import { snapshotEnv } from '../test/envSnapshot.js'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, test } from 'bun:test'
 
 const actualSettings = await import('../utils/settings/settings.js')
@@ -36,19 +37,24 @@ import {
 
 const ENV_KEYS = [
   'CI',
-  'CLAUDE_CODE_USE_OPENAI',
-  'CLAUDE_CODE_USE_GEMINI',
-  'CLAUDE_CODE_USE_GITHUB',
-  'CLAUDE_CODE_USE_BEDROCK',
-  'CLAUDE_CODE_USE_VERTEX',
-  'CLAUDE_CODE_USE_MISTRAL',
+  'OPENCLAUDE_USE_OPENAI',
+  'OPENCLAUDE_USE_GEMINI',
+  'OPENCLAUDE_USE_GEMINI_VERTEX',
+  'OPENCLAUDE_USE_GITHUB',
+  'OPENCLAUDE_USE_BEDROCK',
+  'OPENCLAUDE_USE_VERTEX',
+  'OPENCLAUDE_USE_MISTRAL',
   'OPENAI_BASE_URL',
+  'OPENAI_API_BASE',
+  'CLINE_API_KEY',
+  'APISMART_API_KEY',
   'OPENAI_API_KEY',
   'OPENAI_MODEL',
+  'OPENCLAUDE_PROVIDER_ROUTE_ID',
   'GEMINI_MODEL',
   'MISTRAL_MODEL',
   'ANTHROPIC_MODEL',
-  'CLAUDE_MODEL',
+  'OPENCLAUDE_MODEL',
   'NVIDIA_NIM',
   'MINIMAX_API_KEY',
   'XAI_API_KEY',
@@ -105,7 +111,7 @@ afterEach(() => {
 })
 
 function setupOpenAIMode(baseUrl: string, model: string): void {
-  process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  process.env.OPENCLAUDE_USE_OPENAI = '1'
   process.env.OPENAI_BASE_URL = baseUrl
   process.env.OPENAI_MODEL = model
   process.env.OPENAI_API_KEY = 'test-key'
@@ -293,6 +299,23 @@ describe('detectProvider — direct vendor endpoints', () => {
     expect(detectProvider().name).toBe('Z.AI')
   })
 
+  test('shows the direct OpenAI fallback when no model is configured', () => {
+    process.env.OPENCLAUDE_USE_OPENAI = '1'
+    expect(detectProvider().model).toBe('gpt-6-luna')
+  })
+
+  test('keeps the gateway fallback when only a ClinePass key supplies the endpoint', () => {
+    process.env.OPENCLAUDE_USE_OPENAI = '1'
+    process.env.CLINE_API_KEY = 'cp-test'
+    expect(detectProvider()).toMatchObject({
+      baseUrl: 'https://api.cline.bot/api/v1',
+      model: 'gpt-4o',
+    })
+
+    process.env.OPENAI_BASE_URL = 'https://api.openai.com/v1'
+    expect(detectProvider().model).toBe('gpt-6-luna')
+  })
+
   test('default OpenAI URL + gpt-4o labels as OpenAI', () => {
     setupOpenAIMode('https://api.openai.com/v1', 'gpt-4o')
     expect(detectProvider().name).toBe('OpenAI')
@@ -391,15 +414,15 @@ describe('detectProvider — modelOverride from --model flag', () => {
     expect(result.model).toContain('opus')
   })
 
-  test('modelOverride takes priority over CLAUDE_MODEL env var', () => {
-    process.env.CLAUDE_MODEL = 'claude-haiku-4-5-20251001'
+  test('modelOverride takes priority over OPENCLAUDE_MODEL env var', () => {
+    process.env.OPENCLAUDE_MODEL = 'claude-haiku-4-5-20251001'
     const result = detectProvider('claude-opus-4-6')
     expect(result.name).toBe('Anthropic')
     expect(result.model).toContain('opus')
   })
 
   test('modelOverride works for OpenAI provider', () => {
-    process.env.CLAUDE_CODE_USE_OPENAI = '1'
+    process.env.OPENCLAUDE_USE_OPENAI = '1'
     process.env.OPENAI_API_KEY = 'test-key'
     process.env.OPENAI_MODEL = 'gpt-4o'
     const result = detectProvider('gpt-4-turbo')
@@ -407,20 +430,20 @@ describe('detectProvider — modelOverride from --model flag', () => {
   })
 
   test('modelOverride works for Gemini provider', () => {
-    process.env.CLAUDE_CODE_USE_GEMINI = '1'
+    process.env.OPENCLAUDE_USE_GEMINI = '1'
     const result = detectProvider('gemini-2.5-pro')
     expect(result.name).toBe('Google AI / Gemini')
     expect(result.model).toBe('gemini-2.5-pro')
   })
 
   test('modelOverride works for Mistral provider', () => {
-    process.env.CLAUDE_CODE_USE_MISTRAL = '1'
+    process.env.OPENCLAUDE_USE_MISTRAL = '1'
     const result = detectProvider('mistral-large-latest')
     expect(result.model).toBe('mistral-large-latest')
   })
 
   test('modelOverride works for GitHub provider', () => {
-    process.env.CLAUDE_CODE_USE_GITHUB = '1'
+    process.env.OPENCLAUDE_USE_GITHUB = '1'
     const result = detectProvider('gpt-4o')
     expect(result.model).toContain('gpt-4o')
   })
@@ -438,4 +461,32 @@ describe('detectProvider — modelOverride from --model flag', () => {
     expect(result.name).toBe('Anthropic')
     expect(result.model).toContain('sonnet')
   })
+})
+
+test.each([
+  ['my-project', undefined, 'my-project'],
+  [undefined, 'adc', '<ADC-resolved project>'],
+] as const)('native startup displays the project or ADC placeholder', (project, mode, displayed) => {
+  const restore = snapshotEnv(['OPENCLAUDE_USE_GEMINI_VERTEX', 'GEMINI_VERTEX_PROJECT',
+    'GOOGLE_CLOUD_PROJECT', 'GCLOUD_PROJECT', 'GOOGLE_PROJECT_ID',
+    'GEMINI_VERTEX_LOCATION', 'GEMINI_VERTEX_MODEL', 'GEMINI_VERTEX_AUTH_MODE'], { clear: true })
+  try {
+    process.env.OPENCLAUDE_USE_GEMINI_VERTEX = 'yes'
+    if (project) process.env.GEMINI_VERTEX_PROJECT = project
+    if (mode) process.env.GEMINI_VERTEX_AUTH_MODE = mode
+    expect(detectProvider()).toMatchObject({
+      name: 'Gemini Vertex', model: 'gemini-3.8-flash',
+      baseUrl: 'https://aiplatform.googleapis.com/v1/projects/' + displayed + '/locations/global',
+    })
+  } finally {
+    restore()
+  }
+})
+
+test('localhost:8000 labels as generic local unless rapid-mlx is explicitly selected', () => {
+  setupOpenAIMode('http://localhost:8000/v1', 'Qwen/Qwen3-8B')
+  expect(detectProvider().name).toBe('Local OpenAI-compatible')
+
+  process.env.OPENCLAUDE_PROVIDER_ROUTE_ID = 'rapid-mlx'
+  expect(detectProvider().name).toBe('Rapid-MLX')
 })

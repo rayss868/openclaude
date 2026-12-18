@@ -217,7 +217,7 @@ function ripGrepRaw(
   // WSL has severe performance penalty for file reads (3-5x slower on WSL2)
   const defaultTimeout = getPlatform() === 'wsl' ? 60_000 : 20_000
   const parsedSeconds =
-    parseInt(process.env.CLAUDE_CODE_GLOB_TIMEOUT_SECONDS || '', 10) || 0
+    parseInt(process.env.OPENCLAUDE_GLOB_TIMEOUT_SECONDS || '', 10) || 0
   const timeout = parsedSeconds > 0 ? parsedSeconds * 1000 : defaultTimeout
 
   // For embedded ripgrep, use spawn with argv0 (execFile doesn't support argv0 properly)
@@ -229,14 +229,19 @@ function ripGrepRaw(
       windowsHide: true,
     })
 
+    // Decode as a stream: a multi-byte UTF-8 character can be split across
+    // pipe chunks, and decoding each chunk on its own turns it into U+FFFD.
+    child.stdout?.setEncoding('utf8')
+    child.stderr?.setEncoding('utf8')
+
     let stdout = ''
     let stderr = ''
     let stdoutTruncated = false
     let stderrTruncated = false
 
-    child.stdout?.on('data', (data: Buffer) => {
+    child.stdout?.on('data', (data: string) => {
       if (!stdoutTruncated) {
-        stdout += data.toString()
+        stdout += data
         if (stdout.length > MAX_BUFFER_SIZE) {
           stdout = stdout.slice(0, MAX_BUFFER_SIZE)
           stdoutTruncated = true
@@ -244,9 +249,9 @@ function ripGrepRaw(
       }
     })
 
-    child.stderr?.on('data', (data: Buffer) => {
+    child.stderr?.on('data', (data: string) => {
       if (!stderrTruncated) {
-        stderr += data.toString()
+        stderr += data
         if (stderr.length > MAX_BUFFER_SIZE) {
           stderr = stderr.slice(0, MAX_BUFFER_SIZE)
           stderrTruncated = true
@@ -402,9 +407,12 @@ export async function ripGrepStream(
     })
 
     const stripCR = (l: string) => (l.endsWith('\r') ? l.slice(0, -1) : l)
+    // Decode as a stream: a multi-byte UTF-8 character can be split across
+    // pipe chunks, and decoding each chunk on its own turns it into U+FFFD.
+    child.stdout?.setEncoding('utf8')
     let remainder = ''
-    child.stdout?.on('data', (chunk: Buffer) => {
-      const data = remainder + chunk.toString()
+    child.stdout?.on('data', (chunk: string) => {
+      const data = remainder + chunk
       const lines = data.split('\n')
       remainder = lines.pop() ?? ''
       if (lines.length) onLines(lines.map(stripCR))

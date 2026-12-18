@@ -233,7 +233,7 @@ export const getSystemContext = memoize(
     logForDiagnosticsNoPII('info', 'system_context_started')
 
     const gitStatusPromise =
-      isEnvTruthy(process.env.CLAUDE_CODE_REMOTE) ||
+      isEnvTruthy(process.env.OPENCLAUDE_REMOTE) ||
       !shouldIncludeGitInstructions()
         ? Promise.resolve(null)
         : getGitStatus()

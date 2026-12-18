@@ -44,9 +44,7 @@ const McpOAuthConfigSchema = lazySchema(() =>
   z.object({
     clientId: z.string().optional(),
     callbackPort: z.number().int().positive().optional(),
-    authServerMetadataUrl: z
-      .string()
-      .url()
+    authServerMetadataUrl: z.url()
       .startsWith('https://', {
         message: 'authServerMetadataUrl must use https://',
       })
@@ -162,6 +160,8 @@ export type McpServerConfig = z.infer<ReturnType<typeof McpServerConfigSchema>>
 
 export type ScopedMcpServerConfig = McpServerConfig & {
   scope: ConfigScope
+  /** Directory bound by a host that connects MCP on behalf of a workspace. */
+  workingDirectory?: string
   // For plugin-provided servers: the providing plugin's LoadedPlugin.source
   // (e.g. 'slack@anthropic'). Stashed at config-build time so the channel
   // gate doesn't have to race AppState.plugins.enabled hydration.

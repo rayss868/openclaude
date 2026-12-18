@@ -1,9 +1,14 @@
-import { describe, expect, test } from 'bun:test'
+type QueryEvent = ReturnType<typeof import('../query.js').query> extends AsyncGenerator<infer Event> ? Event : never
+import type { ToolUseContext } from '../Tool.js'
+import type { AssistantMessage } from '../types/message.js'
+import type { Message } from '../types/message.js'
+import { describe, expect, test, vi } from 'bun:test'
 
 import { getDefaultAppState, type AppState } from '../state/AppStateStore.js'
 import { createGoalState } from '../services/goal/state.js'
 import { asSystemPrompt } from '../utils/systemPromptType.js'
 import { INTERRUPT_MESSAGE } from '../utils/messages.js'
+import { QueryGuard } from '../utils/QueryGuard.js'
 import { handleStopHooks } from './stopHooks.js'
 import type { GoalEvaluationDeps } from '../services/goal/controller.js'
 
@@ -25,7 +30,7 @@ function assistant(uuid: string, text: string) {
       },
       content: [{ type: 'text', text }],
     },
-  }
+  } as AssistantMessage
 }
 
 function makeToolUseContext(appStateRef: { current: AppState }) {
@@ -38,13 +43,13 @@ function makeToolUseContext(appStateRef: { current: AppState }) {
     setAppState: (updater: (prev: AppState) => AppState) => {
       appStateRef.current = updater(appStateRef.current)
     },
-  } as any
+  } as ToolUseContext
 }
 
-async function drain(
-  generator: AsyncGenerator<any, any>,
-): Promise<{ yielded: any[]; returned: any }> {
-  const yielded: any[] = []
+async function drain<Yield, Return>(
+  generator: AsyncGenerator<Yield, Return>,
+): Promise<{ yielded: Yield[]; returned: Return }> {
+  const yielded: Yield[] = []
   while (true) {
     const next = await generator.next()
     if (next.done) return { yielded, returned: next.value }
@@ -72,7 +77,7 @@ describe('goal continuation stop-hook precedence', () => {
     const { returned } = await drain(
       handleStopHooks(
         [],
-        [assistant('assistant-1', 'Done.') as any],
+        [assistant('assistant-1', 'Done.')],
         asSystemPrompt([]),
         {},
         {},
@@ -82,7 +87,7 @@ describe('goal continuation stop-hook precedence', () => {
         goalEvaluationDeps,
         {
           executeStopHooks: async function* () {
-            yield { blockingError: { blockingError: 'blocked' } } as any
+            yield { blockingError: { blockingError: 'blocked', command: 'test' } }
           },
           getStopHookMessage: () => 'stop hook blocked',
           isTeammate: () => false,
@@ -118,7 +123,7 @@ describe('goal continuation stop-hook precedence', () => {
     const { returned } = await drain(
       handleStopHooks(
         [],
-        [assistant('assistant-1', 'Done.') as any],
+        [assistant('assistant-1', 'Done.')],
         asSystemPrompt([]),
         {},
         {},
@@ -131,7 +136,7 @@ describe('goal continuation stop-hook precedence', () => {
             yield {
               preventContinuation: true,
               stopReason: 'hook stopped continuation',
-            } as any
+            }
           },
           isTeammate: () => false,
         },
@@ -167,7 +172,7 @@ describe('goal continuation stop-hook precedence', () => {
     const { returned } = await drain(
       handleStopHooks(
         [],
-        [assistant('assistant-1', 'Done.') as any],
+        [assistant('assistant-1', 'Done.')],
         asSystemPrompt([]),
         {},
         {},
@@ -208,7 +213,7 @@ describe('goal continuation stop-hook precedence', () => {
     const { yielded, returned } = await drain(
       handleStopHooks(
         [],
-        [assistant('assistant-1', 'Done.') as any],
+        [assistant('assistant-1', 'Done.')],
         asSystemPrompt([]),
         {},
         {},
@@ -228,23 +233,142 @@ describe('goal continuation stop-hook precedence', () => {
     )
     expect(returned.blockingErrors).toHaveLength(1)
     expect(yieldedUserMessages).toHaveLength(1)
-    expect(yieldedUserMessages[0]).toBe(returned.blockingErrors[0])
-    expect(yieldedUserMessages[0].message.content).toContain('Run tests.')
+    expect<Message>(yieldedUserMessages[0]).toBe(returned.blockingErrors[0])
+    expect(yieldedUserMessages[0].message.content as string).toContain('Run tests.')
+  })
+
+  test('goal continuation starts a fresh query hard-maximum window', async () => {
+    const appStateRef = {
+      current: {
+        ...getDefaultAppState(),
+        goal: createGoalState('finish implementation'),
+      },
+    }
+    const goalEvaluationDeps: GoalEvaluationDeps = {
+      evaluateGoal: async () => ({
+        complete: false,
+        confidence: 0.7,
+        decision: 'incomplete',
+        reason: 'Tests have not been run.',
+        nextInstruction: 'Run tests.',
+      }),
+      saveGoalState: async () => {},
+    }
+    vi.useFakeTimers()
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const guard = new QueryGuard({
+        idleTimeoutMs: 60_000,
+        hardMaxQueryMs: 1_000,
+      })
+      const gen = guard.tryStart()!
+      // Wired the same way as the REPL's queryActivity.
+      const toolUseContext = {
+        ...makeToolUseContext(appStateRef),
+        queryActivity: {
+          registerActivity: (reason: string) =>
+            guard.registerActivity(reason, gen),
+          acquireLease: input => guard.acquireLease(input, gen),
+          renewHardMaxWindow: () => guard.renewHardMaxWindow(gen),
+        },
+      } as ToolUseContext
+
+      vi.advanceTimersByTime(900)
+      const { returned } = await drain(
+        handleStopHooks(
+          [],
+          [assistant('assistant-1', 'Done.')],
+          asSystemPrompt([]),
+          {},
+          {},
+          toolUseContext,
+          'sdk',
+          false,
+          goalEvaluationDeps,
+          {
+            executeStopHooks: async function* () {},
+            isTeammate: () => false,
+          },
+        ),
+      )
+      expect(returned.blockingErrors).toHaveLength(1)
+
+      // The continuation turn outlives the first turn's hard-max boundary.
+      vi.advanceTimersByTime(900)
+      expect(guard.isActive).toBe(true)
+
+      vi.advanceTimersByTime(100)
+      expect(guard.isActive).toBe(false)
+    } finally {
+      consoleError.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  test('completed goal does not renew the query hard-maximum window', async () => {
+    const appStateRef = {
+      current: {
+        ...getDefaultAppState(),
+        goal: createGoalState('finish implementation'),
+      },
+    }
+    const goalEvaluationDeps: GoalEvaluationDeps = {
+      evaluateGoal: async () => ({
+        complete: true,
+        confidence: 0.9,
+        decision: 'complete',
+        reason: 'All tests pass.',
+        nextInstruction: null,
+      }),
+      saveGoalState: async () => {},
+    }
+    let renewals = 0
+    const toolUseContext = {
+      ...makeToolUseContext(appStateRef),
+      queryActivity: {
+        registerActivity: () => {},
+        acquireLease: () => ({ id: '', release() {} }),
+        renewHardMaxWindow: () => {
+          renewals++
+        },
+      },
+    } as ToolUseContext
+
+    const { returned } = await drain(
+      handleStopHooks(
+        [],
+        [assistant('assistant-1', 'Done.')],
+        asSystemPrompt([]),
+        {},
+        {},
+        toolUseContext,
+        'sdk',
+        false,
+        goalEvaluationDeps,
+        {
+          executeStopHooks: async function* () {},
+          isTeammate: () => false,
+        },
+      ),
+    )
+
+    expect(returned.blockingErrors).toHaveLength(0)
+    expect(renewals).toBe(0)
   })
 })
 
-function interruptionMessages(yielded: any[]) {
+function interruptionMessages(yielded: QueryEvent[]) {
   return yielded.filter(
     message =>
       message.type === 'user' &&
       Array.isArray(message.message.content) &&
       message.message.content.some(
-        (part: any) => part.type === 'text' && part.text === INTERRUPT_MESSAGE,
+        (part) => part.type === 'text' && part.text === INTERRUPT_MESSAGE,
       ),
   )
 }
 
-function systemMessages(yielded: any[]) {
+function systemMessages(yielded: QueryEvent[]) {
   return yielded.filter(message => message.type === 'system')
 }
 
@@ -256,7 +380,7 @@ describe('handleStopHooks abort-reason handling', () => {
     const { yielded, returned } = await drain(
       handleStopHooks(
         [],
-        [assistant('assistant-1', 'Done.') as any],
+        [assistant('assistant-1', 'Done.')],
         asSystemPrompt([]),
         {},
         {},
@@ -269,7 +393,7 @@ describe('handleStopHooks abort-reason handling', () => {
           // abort branch in handleStopHooks runs with reason 'interrupt'.
           executeStopHooks: async function* () {
             toolUseContext.abortController.abort('interrupt')
-            yield {} as any
+            yield {}
           },
           isTeammate: () => false,
         },
@@ -287,7 +411,7 @@ describe('handleStopHooks abort-reason handling', () => {
     const { yielded, returned } = await drain(
       handleStopHooks(
         [],
-        [assistant('assistant-1', 'Done.') as any],
+        [assistant('assistant-1', 'Done.')],
         asSystemPrompt([]),
         {},
         {},
@@ -298,7 +422,7 @@ describe('handleStopHooks abort-reason handling', () => {
         {
           executeStopHooks: async function* () {
             toolUseContext.abortController.abort('query-timeout')
-            yield {} as any
+            yield {}
           },
           isTeammate: () => false,
         },
@@ -322,7 +446,7 @@ describe('handleStopHooks abort-reason handling', () => {
     const { yielded, returned } = await drain(
       handleStopHooks(
         [],
-        [assistant('assistant-1', 'Done.') as any],
+        [assistant('assistant-1', 'Done.')],
         asSystemPrompt([]),
         {},
         {},
@@ -333,7 +457,7 @@ describe('handleStopHooks abort-reason handling', () => {
         {
           executeStopHooks: async function* () {
             toolUseContext.abortController.abort('background')
-            yield {} as any
+            yield {}
           },
           isTeammate: () => false,
         },
@@ -357,7 +481,7 @@ describe('handleStopHooks abort-reason handling', () => {
     const { yielded, returned } = await drain(
       handleStopHooks(
         [],
-        [assistant('assistant-1', 'Done.') as any],
+        [assistant('assistant-1', 'Done.')],
         asSystemPrompt([]),
         {},
         {},
@@ -369,7 +493,7 @@ describe('handleStopHooks abort-reason handling', () => {
           // Default abort (user cancel) must still emit the interruption.
           executeStopHooks: async function* () {
             toolUseContext.abortController.abort()
-            yield {} as any
+            yield {}
           },
           isTeammate: () => false,
         },

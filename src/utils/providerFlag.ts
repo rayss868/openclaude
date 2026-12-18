@@ -29,12 +29,17 @@ import {
   resolveRouteIdFromBaseUrl,
 } from '../integrations/index.js'
 import { PRESET_VENDOR_MAP } from '../integrations/compatibility.js'
+import { isCanonicalAimlapiInferenceBaseUrl } from '../integrations/aimlapi/config.js'
 import { getCommandcodeChatCompletionsModelError } from '../integrations/gateways/commandcode.js'
 import {
+  isCanonicalApiRouteInferenceBaseUrl,
   isCanonicalApismartInferenceBaseUrl,
   isCanonicalConcentrateInferenceBaseUrl,
   isCanonicalLlmtrInferenceBaseUrl,
   isCanonicalCommandcodeInferenceBaseUrl,
+  isCanonicalMergeGatewayInferenceBaseUrl,
+  isGmiCloudBaseUrl,
+  normalizeComparableBaseUrl,
   resolveActiveRouteIdFromEnv,
 } from '../integrations/routeMetadata.js'
 import { hasUsableOpenAICredential } from '../services/api/credentialPool.js'
@@ -44,6 +49,11 @@ import {
   argsBeforeModelOwningSubcommand,
   parseRootOptionValue,
 } from './printFlag.js'
+import {
+  PROVIDER_SELECTION_FLAGS,
+  clearProviderSelectionFlags,
+} from './providerSelectionFlags.js'
+import { isEnvTruthy } from './envUtils.js'
 
 const PREFERRED_PROVIDER_ORDER = [
   'anthropic',
@@ -62,6 +72,7 @@ const PREFERRED_PROVIDER_ORDER = [
   'minimax',
   'venice',
   'atlas-cloud',
+  'gmi-cloud',
   'nearai',
   'fireworks',
   'longcat',
@@ -98,6 +109,16 @@ let rememberedProviderFlag:
     }
   | null = null
 
+const PROFILE_ENV_APPLIED_ID = 'OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED_ID'
+
+let rememberedModelFlag:
+  | {
+      model: string
+      profileId: string
+      routeIdentity: string
+    }
+  | null = null
+
 /**
  * Extract the value of --provider from argv.
  * Returns null if the flag is absent or has no value.
@@ -126,6 +147,10 @@ export function applyProviderFlagFromArgs(
   return result
 }
 
+/**
+ * Reapply the explicit provider after settings merge. Throw on validation
+ * failure so callers cannot silently continue with a different provider.
+ */
 export function reapplyRememberedProviderFlag():
   | { error?: string }
   | undefined {
@@ -136,7 +161,9 @@ export function reapplyRememberedProviderFlag():
     args.push('--model', rememberedProviderFlag.model)
   }
 
-  return applyProviderFlag(rememberedProviderFlag.provider, args)
+  const result = applyProviderFlag(rememberedProviderFlag.provider, args)
+  if (result.error) throw new Error(result.error)
+  return result
 }
 
 export function clearRememberedProviderFlagForTests(): void {
@@ -202,9 +229,19 @@ function getConfiguredOpenAIBaseUrl(): string | undefined {
 }
 
 function shouldReplaceStaleKnownBaseUrl(provider: string): boolean {
-  const currentRouteId = resolveRouteIdFromBaseUrl(
-    getConfiguredOpenAIBaseUrl(),
-  )
+  const configuredBaseUrl = getConfiguredOpenAIBaseUrl()
+  const rapidMlxDefaultBaseUrl = getGateway('rapid-mlx')?.defaultBaseUrl
+  const isStampedRapidMlxDefault =
+    process.env.OPENCLAUDE_PROVIDER_ROUTE_ID?.trim() === 'rapid-mlx' &&
+    Boolean(
+      configuredBaseUrl &&
+        rapidMlxDefaultBaseUrl &&
+        normalizeComparableBaseUrl(configuredBaseUrl) ===
+          normalizeComparableBaseUrl(rapidMlxDefaultBaseUrl),
+    )
+  const currentRouteId =
+    resolveRouteIdFromBaseUrl(configuredBaseUrl) ??
+    (isStampedRapidMlxDefault ? 'rapid-mlx' : null)
   if (!currentRouteId) {
     return false
   }
@@ -286,12 +323,15 @@ function usableProviderModelEnvValue(
  * provider-specific *_MODEL env var directly.
  *
  * Routes the value to the env var matching the already-active provider
- * (detected from CLAUDE_CODE_USE_* vars set by saved profile or env). Returns
+ * (detected from OPENCLAUDE_USE_* vars set by saved profile or env). Returns
  * undefined when --model is absent or --provider is present (that path is
  * handled by applyProviderFlagFromArgs).
  */
 export function applyModelFlagFromArgs(
   args: string[],
+  options?: {
+    rememberForSettingsEnv?: boolean
+  },
 ): { error?: string } | undefined {
   if (parseProviderFlag(args)) return
   const model = parseModelFlag(args)
@@ -308,20 +348,69 @@ export function applyModelFlagFromArgs(
     if (error) return { error }
   }
 
-  const useGemini =
-    process.env.CLAUDE_CODE_USE_GEMINI === '1' ||
-    process.env.CLAUDE_CODE_USE_GEMINI === 'true'
-  const useMistral =
-    process.env.CLAUDE_CODE_USE_MISTRAL === '1' ||
-    process.env.CLAUDE_CODE_USE_MISTRAL === 'true'
-  const useOpenAI =
-    process.env.CLAUDE_CODE_USE_OPENAI === '1' ||
-    process.env.CLAUDE_CODE_USE_OPENAI === 'true'
-  const useGithub =
-    process.env.CLAUDE_CODE_USE_GITHUB === '1' ||
-    process.env.CLAUDE_CODE_USE_GITHUB === 'true'
+  applyModelToActiveProviderEnv(effectiveModel)
+  if (options?.rememberForSettingsEnv) {
+    const profileId = process.env[PROFILE_ENV_APPLIED_ID]?.trim()
+    // Only saved profiles need replay to undo their model being restored by
+    // settings merges. An absent ID cannot identify an env-only provider.
+    rememberedModelFlag = profileId &&
+      process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED === '1'
+      ? { model: effectiveModel, profileId, routeIdentity: getModelFlagRouteIdentity() }
+      : null
+  }
 
-  if (useGemini) {
+  return {}
+}
+
+// Settings env merges re-apply the active saved profile, which restores the
+// profile's model over a standalone --model (#2388). Restore the flag only
+// while the original profile AND route are active: editing a profile can keep
+// its ID while changing the endpoint or protocol that accepts the model.
+export function reapplyRememberedModelFlag(): void {
+  if (!rememberedModelFlag) return
+  const profileId = process.env[PROFILE_ENV_APPLIED_ID]?.trim() || undefined
+  if (
+    process.env.OPENCLAUDE_PROVIDER_PROFILE_ENV_APPLIED !== '1' ||
+    profileId !== rememberedModelFlag.profileId ||
+    getModelFlagRouteIdentity() !== rememberedModelFlag.routeIdentity
+  ) return
+  applyModelToActiveProviderEnv(rememberedModelFlag.model)
+}
+
+function getModelFlagRouteIdentity(): string {
+  // Route IDs alone cannot distinguish two custom endpoints. Exclude model
+  // defaults and credentials so ordinary profile reconciliation/key rotation
+  // still restores the startup override on the same route.
+  return JSON.stringify([
+    resolveActiveRouteIdFromEnv(process.env),
+    PROVIDER_SELECTION_FLAGS.map(flag => isEnvTruthy(process.env[flag])),
+    process.env.OPENAI_BASE_URL,
+    process.env.OPENAI_API_BASE,
+    process.env.OPENAI_API_FORMAT,
+    process.env.OPENAI_AZURE_STYLE,
+    process.env.ANTHROPIC_BASE_URL,
+    process.env.ANTHROPIC_BEDROCK_BASE_URL,
+    process.env.ANTHROPIC_VERTEX_BASE_URL,
+    process.env.GEMINI_BASE_URL,
+    process.env.MISTRAL_BASE_URL,
+    process.env.GITHUB_ENTERPRISE_URL,
+  ])
+}
+
+export function clearRememberedModelFlagForTests(): void {
+  rememberedModelFlag = null
+}
+
+function applyModelToActiveProviderEnv(effectiveModel: string): void {
+  const useGeminiVertex = isEnvTruthy(process.env.OPENCLAUDE_USE_GEMINI_VERTEX)
+  const useGemini = isEnvTruthy(process.env.OPENCLAUDE_USE_GEMINI)
+  const useMistral = isEnvTruthy(process.env.OPENCLAUDE_USE_MISTRAL)
+  const useOpenAI = isEnvTruthy(process.env.OPENCLAUDE_USE_OPENAI)
+  const useGithub = isEnvTruthy(process.env.OPENCLAUDE_USE_GITHUB)
+
+  if (useGeminiVertex) {
+    process.env.GEMINI_VERTEX_MODEL = effectiveModel
+  } else if (useGemini) {
     process.env.GEMINI_MODEL = effectiveModel
   } else if (useMistral) {
     process.env.MISTRAL_MODEL = effectiveModel
@@ -330,13 +419,11 @@ export function applyModelFlagFromArgs(
   } else {
     process.env.ANTHROPIC_MODEL = effectiveModel
   }
-
-  return {}
 }
 
 /**
  * Apply a provider name to process.env.
- * Sets the required CLAUDE_CODE_USE_* flag and any provider-specific
+ * Sets the required OPENCLAUDE_USE_* flag and any provider-specific
  * defaults (Ollama base URL, model routing). Preserves explicit custom
  * endpoint env vars for descriptor-backed defaults, while replacing stale
  * known provider endpoints when the user explicitly chooses a different
@@ -374,6 +461,27 @@ export function applyProviderFlag(
     if (error) return { error }
   }
 
+  // Validate before provider-state cleanup so invalid requests do not mutate env.
+  if (provider === 'custom-anthropic') {
+    if (!process.env.ANTHROPIC_BASE_URL?.trim()) {
+      return {
+        error: 'Custom Anthropic-compatible provider requires ANTHROPIC_BASE_URL.',
+      }
+    }
+    if (isFirstPartyAnthropicBaseUrlForEnv(process.env)) {
+      return {
+        error: 'Custom Anthropic-compatible provider requires a non-Anthropic ANTHROPIC_BASE_URL.',
+      }
+    }
+    const hasAuthToken = Boolean(process.env.ANTHROPIC_AUTH_TOKEN?.trim())
+    const hasApiKey = Boolean(process.env.ANTHROPIC_API_KEY?.trim())
+    if (!hasAuthToken && !hasApiKey) {
+      return {
+        error: 'Custom Anthropic-compatible provider requires ANTHROPIC_AUTH_TOKEN or ANTHROPIC_API_KEY.',
+      }
+    }
+  }
+
   const opengatewayApiKey = process.env.OPENGATEWAY_API_KEY?.trim()
   const copiedOpenAIKeyProvider =
     process.env.OPENAI_API_KEY !== undefined &&
@@ -399,14 +507,29 @@ export function applyProviderFlag(
                       process.env.OPENAI_API_KEY === process.env.ATLAS_CLOUD_API_KEY
                     ? 'atlas-cloud'
                       : process.env.OPENAI_API_KEY !== undefined &&
+                          process.env.OPENAI_API_KEY === process.env.GMI_API_KEY
+                        ? 'gmi-cloud'
+                      : process.env.OPENAI_API_KEY !== undefined &&
+                          process.env.OPENAI_API_KEY === process.env.ORCAROUTER_API_KEY
+                        ? 'orcarouter'
+                      : process.env.OPENAI_API_KEY !== undefined &&
+                          process.env.OPENAI_API_KEY === process.env.RUNCRATE_API_KEY
+                        ? 'runcrate'
+                      : process.env.OPENAI_API_KEY !== undefined &&
                           process.env.OPENAI_API_KEY === process.env.APISMART_API_KEY
                         ? 'apismart'
+                        : process.env.OPENAI_API_KEY !== undefined &&
+                          process.env.OPENAI_API_KEY === process.env.API_ROUTE_API_KEY
+                        ? 'api-route'
                         : process.env.OPENAI_API_KEY !== undefined &&
                           process.env.OPENAI_API_KEY === process.env.CONCENTRATE_API_KEY
                         ? 'concentrate'
                         : process.env.OPENAI_API_KEY !== undefined &&
                           process.env.OPENAI_API_KEY === process.env.LLMTR_API_KEY
                         ? 'llmtr'
+                        : process.env.OPENAI_API_KEY !== undefined &&
+                          process.env.OPENAI_API_KEY === process.env.MERGE_GATEWAY_API_KEY
+                        ? 'merge-gateway'
                         : process.env.OPENAI_API_KEY !== undefined &&
                           (process.env.OPENAI_API_KEY === process.env.CMD_API_KEY ||
                             process.env.OPENAI_API_KEY ===
@@ -433,13 +556,11 @@ export function applyProviderFlag(
                       ? 'cloudflare'
                       : null
 
-  delete process.env.CLAUDE_CODE_USE_OPENAI
-  delete process.env.CLAUDE_CODE_USE_GEMINI
-  delete process.env.CLAUDE_CODE_USE_MISTRAL
-  delete process.env.CLAUDE_CODE_USE_GITHUB
-  delete process.env.CLAUDE_CODE_USE_BEDROCK
-  delete process.env.CLAUDE_CODE_USE_VERTEX
-  delete process.env.CLAUDE_CODE_USE_FOUNDRY
+  // Clear every provider-selection flag — canonical and legacy — so switching
+  // providers never leaves a stale selection behind. Legacy CLAUDE_CODE_USE_*
+  // names remain valid during the migration, so a canonical-only delete would
+  // leave them truthy for subprocesses and the VS Code Control Center.
+  clearProviderSelectionFlags(process.env)
   delete process.env.NVIDIA_NIM
   if (copiedOpenAIKeyProvider && provider !== copiedOpenAIKeyProvider) {
     delete process.env.OPENAI_API_KEY
@@ -450,6 +571,22 @@ export function applyProviderFlag(
   // it follow a provider switch to another OpenAI-compatible endpoint.
   if (provider !== 'openai') {
     delete process.env.OPENAI_AZURE_STYLE
+  }
+
+  if (provider === 'rapid-mlx' || provider === 'chatgpt-plan') {
+    // The aimlapi marker withholds a proxy key from Toolbox and MCP.
+    // Drop that key before replacing the marker and inference URL.
+    const aimlapiBaseUrl =
+      getConfiguredOpenAIBaseUrl() ??
+      (process.env.OPENAI_BASE_URL?.trim() || process.env.OPENAI_API_BASE?.trim())
+    if (
+      process.env.OPENCLAUDE_PROVIDER_ROUTE_ID?.trim() === 'aimlapi' &&
+      aimlapiBaseUrl &&
+      !isCanonicalAimlapiInferenceBaseUrl(aimlapiBaseUrl)
+    ) {
+      delete process.env.AIMLAPI_API_KEY
+    }
+    process.env.OPENCLAUDE_PROVIDER_ROUTE_ID = provider
   }
 
   switch (provider) {
@@ -470,29 +607,15 @@ export function applyProviderFlag(
       // OpenAI-compatible env-only route override it later in startup.
       delete process.env.APISMART_API_KEY
       delete process.env.APISMART_MODEL
+      delete process.env.API_ROUTE_API_KEY
+      delete process.env.API_ROUTE_MODEL
       delete process.env.ANTHROPIC_AUTH_TOKEN
       delete process.env.ANTHROPIC_CUSTOM_HEADERS
       break
     }
 
     case 'custom-anthropic':
-      if (!process.env.ANTHROPIC_BASE_URL?.trim()) {
-        return {
-          error: 'Custom Anthropic-compatible provider requires ANTHROPIC_BASE_URL.',
-        }
-      }
-      if (isFirstPartyAnthropicBaseUrlForEnv(process.env)) {
-        return {
-          error: 'Custom Anthropic-compatible provider requires a non-Anthropic ANTHROPIC_BASE_URL.',
-        }
-      }
       const hasAuthToken = Boolean(process.env.ANTHROPIC_AUTH_TOKEN?.trim())
-      const hasApiKey = Boolean(process.env.ANTHROPIC_API_KEY?.trim())
-      if (!hasAuthToken && !hasApiKey) {
-        return {
-          error: 'Custom Anthropic-compatible provider requires ANTHROPIC_AUTH_TOKEN or ANTHROPIC_API_KEY.',
-        }
-      }
       if (hasAuthToken) {
         delete process.env.ANTHROPIC_API_KEY
       } else {
@@ -510,42 +633,60 @@ export function applyProviderFlag(
       if (model) process.env.ANTHROPIC_MODEL = model
       break
 
+    case 'chatgpt-plan':
+      process.env.OPENCLAUDE_USE_OPENAI = '1'
+      process.env.OPENAI_BASE_URL = defaultBaseUrl
+      process.env.OPENAI_MODEL = model ?? defaultModel
+      delete process.env.OPENAI_API_BASE
+      delete process.env.OPENAI_API_KEY
+      delete process.env.OPENAI_API_KEYS
+      delete process.env.ANTHROPIC_CUSTOM_HEADERS
+      clearUnsupportedOpenAIShimSettings(provider)
+      break
+
     case 'openai':
-      process.env.CLAUDE_CODE_USE_OPENAI = '1'
+      process.env.OPENCLAUDE_USE_OPENAI = '1'
       // An explicit generic OpenAI selection must not be reclassified as a
       // dedicated env-only gateway during client startup. Replace a previous
       // known gateway endpoint, but preserve a user-supplied custom endpoint.
       delete process.env.APISMART_API_KEY
       delete process.env.APISMART_MODEL
+      delete process.env.API_ROUTE_API_KEY
+      delete process.env.API_ROUTE_MODEL
       applyOpenAIBaseUrlDefault(provider, defaultBaseUrl)
       if (effectiveModel) process.env.OPENAI_MODEL = effectiveModel
       break
 
     case 'gemini':
-      process.env.CLAUDE_CODE_USE_GEMINI = '1'
+      process.env.OPENCLAUDE_USE_GEMINI = '1'
       if (model) process.env.GEMINI_MODEL = model
       break
 
     case 'mistral':
-      process.env.CLAUDE_CODE_USE_MISTRAL = '1'
+      process.env.OPENCLAUDE_USE_MISTRAL = '1'
       if (model) process.env.MISTRAL_MODEL = model
       break
 
     case 'github':
-      process.env.CLAUDE_CODE_USE_GITHUB = '1'
+      process.env.OPENCLAUDE_USE_GITHUB = '1'
       if (model) process.env.OPENAI_MODEL = model
       break
 
     case 'bedrock':
-      process.env.CLAUDE_CODE_USE_BEDROCK = '1'
+      process.env.OPENCLAUDE_USE_BEDROCK = '1'
       break
 
     case 'vertex':
-      process.env.CLAUDE_CODE_USE_VERTEX = '1'
+      process.env.OPENCLAUDE_USE_VERTEX = '1'
+      break
+
+    case 'gemini-vertex':
+      process.env.OPENCLAUDE_USE_GEMINI_VERTEX = '1'
+      if (model) process.env.GEMINI_VERTEX_MODEL = model
       break
 
     case 'ollama':
-      process.env.CLAUDE_CODE_USE_OPENAI = '1'
+      process.env.OPENCLAUDE_USE_OPENAI = '1'
       applyOpenAIBaseUrlDefault(
         provider,
         defaultBaseUrl ?? 'http://localhost:11434/v1',
@@ -557,7 +698,7 @@ export function applyProviderFlag(
       break
 
     case 'nvidia-nim':
-      process.env.CLAUDE_CODE_USE_OPENAI = '1'
+      process.env.OPENCLAUDE_USE_OPENAI = '1'
       applyOpenAIBaseUrlDefault(
         provider,
         defaultBaseUrl ?? 'https://integrate.api.nvidia.com/v1',
@@ -571,7 +712,7 @@ export function applyProviderFlag(
       break
 
     case 'bankr':
-      process.env.CLAUDE_CODE_USE_OPENAI = '1'
+      process.env.OPENCLAUDE_USE_OPENAI = '1'
       applyOpenAIBaseUrlDefault(
         provider,
         defaultBaseUrl ?? 'https://llm.bankr.bot/v1',
@@ -593,7 +734,7 @@ export function applyProviderFlag(
       delete process.env.OPENAI_AUTH_SCHEME
       delete process.env.OPENAI_AUTH_HEADER_VALUE
       process.env.ANTHROPIC_BASE_URL = defaultBaseUrl ?? 'https://api.minimax.io/anthropic'
-      process.env.ANTHROPIC_MODEL = defaultModel ?? 'MiniMax-M3'
+      process.env.ANTHROPIC_MODEL = defaultModel ?? 'MiniMax-M3.1-Flash'
       if (model) process.env.ANTHROPIC_MODEL = model
       if (process.env.MINIMAX_API_KEY && !process.env.ANTHROPIC_API_KEY) {
         process.env.ANTHROPIC_API_KEY = process.env.MINIMAX_API_KEY
@@ -604,16 +745,16 @@ export function applyProviderFlag(
       break
 
     case 'gitlawb-opengateway':
-      process.env.CLAUDE_CODE_USE_OPENAI = '1'
+      process.env.OPENCLAUDE_USE_OPENAI = '1'
       if (process.env.OPENGATEWAY_BASE_URL?.trim()) {
         process.env.OPENAI_BASE_URL = process.env.OPENGATEWAY_BASE_URL.trim()
       } else {
         applyOpenAIBaseUrlDefault(
           provider,
-          defaultBaseUrl ?? 'https://opengateway.gitlawb.com/v1',
+          defaultBaseUrl ?? 'https://api.twigpine.com/v1',
         )
       }
-      process.env.OPENAI_MODEL ??= defaultModel ?? 'mimo-v2.5-pro'
+      process.env.OPENAI_MODEL ??= defaultModel ?? 'auto'
       if (model) process.env.OPENAI_MODEL = model
       if (opengatewayApiKey) {
         process.env.OPENAI_API_KEY = opengatewayApiKey
@@ -621,7 +762,7 @@ export function applyProviderFlag(
       break
 
     case 'nearai':
-      process.env.CLAUDE_CODE_USE_OPENAI = '1'
+      process.env.OPENCLAUDE_USE_OPENAI = '1'
       applyOpenAIBaseUrlDefault(provider, defaultBaseUrl)
       if (defaultModel) {
         process.env.OPENAI_MODEL ??= defaultModel
@@ -635,7 +776,7 @@ export function applyProviderFlag(
       break
 
     case 'xai':
-      process.env.CLAUDE_CODE_USE_OPENAI = '1'
+      process.env.OPENCLAUDE_USE_OPENAI = '1'
       applyOpenAIBaseUrlDefault(provider, defaultBaseUrl ?? 'https://api.x.ai/v1')
       process.env.OPENAI_MODEL ??= defaultModel ?? 'grok-4.6'
       if (model) process.env.OPENAI_MODEL = model
@@ -645,7 +786,7 @@ export function applyProviderFlag(
       break
 
     case 'xiaomi-mimo':
-      process.env.CLAUDE_CODE_USE_OPENAI = '1'
+      process.env.OPENCLAUDE_USE_OPENAI = '1'
       applyOpenAIBaseUrlDefault(
         provider,
         defaultBaseUrl ?? 'https://api.xiaomimimo.com/v1',
@@ -658,7 +799,7 @@ export function applyProviderFlag(
       break
 
     case 'xiaomi-mimo-token':
-      process.env.CLAUDE_CODE_USE_OPENAI = '1'
+      process.env.OPENCLAUDE_USE_OPENAI = '1'
       applyOpenAIBaseUrlDefault(
         provider,
         defaultBaseUrl ?? 'https://token-plan-sgp.xiaomimimo.com/v1',
@@ -671,7 +812,7 @@ export function applyProviderFlag(
       break
 
     case 'venice':
-      process.env.CLAUDE_CODE_USE_OPENAI = '1'
+      process.env.OPENCLAUDE_USE_OPENAI = '1'
       applyOpenAIBaseUrlDefault(
         provider,
         defaultBaseUrl ?? 'https://api.venice.ai/api/v1',
@@ -684,7 +825,7 @@ export function applyProviderFlag(
       break
 
     case 'atlas-cloud':
-      process.env.CLAUDE_CODE_USE_OPENAI = '1'
+      process.env.OPENCLAUDE_USE_OPENAI = '1'
       applyOpenAIBaseUrlDefault(
         provider,
         defaultBaseUrl ?? 'https://api.atlascloud.ai/v1',
@@ -702,8 +843,43 @@ export function applyProviderFlag(
       }
       break
 
+    case 'gmi-cloud':
+      process.env.OPENCLAUDE_USE_OPENAI = '1'
+      // GMI Cloud is Bearer-only chat completions: drop an API format or
+      // custom auth header left over from another provider.
+      clearUnsupportedOpenAIShimSettings('gmi-cloud')
+      delete process.env.ANTHROPIC_CUSTOM_HEADERS
+      applyOpenAIBaseUrlDefault(
+        provider,
+        defaultBaseUrl ?? 'https://api.gmi-serving.com/v1',
+      )
+      {
+        const gmiModel = usableProviderModelEnvValue(process.env.GMI_MODEL)
+        if (gmiModel) {
+          process.env.OPENAI_MODEL = gmiModel
+        } else {
+          process.env.OPENAI_MODEL ??=
+            defaultModel ?? 'Qwen/Qwen3.8-Max'
+        }
+      }
+      if (model) process.env.OPENAI_MODEL = model
+      // DedicatedCredentialsOnly: only GMI_API_KEY authenticates this route.
+      // Mirror it into OPENAI_API_KEY for the shared shim transport, and clear
+      // any stale generic key so another provider's credential is never
+      // forwarded to GMI Cloud. A preserved custom base URL never receives
+      // the GMI key.
+      if (
+        process.env.GMI_API_KEY &&
+        isGmiCloudBaseUrl(getConfiguredOpenAIBaseUrl())
+      ) {
+        process.env.OPENAI_API_KEY = process.env.GMI_API_KEY
+      } else {
+        delete process.env.OPENAI_API_KEY
+      }
+      break
+
     case 'apismart':
-      process.env.CLAUDE_CODE_USE_OPENAI = '1'
+      process.env.OPENCLAUDE_USE_OPENAI = '1'
       // Keep provider-flag selection on the same descriptor-declared wire
       // contract as env-only setup and saved profiles. ApiSmart does not
       // support alternate API formats or custom auth headers.
@@ -746,7 +922,7 @@ export function applyProviderFlag(
       break
 
     case 'concentrate':
-      process.env.CLAUDE_CODE_USE_OPENAI = '1'
+      process.env.OPENCLAUDE_USE_OPENAI = '1'
       // Concentrate uses the standard OpenAI-compatible wire contract with no
       // alternate API formats or custom auth headers.
       clearUnsupportedOpenAIShimSettings('concentrate')
@@ -802,7 +978,7 @@ export function applyProviderFlag(
       break
 
     case 'fireworks':
-      process.env.CLAUDE_CODE_USE_OPENAI = '1'
+      process.env.OPENCLAUDE_USE_OPENAI = '1'
       applyOpenAIBaseUrlDefault(provider, defaultBaseUrl)
       if (defaultModel) {
         process.env.OPENAI_MODEL ??= defaultModel
@@ -816,7 +992,7 @@ export function applyProviderFlag(
       break
 
     case 'longcat':
-      process.env.CLAUDE_CODE_USE_OPENAI = '1'
+      process.env.OPENCLAUDE_USE_OPENAI = '1'
       // LongCat only implements its documented chat-completions endpoint and
       // Bearer authentication. Do not let stale OpenAI-compatible settings
       // from a previously selected provider change that wire contract.
@@ -844,7 +1020,7 @@ export function applyProviderFlag(
       break
 
     case 'cloudflare':
-      process.env.CLAUDE_CODE_USE_OPENAI = '1'
+      process.env.OPENCLAUDE_USE_OPENAI = '1'
       // applyOpenAIBaseUrlDefault skips unresolved `<...>` placeholder
       // endpoints (the Cloudflare default carries `<ACCOUNT_ID>`), so the
       // user must export a real account-scoped base URL.
@@ -882,13 +1058,17 @@ export function applyProviderFlag(
       break
 
     default:
-      process.env.CLAUDE_CODE_USE_OPENAI = '1'
+      process.env.OPENCLAUDE_USE_OPENAI = '1'
       applyOpenAIBaseUrlDefault(provider, defaultBaseUrl)
       if (
+        (provider === 'merge-gateway' &&
+          isCanonicalMergeGatewayInferenceBaseUrl(getConfiguredOpenAIBaseUrl())) ||
         (provider === 'llmtr' &&
           isCanonicalLlmtrInferenceBaseUrl(getConfiguredOpenAIBaseUrl())) ||
         (provider === 'commandcode' &&
-          isCanonicalCommandcodeInferenceBaseUrl(getConfiguredOpenAIBaseUrl()))
+          isCanonicalCommandcodeInferenceBaseUrl(getConfiguredOpenAIBaseUrl())) ||
+        (provider === 'api-route' &&
+          isCanonicalApiRouteInferenceBaseUrl(getConfiguredOpenAIBaseUrl()))
       ) {
         clearUnsupportedOpenAIShimSettings(provider)
         delete process.env.ANTHROPIC_CUSTOM_HEADERS
@@ -918,6 +1098,35 @@ export function applyProviderFlag(
           delete process.env.OPENAI_API_KEY
         }
       }
+      if (
+        provider === 'api-route' &&
+        isCanonicalApiRouteInferenceBaseUrl(getConfiguredOpenAIBaseUrl())
+      ) {
+        const dedicatedApiRouteKey = hasUsableOpenAICredential(
+          process.env.API_ROUTE_API_KEY,
+        )
+          ? process.env.API_ROUTE_API_KEY
+          : undefined
+        if (dedicatedApiRouteKey) {
+          process.env.OPENAI_API_KEY = dedicatedApiRouteKey
+          delete process.env.OPENAI_API_KEYS
+        } else {
+          delete process.env.OPENAI_API_KEY
+        }
+      }
+      if (provider === 'api-route') {
+        const apiRouteModel = usableProviderModelEnvValue(
+          process.env.API_ROUTE_MODEL,
+        )
+        if (apiRouteModel) {
+          process.env.OPENAI_MODEL = apiRouteModel
+        } else {
+          process.env.OPENAI_MODEL ??=
+            usableProviderModelEnvValue(process.env.OPENAI_MODEL) ||
+            defaultModel ||
+            'claude-sonnet-4-6'
+        }
+      }
       if (defaultModel) {
         process.env.OPENAI_MODEL ??= defaultModel
       }
@@ -925,15 +1134,31 @@ export function applyProviderFlag(
       break
   }
 
-  // A provider flag selects a complete route for this process. Concentrate's
-  // dedicated variables are another source of route identity, so leaving them
-  // behind can re-select Concentrate after a later OpenAI-compatible provider
+  // A provider flag selects a complete route for this process. Dedicated
+  // variables are another source of route identity, so leaving them
+  // behind can re-select a provider after a later OpenAI-compatible provider
   // has applied its defaults. Keep their lifecycle at the selection boundary,
   // rather than relying on individual switch branches to remember cleanup.
   // This runs only after the selected branch succeeds, so an invalid
   // custom-anthropic request remains non-mutating.
   if (provider !== 'concentrate') {
     clearConcentrateProviderState()
+  }
+  if (provider !== 'api-route') {
+    delete process.env.API_ROUTE_API_KEY
+    delete process.env.API_ROUTE_MODEL
+  }
+  if (provider !== 'chatgpt-plan' && process.env.OPENCLAUDE_PROVIDER_ROUTE_ID === 'chatgpt-plan') {
+    delete process.env.OPENCLAUDE_PROVIDER_ROUTE_ID
+  }
+  // Only clear the Rapid-MLX explicit marker when switching away from it;
+  // other route markers (such as aimlapi and ollama) guard proxy credentials
+  // and reverse-proxied tool routing and must remain intact.
+  if (
+    provider !== 'rapid-mlx' &&
+    process.env.OPENCLAUDE_PROVIDER_ROUTE_ID?.trim() === 'rapid-mlx'
+  ) {
+    delete process.env.OPENCLAUDE_PROVIDER_ROUTE_ID
   }
 
   return {}

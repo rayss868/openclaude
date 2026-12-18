@@ -142,7 +142,7 @@ function readWatchdogMaxWaitMs(): number | null {
 // Exposed for unit-test assertion only. The persistent retry cap itself is
 // driven by isPersistentRetryEnabled() — there is no runtime override seam
 // (tests must enable UNATTENDED_RETRY via `bun test --feature=UNATTENDED_RETRY`
-// and set CLAUDE_CODE_UNATTENDED_RETRY to exercise this path).
+// and set OPENCLAUDE_UNATTENDED_RETRY to exercise this path).
 export { PERSISTENT_MAX_ATTEMPTS as _PERSISTENT_MAX_ATTEMPTS_FOR_TEST, isPersistentRetryEnabled }
 
 function isPersistentRetryEnabled(): boolean {
@@ -154,7 +154,11 @@ function isPersistentRetryEnabled(): boolean {
 
 function isQuotaExhausted(error: unknown): boolean {
   const errObj = error as { message?: unknown; status?: unknown } | null | undefined
-  const msg = String(errObj?.message ?? '').toLowerCase()
+  // Routing metadata is not evidence of provider quota exhaustion. Keep the
+  // category and provider text, without changing the original error message.
+  const msg = String(errObj?.message ?? '')
+    .replace(/(\[openai_category=[a-z_]+),host=[A-Za-z0-9.\-:]+]/g, '$1]')
+    .toLowerCase()
   const status = errObj?.status
 
   // OpenRouter (and other gateways) return 402 with instructions to adjust max_tokens.
@@ -854,7 +858,7 @@ function isOAuthTokenRevokedError(error: unknown): boolean {
 }
 
 function isBedrockAuthError(error: unknown): boolean {
-  if (isEnvTruthy(process.env.CLAUDE_CODE_USE_BEDROCK)) {
+  if (isEnvTruthy(process.env.OPENCLAUDE_USE_BEDROCK)) {
     // AWS libs reject without an API call if .aws holds a past Expiration value
     // otherwise, API calls that receive expired tokens give generic 403
     // "The security token included in the request is invalid"
@@ -893,7 +897,7 @@ function isGoogleAuthLibraryCredentialError(error: unknown): boolean {
 }
 
 function isVertexAuthError(error: unknown): boolean {
-  if (isEnvTruthy(process.env.CLAUDE_CODE_USE_VERTEX)) {
+  if (isEnvTruthy(process.env.OPENCLAUDE_USE_VERTEX)) {
     // SDK-level: google-auth-library fails in prepareOptions() before the HTTP call
     if (isGoogleAuthLibraryCredentialError(error)) {
       return true
@@ -976,7 +980,7 @@ function shouldRetry(error: APIError, persistentRetryEnabled: boolean): boolean 
   // credentials. Bypass x-should-retry:false — the server assumes we'd retry
   // the same bad key, but our key is fine.
   if (
-    isEnvTruthy(process.env.CLAUDE_CODE_REMOTE) &&
+    isEnvTruthy(process.env.OPENCLAUDE_REMOTE) &&
     (error.status === 401 || error.status === 403)
   ) {
     return true

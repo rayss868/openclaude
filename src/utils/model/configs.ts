@@ -10,7 +10,8 @@ import type { LegacyAPIProvider } from './providers.js'
 // routes codex to the `openai` key, and the only real reader is
 // getHardcodedTeammateModelFallback() (via CLAUDE_OPUS_4_8_CONFIG). We keep
 // them in sync with the Codex runtime default (gpt-5.6-sol) for consistency.
-export type LegacyProviderModelConfig = Record<LegacyAPIProvider, ModelName>
+type LegacyClaudeModelConfigProvider = Exclude<LegacyAPIProvider, 'gemini-vertex'>
+export type LegacyProviderModelConfig = Record<LegacyClaudeModelConfigProvider, ModelName>
 
 // Backward-compatible alias for existing imports.
 export type ModelConfig = LegacyProviderModelConfig
@@ -34,7 +35,7 @@ export const OPENAI_MODEL_DEFAULTS = {
 export const GEMINI_MODEL_DEFAULTS = {
   opus: 'gemini-2.5-pro',   // most capable
   sonnet: 'gemini-2.0-flash',              // balanced
-  haiku: 'gemini-2.0-flash-lite',          // fast & cheap
+  haiku: 'gemini-3.1-flash-lite',          // fast & cheap
 } as const
 
 // @[MODEL LAUNCH]: Add a new CLAUDE_*_CONFIG constant here. Double check the correct model strings
@@ -78,7 +79,7 @@ export const CLAUDE_3_5_HAIKU_CONFIG = {
   vertex: 'claude-3-5-haiku@20241022',
   foundry: 'claude-3-5-haiku',
   openai: 'gpt-4o-mini',
-  gemini: 'gemini-2.0-flash-lite',
+  gemini: 'gemini-3.1-flash-lite',
   mistral: 'ministral-3b-latest',
   github: 'github:copilot',
   codex: 'gpt-5.6-sol',
@@ -94,7 +95,23 @@ export const CLAUDE_HAIKU_4_5_CONFIG = {
   vertex: 'claude-haiku-4-5@20251001',
   foundry: 'claude-haiku-4-5',
   openai: 'gpt-4o-mini',
-  gemini: 'gemini-2.0-flash-lite',
+  gemini: 'gemini-3.1-flash-lite',
+  mistral: 'ministral-3b-latest',
+  github: 'github:copilot',
+  codex: 'gpt-5.6-sol',
+  'nvidia-nim': 'nvidia/llama-3.1-nemotron-70b-instruct',
+  minimax: 'MiniMax-M2.5',
+  'xiaomi-mimo': 'mimo-v2.5-pro',
+  xai: 'grok-4.6',
+} as const satisfies LegacyProviderModelConfig
+
+export const CLAUDE_HAIKU_5_5_CONFIG = {
+  firstParty: 'claude-haiku-5-5',
+  bedrock: 'global.anthropic.claude-haiku-5-5',
+  vertex: 'claude-haiku-5-5',
+  foundry: 'claude-haiku-5-5',
+  openai: 'gpt-4o-mini',
+  gemini: 'gemini-3.1-flash-lite',
   mistral: 'ministral-3b-latest',
   github: 'github:copilot',
   codex: 'gpt-5.6-sol',
@@ -248,10 +265,91 @@ export const CLAUDE_SONNET_4_6_CONFIG = {
   xai: 'grok-4.6',
 } as const satisfies LegacyProviderModelConfig
 
+export const CLAUDE_FABLE_5_2_CONFIG = {
+  firstParty: 'claude-fable-5-2',
+  bedrock: 'global.anthropic.claude-fable-5-2',
+  vertex: 'claude-fable-5-2',
+  foundry: 'claude-fable-5-2',
+  openai: 'gpt-4o',
+  gemini: 'gemini-2.5-pro',
+  mistral: 'devstral-latest',
+  github: 'github:copilot',
+  codex: 'gpt-5.6-sol',
+  'nvidia-nim': 'nvidia/llama-3.1-nemotron-70b-instruct',
+  minimax: 'MiniMax-M2.5',
+  'xiaomi-mimo': 'mimo-v2.5-pro',
+  xai: 'grok-4.6',
+} as const satisfies LegacyProviderModelConfig
+
+export const CLAUDE_OPUS_5_5_CONFIG = {
+  firstParty: 'claude-opus-5-5',
+  bedrock: 'global.anthropic.claude-opus-5-5',
+  vertex: 'claude-opus-5-5',
+  foundry: 'claude-opus-5-5',
+  openai: 'gpt-4o',
+  gemini: 'gemini-2.5-pro',
+  mistral: 'devstral-latest',
+  github: 'github:copilot',
+  codex: 'gpt-5.6-sol',
+  'nvidia-nim': 'nvidia/llama-3.1-nemotron-70b-instruct',
+  minimax: 'MiniMax-M2.5',
+  'xiaomi-mimo': 'mimo-v2.5-pro',
+  xai: 'grok-4.6',
+} as const satisfies LegacyProviderModelConfig
+
+export const CLAUDE_OPUS_5_CONFIG = {
+  firstParty: 'claude-opus-5',
+  bedrock: 'global.anthropic.claude-opus-5',
+  vertex: 'claude-opus-5',
+  foundry: 'claude-opus-5',
+  openai: 'gpt-4o',
+  gemini: 'gemini-2.5-pro',
+  mistral: 'devstral-latest',
+  github: 'github:copilot',
+  codex: 'gpt-5.6-sol',
+  'nvidia-nim': 'nvidia/llama-3.1-nemotron-70b-instruct',
+  minimax: 'MiniMax-M2.5',
+  'xiaomi-mimo': 'mimo-v2.5-pro',
+  xai: 'grok-4.6',
+} as const satisfies LegacyProviderModelConfig
+
+export const CLAUDE_SONNET_5_5_CONFIG = {
+  firstParty: 'claude-sonnet-5-5',
+  bedrock: 'global.anthropic.claude-sonnet-5-5',
+  vertex: 'claude-sonnet-5-5',
+  foundry: 'claude-sonnet-5-5',
+  openai: 'gpt-4o',
+  gemini: 'gemini-2.0-flash',
+  mistral: 'mistral-medium-latest',
+  github: 'github:copilot',
+  codex: 'gpt-5.6-sol',
+  'nvidia-nim': 'nvidia/llama-3.1-nemotron-70b-instruct',
+  minimax: 'MiniMax-M2.5',
+  'xiaomi-mimo': 'mimo-v2.5-pro',
+  xai: 'grok-4.6',
+} as const satisfies LegacyProviderModelConfig
+
+export const CLAUDE_SONNET_5_CONFIG = {
+  firstParty: 'claude-sonnet-5',
+  bedrock: 'global.anthropic.claude-sonnet-5',
+  vertex: 'claude-sonnet-5',
+  foundry: 'claude-sonnet-5',
+  openai: 'gpt-4o',
+  gemini: 'gemini-2.0-flash',
+  mistral: 'mistral-medium-latest',
+  github: 'github:copilot',
+  codex: 'gpt-5.6-sol',
+  'nvidia-nim': 'nvidia/llama-3.1-nemotron-70b-instruct',
+  minimax: 'MiniMax-M2.5',
+  'xiaomi-mimo': 'mimo-v2.5-pro',
+  xai: 'grok-4.6',
+} as const satisfies LegacyProviderModelConfig
+
 // @[MODEL LAUNCH]: Register the new config here.
 export const LEGACY_PROVIDER_MODEL_CONFIGS = {
   haiku35: CLAUDE_3_5_HAIKU_CONFIG,
   haiku45: CLAUDE_HAIKU_4_5_CONFIG,
+  haiku55: CLAUDE_HAIKU_5_5_CONFIG,
   sonnet35: CLAUDE_3_5_V2_SONNET_CONFIG,
   sonnet37: CLAUDE_3_7_SONNET_CONFIG,
   sonnet40: CLAUDE_SONNET_4_CONFIG,
@@ -263,6 +361,11 @@ export const LEGACY_PROVIDER_MODEL_CONFIGS = {
   opus46: CLAUDE_OPUS_4_6_CONFIG,
   opus47: CLAUDE_OPUS_4_7_CONFIG,
   opus48: CLAUDE_OPUS_4_8_CONFIG,
+  fable52: CLAUDE_FABLE_5_2_CONFIG,
+  opus55: CLAUDE_OPUS_5_5_CONFIG,
+  opus5: CLAUDE_OPUS_5_CONFIG,
+  sonnet55: CLAUDE_SONNET_5_5_CONFIG,
+  sonnet5: CLAUDE_SONNET_5_CONFIG,
 } as const satisfies Record<string, LegacyProviderModelConfig>
 
 // Backward-compatible alias for existing imports.

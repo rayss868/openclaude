@@ -9,7 +9,7 @@
  * Together, Groq, Fireworks, DeepSeek, Mistral, and any OpenAI-compatible API.
  *
  * Environment variables:
- *   CLAUDE_CODE_USE_OPENAI=1          — enable this provider
+ *   OPENCLAUDE_USE_OPENAI=1          — enable this provider
  *   OPENAI_API_KEY=sk-...             — API key (optional for local models)
  *   OPENAI_API_KEYS=sk-a,sk-b         — optional comma-separated key pool for rotation
  *   OPENAI_AUTH_HEADER=api-key        — optional custom auth header name
@@ -26,7 +26,7 @@
  *   OPENCLAUDE_SMART_ROUTING_STRONG=<key> — agentModels key or model id for strong turns
  *
  * GitHub Copilot API (api.githubcopilot.com), OpenAI-compatible:
- *   CLAUDE_CODE_USE_GITHUB=1         — enable GitHub inference (no need for USE_OPENAI)
+ *   OPENCLAUDE_USE_GITHUB=1         — enable GitHub inference (no need for USE_OPENAI)
  *   GITHUB_TOKEN or GH_TOKEN         — Copilot API token (mapped to Bearer auth)
  *   OPENAI_MODEL                     — optional; use github:copilot or openai/gpt-4.1 style IDs
  *
@@ -51,6 +51,7 @@ import {
 } from '../../utils/githubModelsCredentials.js'
 import { resolveXaiAccessToken } from '../../utils/xaiCredentials.js'
 import {
+  getMiniMaxBaseUrlValidationError,
   getRouteDescriptor,
   isLongcatBaseUrl,
   isXaiBaseUrl,
@@ -90,7 +91,6 @@ import { executeOpenAIRequest } from './openaiShim/requestExecutor.js'
 import {
   getLocalProviderRetryBaseUrls,
   isAzureStyleBaseUrl,
-  isLocalProviderUrl,
   resolveProviderRequest,
   shouldAttemptLocalToollessRetry,
 } from './providerConfig.js'
@@ -102,11 +102,6 @@ import {
 } from './openaiErrorClassification.js'
 import { redactSecretValueForDisplay } from '../../utils/providerProfile.js'
 import { logApiCallStart, logApiCallEnd } from '../../utils/requestLogging.js'
-import {
-  createStreamState,
-  processStreamChunk,
-  getStreamStats,
-} from '../../utils/streamingOptimizer.js'
 import { stableStringifyJson } from '../../utils/stableStringify.js'
 import {
   type NonStreamingOpenAIResponse,
@@ -123,7 +118,6 @@ import {
   hasGeminiApiHost as matchesGeminiApiHost,
   hasMistralApiHost,
   isGithubModelsMode,
-  isGeminiModelName,
   mergeGeminiThoughtSignature,
   shouldPreserveGeminiThoughtSignature as shouldPreserveGeminiThoughtSignatureForRoute,
 } from './openaiShim/providerCompatibility.js'
@@ -146,8 +140,6 @@ import {
 const GITHUB_429_MAX_RETRIES = 3
 const GITHUB_429_BASE_DELAY_SEC = 1
 const GITHUB_429_MAX_DELAY_SEC = 32
-const CREDENTIAL_POOL_COOLDOWN_MS = 30_000
-const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 90_000
 const GEMINI_API_HOST = 'generativelanguage.googleapis.com'
 function isCopilotTokenExpiredError(text: string): boolean {
   const lower = text.toLowerCase()
@@ -276,7 +268,7 @@ function requestBodyContainsImages(
 
 function isGeminiMode(): boolean {
   return (
-    isEnvTruthy(process.env.CLAUDE_CODE_USE_GEMINI) ||
+    isEnvTruthy(process.env.OPENCLAUDE_USE_GEMINI) ||
     hasGeminiApiHost(process.env.OPENAI_BASE_URL)
   )
 }
@@ -449,6 +441,9 @@ class OpenAIShimMessages {
     options?: { signal?: AbortSignal; headers?: Record<string, string> },
     requestProcessEnv: NodeJS.ProcessEnv = process.env,
   ): Promise<Response> {
+    const validationError = getMiniMaxBaseUrlValidationError(request.baseUrl)
+    if (validationError) throw new Error(validationError)
+
     const codexResponse = await dispatchCodexRequest({
       request,
       params,

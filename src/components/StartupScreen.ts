@@ -1,3 +1,5 @@
+import { isEnvTruthy } from '../utils/envUtils.js'
+import { getGeminiVertexModel, getGeminiVertexLocation, getGeminiVertexProjectId, geminiVertexAdcWillResolveProject } from '../utils/geminiAuth.js'
 /**
  * OpenClaude startup screen — filled-block text logo with sunset gradient.
  * Called once at CLI startup before the Ink UI renders.
@@ -73,10 +75,20 @@ export const LOGO_OPEN_CLAUDE = [
 // ─── Provider detection ───────────────────────────────────────────────────────
 
 export function detectProvider(modelOverride?: string): { name: string; model: string; baseUrl: string; isLocal: boolean } {
-  const useGemini = process.env.CLAUDE_CODE_USE_GEMINI === '1' || process.env.CLAUDE_CODE_USE_GEMINI === 'true'
-  const useGithub = process.env.CLAUDE_CODE_USE_GITHUB === '1' || process.env.CLAUDE_CODE_USE_GITHUB === 'true'
-  const useOpenAI = process.env.CLAUDE_CODE_USE_OPENAI === '1' || process.env.CLAUDE_CODE_USE_OPENAI === 'true'
-  const useMistral = process.env.CLAUDE_CODE_USE_MISTRAL === '1' || process.env.CLAUDE_CODE_USE_MISTRAL === 'true'
+  const useGeminiVertex = isEnvTruthy(process.env.OPENCLAUDE_USE_GEMINI_VERTEX)
+  const useGemini = process.env.OPENCLAUDE_USE_GEMINI === '1' || process.env.OPENCLAUDE_USE_GEMINI === 'true'
+  const useGithub = process.env.OPENCLAUDE_USE_GITHUB === '1' || process.env.OPENCLAUDE_USE_GITHUB === 'true'
+  const useOpenAI = process.env.OPENCLAUDE_USE_OPENAI === '1' || process.env.OPENCLAUDE_USE_OPENAI === 'true'
+  const useMistral = process.env.OPENCLAUDE_USE_MISTRAL === '1' || process.env.OPENCLAUDE_USE_MISTRAL === 'true'
+
+  if (useGeminiVertex) {
+    const model = modelOverride?.trim() || getGeminiVertexModel(process.env) || 'gemini-2.5-flash'
+    const location = getGeminiVertexLocation(process.env)
+    const project = getGeminiVertexProjectId(process.env) ??
+      (geminiVertexAdcWillResolveProject(process.env) ? '<ADC-resolved project>' : '<set GEMINI_VERTEX_PROJECT>')
+    const baseUrl = `https://aiplatform.googleapis.com/v1/projects/${project}/locations/${location}`
+    return { name: 'Gemini Vertex', model, baseUrl, isLocal: false }
+  }
 
   if (useGemini) {
     const model = modelOverride || process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL
@@ -98,17 +110,22 @@ export function detectProvider(modelOverride?: string): { name: string; model: s
   }
 
   if (useOpenAI) {
-    const rawModel = modelOverride || process.env.OPENAI_MODEL || 'gpt-4o'
+    const rawModel = modelOverride || getConfiguredOpenAIModel()
     const resolvedRequest = resolveProviderRequest({
       model: rawModel,
       baseUrl: process.env.OPENAI_BASE_URL,
     })
     const baseUrl = resolvedRequest.baseUrl
     const isLocal = isLocalProviderUrl(baseUrl)
-    const routeId = resolveRouteIdFromBaseUrl(baseUrl)
+    const routeId =
+      resolveRouteIdFromBaseUrl(baseUrl) ??
+      (process.env.OPENCLAUDE_PROVIDER_ROUTE_ID?.trim() === 'rapid-mlx'
+        ? 'rapid-mlx'
+        : null)
     let name = 'OpenAI'
     // Explicit dedicated-provider env flags win.
-    if (process.env.NVIDIA_NIM) name = 'NVIDIA NIM'
+    if (resolvedRequest.transport === 'chatgpt_plan') name = 'ChatGPT plan'
+    else if (process.env.NVIDIA_NIM) name = 'NVIDIA NIM'
     else if (process.env.MINIMAX_API_KEY) name = 'MiniMax'
     else if (
       resolvedRequest.transport === 'codex_responses' ||
@@ -157,7 +174,7 @@ export function detectProvider(modelOverride?: string): { name: string; model: s
 
   // Default: Anthropic - check settings.model first, then env vars
   const settings = getSettings_DEPRECATED() || {}
-  const modelSetting = modelOverride || process.env.ANTHROPIC_MODEL || process.env.CLAUDE_MODEL || settings.model || 'claude-sonnet-4-6'
+  const modelSetting = modelOverride || process.env.ANTHROPIC_MODEL || process.env.OPENCLAUDE_MODEL || settings.model || 'claude-sonnet-4-6'
   const resolvedModel = parseUserSpecifiedModel(modelSetting)
   const baseUrl = process.env.ANTHROPIC_BASE_URL ?? 'https://api.anthropic.com'
   const isLocal = isLocalProviderUrl(baseUrl)

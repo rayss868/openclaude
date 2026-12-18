@@ -103,6 +103,31 @@ test('top-up state round-trips only for the same checkout intent', () => {
   }
 })
 
+test('a receipt persisted under an older partnerName still resumes after a rebrand', () => {
+  // partnerName is display metadata, not identity: partnerId is what ties a
+  // receipt to an intent. A rename (Gitlawb -> Twigpine) must not strand a
+  // user mid-topup, so the persisted name is deliberately excluded from
+  // matchesIntent.
+  useTemporaryConfig()
+  const staleIntent: AimlapiTopupIntent = { ...intent, partnerName: 'Gitlawb' }
+  const claimed = claimAimlapiTopupState(staleIntent)
+  saveAimlapiTopupState({
+    ...staleIntent,
+    paymentSessionId: claimed.paymentSessionId,
+    resumeSessionToken: 'session-token',
+  })
+
+  const current: AimlapiTopupIntent = { ...intent, partnerName: 'Twigpine' }
+  expect(loadAimlapiTopupState(current)).toEqual({
+    paymentSessionId: claimed.paymentSessionId,
+    resumeSessionToken: 'session-token',
+  })
+  // Still identity-scoped: a different partner id must not inherit the receipt.
+  expect(
+    loadAimlapiTopupState({ ...current, partnerId: 'part_other' }),
+  ).toBeNull()
+})
+
 test('claimAimlapiTopupStateAsync behaves like the sync claim (non-blocking for the interactive flow)', async () => {
   useTemporaryConfig()
 
@@ -928,8 +953,18 @@ test('a receipt that fails schema validation fails closed instead of being claim
   )
 })
 
-for (const leasePairField of ['exchangeLease', 'keyMintLease'] as const) {
-  test(`a receipt with a malformed ${leasePairField}Owner fails closed instead of being claimed over as empty`, () => {
+test.each([
+  ['exchangeLease / malformed owner', 'exchangeLease', 12345, 'now'],
+  ['exchangeLease / malformed timestamp', 'exchangeLease', 'some-owner', 'not-a-number'],
+  ['exchangeLease / missing timestamp', 'exchangeLease', 'some-owner', undefined],
+  ['exchangeLease / missing owner', 'exchangeLease', undefined, 'now'],
+  ['keyMintLease / malformed owner', 'keyMintLease', 12345, 'now'],
+  ['keyMintLease / malformed timestamp', 'keyMintLease', 'some-owner', 'not-a-number'],
+  ['keyMintLease / missing timestamp', 'keyMintLease', 'some-owner', undefined],
+  ['keyMintLease / missing owner', 'keyMintLease', undefined, 'now'],
+] as const)(
+  'malformed lease pairs fail closed: %s',
+  (_label, leasePairField, owner, timestamp) => {
     const directory = useTemporaryConfig()
     const claimed = claimAimlapiTopupState(intent)
     saveAimlapiTopupState({
@@ -939,77 +974,24 @@ for (const leasePairField of ['exchangeLease', 'keyMintLease'] as const) {
     })
     const statePath = join(directory, 'aimlapi-topup.json')
     const seeded = JSON.parse(readFileSync(statePath, 'utf8'))
-    // A non-string owner: isLeaseLive would read this as merely "not
-    // currently live" on its own, but the whole receipt must still be
-    // rejected as untrustworthy rather than silently claimed over.
-    seeded[`${leasePairField}Owner`] = 12345
-    seeded[`${leasePairField}At`] = Date.now()
+    const now = Date.now()
+    if (owner === undefined) {
+      delete seeded[`${leasePairField}Owner`]
+    } else {
+      seeded[`${leasePairField}Owner`] = owner
+    }
+    if (timestamp === undefined) {
+      delete seeded[`${leasePairField}At`]
+    } else {
+      seeded[`${leasePairField}At`] = timestamp === 'now' ? now : timestamp
+    }
     writeFileSync(statePath, JSON.stringify(seeded))
 
     expect(() => claimAimlapiTopupState({ ...intent, amountUsdMinor: 5000 })).toThrow(
       /does not match the expected format/,
     )
-  })
-
-  test(`a receipt with a malformed ${leasePairField}At fails closed instead of being claimed over as empty`, () => {
-    const directory = useTemporaryConfig()
-    const claimed = claimAimlapiTopupState(intent)
-    saveAimlapiTopupState({
-      ...intent,
-      paymentSessionId: claimed.paymentSessionId,
-      resumeSessionToken: 'live-resume-token',
-    })
-    const statePath = join(directory, 'aimlapi-topup.json')
-    const seeded = JSON.parse(readFileSync(statePath, 'utf8'))
-    seeded[`${leasePairField}Owner`] = 'some-owner'
-    seeded[`${leasePairField}At`] = 'not-a-number'
-    writeFileSync(statePath, JSON.stringify(seeded))
-
-    expect(() => claimAimlapiTopupState({ ...intent, amountUsdMinor: 5000 })).toThrow(
-      /does not match the expected format/,
-    )
-  })
-
-  test(`a receipt with a one-sided ${leasePairField} pair (owner with no timestamp) fails closed`, () => {
-    const directory = useTemporaryConfig()
-    const claimed = claimAimlapiTopupState(intent)
-    saveAimlapiTopupState({
-      ...intent,
-      paymentSessionId: claimed.paymentSessionId,
-      resumeSessionToken: 'live-resume-token',
-    })
-    const statePath = join(directory, 'aimlapi-topup.json')
-    const seeded = JSON.parse(readFileSync(statePath, 'utf8'))
-    seeded[`${leasePairField}Owner`] = 'some-owner'
-    // No matching *At field — the old, independent-field validation would
-    // have accepted this (each field was only checked in isolation).
-    delete seeded[`${leasePairField}At`]
-    writeFileSync(statePath, JSON.stringify(seeded))
-
-    expect(() => claimAimlapiTopupState({ ...intent, amountUsdMinor: 5000 })).toThrow(
-      /does not match the expected format/,
-    )
-  })
-
-  test(`a receipt with a one-sided ${leasePairField} pair (timestamp with no owner) fails closed`, () => {
-    const directory = useTemporaryConfig()
-    const claimed = claimAimlapiTopupState(intent)
-    saveAimlapiTopupState({
-      ...intent,
-      paymentSessionId: claimed.paymentSessionId,
-      resumeSessionToken: 'live-resume-token',
-    })
-    const statePath = join(directory, 'aimlapi-topup.json')
-    const seeded = JSON.parse(readFileSync(statePath, 'utf8'))
-    delete seeded[`${leasePairField}Owner`]
-    seeded[`${leasePairField}At`] = Date.now()
-    writeFileSync(statePath, JSON.stringify(seeded))
-
-    expect(() => claimAimlapiTopupState({ ...intent, amountUsdMinor: 5000 })).toThrow(
-      /does not match the expected format/,
-    )
-  })
-}
+  },
+)
 
 // By-key checkouts (a saved profile or an env-sourced credential) have no
 // passwordless account email to key the intent on, so the intent's `email`
@@ -1137,6 +1119,156 @@ test('reconcileSettledAimlapiTopupStateAsync leaves an unsettled (still in-progr
   await reconcileSettledAimlapiTopupStateAsync('key-a')
 
   expect(loadAimlapiTopupState(keyAIntent)?.apiKey).toBe('key-a')
+})
+
+test('aimlapiByKeyIdentity is pinned: persisted receipts key on this exact value', () => {
+  // Known answer, not a recomputation: changing the derivation silently
+  // orphans every by-key receipt already on disk, so it must fail here first.
+  expect(aimlapiByKeyIdentity('  key-a\n')).toBe(
+    'key:v2:64f9586e11869548ac185049673d8e13f98f7baf364d6a174ac7de4a41039e8e',
+  )
+  expect(aimlapiByKeyIdentity('key-b')).not.toBe(aimlapiByKeyIdentity('key-a'))
+})
+
+// What versions before the HMAC identity wrote into a by-key intent's `email`
+// field (a plain SHA-256 of the trimmed key), as literals: those receipts are
+// already on disk, so the values to handle are fixed.
+const LEGACY_BY_KEY_IDENTITIES = {
+  'key-a': 'key:f10f781241e2246678b6b45c857069208152a53863e47fac33f607ab405006f4',
+  'env-key-a': 'key:cd2374cd39e15cbed7e8a5c93f1c15ffb00b1a295b26fb00a181e91e9c6e2f03',
+} as const
+
+function legacyByKeyIntent(apiKey: keyof typeof LEGACY_BY_KEY_IDENTITIES): AimlapiTopupIntent {
+  return { ...intent, email: LEGACY_BY_KEY_IDENTITIES[apiKey] }
+}
+
+function persistedEmail(directory: string): string {
+  return JSON.parse(readFileSync(join(directory, 'aimlapi-topup.json'), 'utf8')).email
+}
+
+// A settled saved-key top-up still waiting on its profile write: the one legacy
+// receipt claimTopupStateOperation refuses to replace even with abandonExisting.
+function seedLegacySettledKeyReceipt(): string {
+  const legacyIntent = legacyByKeyIntent('key-a')
+  const claimed = claimAimlapiTopupState(legacyIntent)
+  saveAimlapiTopupState({
+    ...legacyIntent,
+    paymentSessionId: claimed.paymentSessionId,
+    resumeSessionToken: 'paid-session',
+    apiKey: 'key-a',
+    settled: true,
+  })
+  return claimed.paymentSessionId
+}
+
+test('re-running a by-key top-up adopts its settled legacy receipt by the stored key and upgrades it', async () => {
+  const directory = useTemporaryConfig()
+  const paymentSessionId = seedLegacySettledKeyReceipt()
+  const currentIntent = byKeyIntent('key-a')
+
+  const resumed = await claimAimlapiTopupStateAsync(currentIntent, { byKeyApiKey: 'key-a' })
+
+  expect(resumed.paymentSessionId).toBe(paymentSessionId)
+  expect(resumed.settled).toBe(true)
+  expect(persistedEmail(directory)).toBe(currentIntent.email)
+  // The CAS operations after the claim key on the current identity and land.
+  clearAimlapiTopupState({ ...currentIntent, paymentSessionId })
+  expect(existsSync(join(directory, 'aimlapi-topup.json'))).toBe(false)
+})
+
+test('reconcileSettledAimlapiTopupStateAsync clears a settled legacy receipt that stores the same credential', async () => {
+  const directory = useTemporaryConfig()
+  seedLegacySettledKeyReceipt()
+
+  await reconcileSettledAimlapiTopupStateAsync('key-b')
+  expect(existsSync(join(directory, 'aimlapi-topup.json'))).toBe(true)
+
+  await reconcileSettledAimlapiTopupStateAsync('key-a')
+  expect(existsSync(join(directory, 'aimlapi-topup.json'))).toBe(false)
+})
+
+test('a settled legacy receipt storing a DIFFERENT credential is neither adopted nor replaced', async () => {
+  const directory = useTemporaryConfig()
+  seedLegacySettledKeyReceipt()
+
+  await expect(
+    claimAimlapiTopupStateAsync(byKeyIntent('key-b'), { byKeyApiKey: 'key-b' }),
+  ).rejects.toThrow(/already succeeded and is waiting to be saved/)
+  expect(persistedEmail(directory)).toBe(LEGACY_BY_KEY_IDENTITIES['key-a'])
+})
+
+test('a legacy by-key checkout with no stored key is released to the next claim', async () => {
+  // Nothing ties it to a credential without re-hashing one, and a by-key
+  // payment is credited to its key server-side, so refusing would only block
+  // a re-run that can never match it.
+  const directory = useTemporaryConfig()
+  const legacyIntent = legacyByKeyIntent('key-a')
+  const claimed = claimAimlapiTopupState(legacyIntent)
+  saveAimlapiTopupState({
+    ...legacyIntent,
+    paymentSessionId: claimed.paymentSessionId,
+    resumeSessionToken: 'open-session',
+  })
+  const currentIntent = byKeyIntent('key-a')
+
+  const fresh = await claimAimlapiTopupStateAsync(currentIntent, { byKeyApiKey: 'key-a' })
+
+  expect(fresh.paymentSessionId).not.toBe(claimed.paymentSessionId)
+  expect(fresh.resumeSessionToken).toBe('')
+  expect(persistedEmail(directory)).toBe(currentIntent.email)
+})
+
+test('a settled legacy env-credential receipt (never stores its key) is released to the next claim', async () => {
+  const directory = useTemporaryConfig()
+  const legacyIntent = legacyByKeyIntent('env-key-a')
+  const claimed = claimAimlapiTopupState(legacyIntent)
+  saveAimlapiTopupState({
+    ...legacyIntent,
+    paymentSessionId: claimed.paymentSessionId,
+    resumeSessionToken: 'paid-session',
+    settled: true,
+  })
+
+  const fresh = await claimAimlapiTopupStateAsync(byKeyIntent('env-key-b'), {
+    byKeyApiKey: 'env-key-b',
+  })
+
+  expect(fresh.paymentSessionId).not.toBe(claimed.paymentSessionId)
+  expect(persistedEmail(directory)).toBe(byKeyIntent('env-key-b').email)
+})
+
+test('a current-identity keyless receipt for another credential is still refused, not released', async () => {
+  // The release is only for legacy receipts that cannot be attributed; a
+  // current one can be, so its owner's re-run must still be able to resume it.
+  useTemporaryConfig()
+  const envKeyAIntent = byKeyIntent('env-key-a')
+  const claimed = claimAimlapiTopupState(envKeyAIntent)
+  saveAimlapiTopupState({
+    ...envKeyAIntent,
+    paymentSessionId: claimed.paymentSessionId,
+    resumeSessionToken: 'paid-session',
+    settled: true,
+  })
+
+  await expect(
+    claimAimlapiTopupStateAsync(byKeyIntent('env-key-b'), { byKeyApiKey: 'env-key-b' }),
+  ).rejects.toThrow(/hasn't finished and may already be paid/)
+  expect(loadAimlapiTopupState(envKeyAIntent)?.resumeSessionToken).toBe('paid-session')
+})
+
+test('a legacy receipt is neither adopted nor released while a key-mint lease on it is live', async () => {
+  const directory = useTemporaryConfig()
+  const legacyIntent = legacyByKeyIntent('key-a')
+  const claimed = claimAimlapiTopupState(legacyIntent)
+  const expected = { ...legacyIntent, paymentSessionId: claimed.paymentSessionId }
+  // A holder that claimed under the legacy identity has a mint in flight; its
+  // eventual CAS save must still find the record it claimed.
+  expect((await acquireAimlapiKeyMintLeaseAsync(expected, 'legacy-owner')).status).toBe('acquired')
+
+  await expect(
+    claimAimlapiTopupStateAsync(byKeyIntent('key-a'), { byKeyApiKey: 'key-a' }),
+  ).rejects.toThrow(/minting or exchanging a key right now/)
+  expect(persistedEmail(directory)).toBe(legacyIntent.email)
 })
 
 test('recordAimlapiSettledKeyAsync persists the key and clears the lease under the CAS', async () => {

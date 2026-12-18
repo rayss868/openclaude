@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
 import { isProcessRunning } from '../utils/genericProcessUtils.js'
+import { isolateProcessExitCode } from '../test/processExitCode.js'
 import {
   BACKGROUND_SESSION_ID_ENV,
   BACKGROUND_SESSION_LAUNCHER_PID_ENV,
@@ -37,16 +38,22 @@ const FIXTURE_OUTPUT_LIMIT_BYTES = 64 * 1024
 describe('background session finalizer', () => {
   let configDir: string
   let sessionsRoot: string
+  let restoreProcess: () => void
 
   beforeEach(async () => {
+    restoreProcess = isolateProcessExitCode()
     configDir = await mkdtemp(join(tmpdir(), 'openclaude-bg-finalizer-'))
     sessionsRoot = join(configDir, 'bg-sessions')
     _setBackgroundSessionsRootForTesting(sessionsRoot)
   })
 
   afterEach(async () => {
-    _setBackgroundSessionsRootForTesting(undefined)
-    await rm(configDir, { recursive: true, force: true })
+    try {
+      _setBackgroundSessionsRootForTesting(undefined)
+      await rm(configDir, { recursive: true, force: true })
+    } finally {
+      restoreProcess()
+    }
   })
 
   function ownedSession(id: string, pid: number): BackgroundSession {
@@ -607,6 +614,7 @@ describe('background session finalizer', () => {
     id: string
     child: ReturnType<typeof spawn>
     readyPath: string
+    exited: Promise<[number | null, NodeJS.Signals | null]>
   }> {
     const id = `bg-fixture-${mode}`
     const readyPath = join(configDir, `${id}.ready`)
@@ -624,17 +632,21 @@ describe('background session finalizer', () => {
       stdio: ['ignore', 'ignore', 'ignore'],
     })
     if (!child.pid) throw new Error('fixture did not start')
+    // Subscribe before registry I/O can yield past a short-lived child's exit.
+    const exited = once(child, 'exit') as Promise<
+      [number | null, NodeJS.Signals | null]
+    >
 
     await mkdir(join(sessionsRoot, 'sessions'), { recursive: true })
     await writeFile(
       join(sessionsRoot, 'sessions', `${id}.json`),
       JSON.stringify(ownedSession(id, child.pid)),
     )
-    return { id, child, readyPath }
+    return { id, child, readyPath, exited }
   }
 
-  async function waitForFile(path: string): Promise<void> {
-    for (let attempt = 0; attempt < 500; attempt += 1) {
+  async function waitForFile(path: string, attempts: number = 500): Promise<void> {
+    for (let attempt = 0; attempt < attempts; attempt += 1) {
       if (await Bun.file(path).exists()) return
       await new Promise(resolve => setTimeout(resolve, 10))
     }
@@ -679,6 +691,7 @@ describe('background session finalizer', () => {
     ]
   }
 
+  /** Await reclamation of the session record, logs, name reservation and terminal facts. */
   async function expectSessionArtifactsReclaimed(
     id: string,
     name: string,
@@ -688,7 +701,12 @@ describe('background session finalizer', () => {
       const present = await Promise.all(
         artifacts.map(async path => await Bun.file(path).exists()),
       )
-      if (present.every(exists => !exists)) break
+      if (present.every(exists => !exists)) {
+        const terminalFacts = (await readdir(join(sessionsRoot, 'terminal'))).filter(
+          file => file.startsWith(`${id}~`),
+        )
+        if (terminalFacts.length === 0) break
+      }
       await new Promise(resolve => setTimeout(resolve, 10))
     }
     expect(
@@ -901,6 +919,9 @@ describe('background session finalizer', () => {
     })
     if (!child.pid) throw new Error('built CLI fixture did not start')
 
+    // Observe termination before yielding to registration I/O: a fast child
+    // may otherwise exit before the listener is installed.
+    const exited = once(child, 'exit') as Promise<[number]>
     await mkdir(join(sessionsRoot, 'sessions'), { recursive: true })
     await writeFile(
       join(sessionsRoot, 'sessions', `${id}.json`),
@@ -910,7 +931,7 @@ describe('background session finalizer', () => {
         command: [childConfig.command, ...childConfig.args],
       }),
     )
-    const [code] = (await once(child, 'exit')) as [number]
+    const [code] = await exited
     return code
   }
 
@@ -961,6 +982,7 @@ describe('background session finalizer', () => {
   async function runWaitingDetachedLaunch(
     name: string,
     fixtureEnv: NodeJS.ProcessEnv = {},
+    readinessAttempts?: number,
   ): Promise<{ id: string; childPid: number; readyPath: string }> {
     const readyPath = join(configDir, `${name}.ready`)
     const launcher = spawn(
@@ -1011,7 +1033,7 @@ describe('background session finalizer', () => {
       if (!id || childPid === undefined) {
         throw new Error('detached wait launch omitted its session identity')
       }
-      await waitForFile(readyPath)
+      await waitForFile(readyPath, readinessAttempts)
       ownershipTransferred = true
       return { id, childPid, readyPath }
     } finally {
@@ -1038,6 +1060,9 @@ describe('background session finalizer', () => {
       env: {
         OPENCLAUDE_BG_FINALIZER_FIXTURE_SKIP_READY: '1',
       },
+      // Readiness is deliberately suppressed; only exercise the failure path.
+      readinessAttempts: 25,
+      expectedError: 'fixture readiness file was not created',
     },
   ]) {
     it(
@@ -1045,8 +1070,8 @@ describe('background session finalizer', () => {
       async () => {
         const name = `failed-handoff-${scenario.label.replaceAll(' ', '-')}`
         await expect(
-          runWaitingDetachedLaunch(name, scenario.env),
-        ).rejects.toThrow()
+          runWaitingDetachedLaunch(name, scenario.env, scenario.readinessAttempts),
+        ).rejects.toThrow(scenario.expectedError)
         const session = (await listBackgroundSessions()).find(
           candidate => candidate.name === name,
         )
@@ -1191,8 +1216,8 @@ describe('background session finalizer', () => {
     { mode: 'throw' as const, status: 'failed', exitCode: 1 },
   ]) {
     it(`records a real ${expectation.mode} child outcome`, async () => {
-      const { id, child } = await runFixture(expectation.mode)
-      const [code] = (await once(child, 'exit')) as [number]
+      const { id, exited } = await runFixture(expectation.mode)
+      const [code] = await exited
       expect(code).toBe(expectation.exitCode)
 
       expect((await listBackgroundSessions())[0]).toMatchObject({
@@ -1277,13 +1302,11 @@ describe('background session finalizer', () => {
     'keeps a handled uncaught exception live until the actual exit',
     async () => {
       const releasePath = join(configDir, 'handled-throw.release')
-      const { id, child, readyPath } = await runFixture(
+      const { id, child, readyPath, exited } = await runFixture(
         'handled-throw',
         releasePath,
       )
-      const childExit = once(child, 'exit') as Promise<
-        [number | null, NodeJS.Signals | null]
-      >
+      const childExit = exited
       const forceTimer = setTimeout(() => child.kill('SIGKILL'), 10_000)
       try {
         await waitForFile(readyPath)
@@ -1335,13 +1358,12 @@ describe('background session finalizer', () => {
     it.skipIf(process.platform === 'win32')(
       `records an observed ${expectation.signal} as a failed signal fact`,
       async () => {
-        const { id, child, readyPath } = await runFixture(expectation.mode)
+        const { id, child, readyPath, exited } = await runFixture(
+          expectation.mode,
+        )
         await waitForFile(readyPath)
         child.kill(expectation.signal)
-        const [code, signal] = (await once(child, 'exit')) as [
-          number,
-          NodeJS.Signals | null,
-        ]
+        const [code, signal] = await exited
         expect(code).toBe(expectation.childExitCode)
         expect(signal).toBeNull()
         expect((await listBackgroundSessions())[0]).toMatchObject({
@@ -1660,15 +1682,19 @@ describe('background session finalizer', () => {
   )
 
   it('keeps the installed launcher PID stable and shows outcomes truthfully in ps', async () => {
-    expect(await runBuiltCliSession('bg-built-success', ['--version'])).toBe(0)
-    expect(
-      await runBuiltCliSession('bg-built-failure', [
+    // These launches have independent registry IDs. Synchronize on both exit
+    // events instead of spending the test's budget on serial CLI startups.
+    const [successCode, failureCode] = await Promise.all([
+      runBuiltCliSession('bg-built-success', ['--version']),
+      runBuiltCliSession('bg-built-failure', [
         '--provider-env-file',
         join(configDir, 'missing.env'),
         '--print',
         'noop',
       ]),
-    ).toBe(1)
+    ])
+    expect(successCode).toBe(0)
+    expect(failureCode).toBe(1)
 
     const ps = spawn('node', [installedLauncherPath, 'ps'], {
       env: { ...process.env, OPENCLAUDE_CONFIG_DIR: configDir },
@@ -1684,7 +1710,7 @@ describe('background session finalizer', () => {
     ps.stderr?.on('data', chunk => {
       stderr += chunk
     })
-    const [psCode] = (await once(ps, 'exit')) as [number]
+    const [psCode] = (await once(ps, 'close')) as [number]
 
     expect(psCode).toBe(0)
     expect(stderr).toBe('')
@@ -1701,10 +1727,10 @@ describe('background session finalizer', () => {
   it.skipIf(process.platform === 'win32')(
     'does not invent success when a fixture is forcibly destroyed',
     async () => {
-      const { child, readyPath } = await runFixture('wait')
+      const { child, readyPath, exited } = await runFixture('wait')
       await waitForFile(readyPath)
       child.kill('SIGKILL')
-      await once(child, 'exit')
+      await exited
 
       const refreshed = await refreshBackgroundSessionStatuses({
         isProcessAlive: () => false,

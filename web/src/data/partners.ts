@@ -12,7 +12,7 @@ export interface Partner {
 }
 
 export const partners: Partner[] = [
-  { name: 'GitLawb', url: 'https://gitlawb.com', logo: '/partners/gitlawb.png', height: 44 },
+  { name: 'Twigpine', url: 'https://twigpine.com', logo: '/partners/twigpine.png', height: 44 },
   { name: 'Bankr.bot', url: 'https://bankr.bot', logo: '/partners/bankr.svg', height: 40 },
   { name: 'Atomic Chat', url: 'https://atomic.chat/', logo: '/partners/atomic-chat-logo.png', height: 40 },
   { name: 'Xiaomi MiMo', url: 'https://mimo.mi.com', logo: '/partners/mimo.svg', height: 30 },
@@ -51,6 +51,13 @@ export const partners: Partner[] = [
     logo: '/partners/exa-logo.svg',
     logoDark: '/partners/exa-logo-dark.svg',
     height: 28,
+  },
+  {
+    name: 'GMI Cloud',
+    url: 'https://www.gmicloud.ai/',
+    logo: '/partners/gmi-cloud-logo.svg',
+    logoDark: '/partners/gmi-cloud-logo-dark.svg',
+    height: 26,
   },
 ]
 

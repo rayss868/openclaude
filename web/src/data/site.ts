@@ -1,5 +1,5 @@
 export const SITE = {
-  url: 'https://openclaude.gitlawb.com',
+  url: 'https://openclaude.twigpine.com',
   name: 'openclaude',
   title: 'openclaude — open-source coding agent CLI for any model',
   description:

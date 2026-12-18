@@ -143,30 +143,31 @@ export async function* geminiSseToAnthropic(
           },
         },
       )
-      if (done) {
-        streamComplete = true
-        streamTrace.recordEof()
-        break
-      }
       if (value) lastDataTime = performance.now()
       streamTrace.recordRaw(value)
 
       throwIfStreamAborted(signal)
-      buffer += decoder.decode(value, { stream: true })
+      buffer += done ? decoder.decode() : decoder.decode(value, { stream: true })
       const chunks = buffer.split(/\r?\n\r?\n/)
       buffer = chunks.pop() ?? ''
+      if (done && buffer.length > 0) {
+        chunks.push(buffer)
+        buffer = ''
+      }
 
       for (const chunk of chunks) {
         throwIfStreamAborted(signal)
         const lines = chunk.split('\n').map(line => line.trim()).filter(Boolean)
-        const dataLines = lines.filter(line => line.startsWith('data: '))
+        const dataLines = lines.filter(line => line.startsWith('data:'))
         if (dataLines.length === 0) {
           streamTrace.recordControl()
           continue
         }
 
-        const rawData = dataLines.map(line => line.slice(6)).join('\n')
-        if (rawData === '[DONE]') {
+        const rawData = dataLines
+          .map(line => line.slice(5).replace(/^ /, ''))
+          .join('\n')
+        if (rawData.trim() === '[DONE]') {
           streamTrace.recordControl()
           protocolComplete = true
           yield* emitMessageStart()
@@ -196,9 +197,9 @@ export async function* geminiSseToAnthropic(
           const value: unknown = JSON.parse(rawData)
           if (!value || typeof value !== 'object' || Array.isArray(value)) {
             streamTrace.recordIgnored()
-          } else {
-            streamTrace.recordParsed()
+            continue
           }
+          streamTrace.recordParsed()
           parsed = value as Record<string, unknown>
         } catch {
           streamTrace.recordIgnored()
@@ -302,6 +303,11 @@ export async function* geminiSseToAnthropic(
             }
           }
         }
+      }
+      if (done) {
+        streamComplete = true
+        streamTrace.recordEof()
+        break
       }
     }
 

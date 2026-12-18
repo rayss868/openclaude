@@ -2,8 +2,12 @@ import { feature } from 'bun:bundle'
 import type { UUID } from 'crypto'
 import { dirname } from 'path'
 import {
+  getCwdState,
   getMainLoopModelOverride,
+  getOriginalCwd,
+  getProjectRoot,
   getSessionId,
+  setCwdState,
   setMainLoopModelOverride,
   setMainThreadAgentType,
   setOriginalCwd,
@@ -20,6 +24,14 @@ import {
   getActiveAgentsFromList,
   getAgentDefinitionsWithOverrides,
 } from '../tools/AgentTool/loadAgentsDir.js'
+import {
+  CODE_MODE_RESUME_GUIDANCE,
+  CODE_MODE_STARTUP_NOTICE,
+  getReplModeConversationOverride,
+  isReplModeEnabled,
+  isReplModeEligibleForSession,
+  setReplModeForConversation,
+} from '../tools/REPLTool/constants.js'
 import { TODO_WRITE_TOOL_NAME } from '../tools/TodoWriteTool/constants.js'
 import { asSessionId } from '../types/ids.js'
 import type {
@@ -77,6 +89,20 @@ type ResumeResult = {
   contextCollapseCommits?: ContextCollapseCommitEntry[]
   contextCollapseSnapshot?: ContextCollapseSnapshotEntry
   goal?: GoalState | null
+}
+
+export function withCodeModeStartupNotice(messages: Message[]): Message[] {
+  if (
+    !isReplModeEnabled() ||
+    messages.some(message =>
+      message.type === 'system' &&
+      message.subtype === 'informational' &&
+      message.content === CODE_MODE_STARTUP_NOTICE,
+    )
+  ) {
+    return messages
+  }
+  return [...messages, createSystemMessage(CODE_MODE_STARTUP_NOTICE, 'warning')]
 }
 
 /**
@@ -321,6 +347,7 @@ type ResumeLoadResult = {
   customTitle?: string
   tag?: string
   mode?: 'coordinator' | 'normal'
+  codeMode?: boolean
   worktreeSession?: PersistedWorktreeSession | null
   prNumber?: number
   prUrl?: string
@@ -336,6 +363,32 @@ export function createForkSessionInfoMessage(
     `Forked conversation from session ${sourceSessionId ?? 'unknown'} into new session ${newSessionId}. This is conversation branching, not filesystem isolation; no worktree branch or filesystem copy was created.`,
     'info',
   )
+}
+
+function clearWorktreeResumeCaches(): void {
+  clearMemoryFileCaches()
+  clearSystemPromptSections()
+  getPlansDirectory.cache.clear?.()
+}
+
+/** Snapshot the actual workspace as well as the logical roots used by tools. */
+export function captureResumeWorkspace(): () => void {
+  const processCwd = process.cwd()
+  const cwd = getCwdState()
+  const originalCwd = getOriginalCwd()
+  const projectRoot = getProjectRoot()
+  const worktree = getCurrentWorktreeSession()
+
+  return () => {
+    process.chdir(processCwd)
+    const rootChanged = getProjectRoot() !== projectRoot
+    setCwdState(cwd)
+    setOriginalCwd(originalCwd)
+    setProjectRoot(projectRoot)
+    restoreWorktreeSession(worktree)
+    if (rootChanged) hooksConfigSnapshot.updateHooksConfigSnapshot()
+    clearWorktreeResumeCaches()
+  }
 }
 
 /**
@@ -390,9 +443,7 @@ export function restoreWorktreeForResume(
   // The /resume slash command calls this mid-session after caches have been
   // populated against the old cwd. Cheap no-ops for the CLI-flag path
   // (caches aren't populated yet there).
-  clearMemoryFileCaches()
-  clearSystemPromptSections()
-  getPlansDirectory.cache.clear?.()
+  clearWorktreeResumeCaches()
 }
 
 /**
@@ -414,9 +465,7 @@ export function exitRestoredWorktree(): void {
   restoreWorktreeSession(null)
   // Worktree state changed, so cached prompt sections that reference it are
   // stale whether or not chdir succeeds below.
-  clearMemoryFileCaches()
-  clearSystemPromptSections()
-  getPlansDirectory.cache.clear?.()
+  clearWorktreeResumeCaches()
 
   try {
     process.chdir(current.originalCwd)
@@ -445,6 +494,34 @@ export function exitRestoredWorktree(): void {
  * and --resume paths in main.tsx.
  */
 export async function processResumedConversation(
+  result: ResumeLoadResult,
+  opts: {
+    forkSession: boolean
+    sessionIdOverride?: string
+    transcriptPath?: string
+    includeAttribution?: boolean
+  },
+  context: {
+    modeApi: CoordinatorModeApi | null
+    mainThreadAgentDefinition: AgentDefinition | undefined
+    agentDefinitions: AgentDefinitionsResult
+    currentCwd: string
+    cliAgents: AgentDefinition[]
+    initialState: AppState
+  },
+): Promise<ProcessedResume> {
+  // Validate and activate transactionally: if any resume side effect below
+  // fails, the helper restores the prior conversation mode override.
+  return withCodeModeResumeActivation(result.codeMode, () =>
+    processResumedConversationActivated(result, opts, context),
+  )
+}
+
+/**
+ * Body of processResumedConversation, run inside the Code Mode activation
+ * transaction owned by withCodeModeResumeActivation.
+ */
+async function processResumedConversationActivated(
   result: ResumeLoadResult,
   opts: {
     forkSession: boolean

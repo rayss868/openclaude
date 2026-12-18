@@ -12,10 +12,13 @@ import {
   expect,
   it,
   mock,
+  spyOn,
 } from 'bun:test'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFile, mkdir, mkdtemp, readdir, rename, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { Command } from '@commander-js/extra-typings'
 import { applyChildProcessHeapOptions } from './applyChildProcessHeapOptions.js'
 import {
@@ -23,6 +26,11 @@ import {
   BACKGROUND_SESSION_ID_ENV,
   BACKGROUND_SESSION_LAUNCHER_PID_ENV,
 } from '../cli/bgRouting.js'
+import {
+  _setBackgroundSessionsRootForTesting,
+  createBackgroundSession,
+  recordBackgroundSessionNaturalTermination,
+} from '../cli/bgRegistry.js'
 import type { ProviderOverride } from '../services/api/agentRouting.js'
 import {
   applyLoadedEnvFileValues,
@@ -51,6 +59,12 @@ const mockKillHandler = mock(
     _args: string[],
     _options?: { retentionSettingsReady?: boolean },
   ) => {},
+)
+const mockWaitHandler = mock(
+  async (
+    _args: string[],
+    _options?: { featureEnabled?: boolean },
+  ): Promise<number> => 0,
 )
 const mockHandleBgFlag = mock(async (_args: string[]) => {})
 const mockPrepareBackgroundSessionFinalizer = mock(async () => 'installed')
@@ -85,7 +99,10 @@ const mockRefreshGithubModelsTokenIfNeeded = mock(async () => {})
 const mockHydrateGithubModelsTokenFromSecureStorage = mock(() => {})
 const mockValidateProviderEnvForStartupOrExit = mock(async () => {})
 const mockApplyModelFlagFromArgs = mock(
-  (_args: string[]): ReturnType<typeof applyModelFlagFromArgs> => undefined,
+  (
+    _args: string[],
+    _options?: Parameters<typeof applyModelFlagFromArgs>[1],
+  ): ReturnType<typeof applyModelFlagFromArgs> => undefined,
 )
 const mockPrintStartupScreen = mock((_model: string | undefined) => {})
 const mockStartCapturingEarlyInput = mock(() => {})
@@ -97,6 +114,7 @@ const runtimeMocks = [
   mockLogsHandler,
   mockAttachHandler,
   mockKillHandler,
+  mockWaitHandler,
   mockHandleBgFlag,
   mockPrepareBackgroundSessionFinalizer,
   mockRunBackgroundSessionCleanupWorker,
@@ -201,8 +219,8 @@ describe('cli.tsx — NODE_OPTIONS --max-old-space-size (issue #402)', () => {
 
 describe('cli.tsx — --provider startup ordering', () => {
   const providerEnvKeys = [
-    'CLAUDE_CODE_USE_OPENAI',
-    'CLAUDE_CODE_USE_GEMINI',
+    'OPENCLAUDE_USE_OPENAI',
+    'OPENCLAUDE_USE_GEMINI',
     'OPENAI_API_KEY',
     'OPENAI_BASE_URL',
     'OPENAI_MODEL',
@@ -300,7 +318,7 @@ describe('cli.tsx — --provider startup ordering', () => {
 
   it('preserves explicit --provider-env-file values through settings and startup profile env merges', () => {
     const filePath = writeProviderEnvFile([
-      'CLAUDE_CODE_USE_OPENAI=1',
+      'OPENCLAUDE_USE_OPENAI=1',
       'OPENAI_API_KEY=file-key',
       'OPENAI_BASE_URL=https://file.example/v1',
       'OPENAI_MODEL=file-model',
@@ -316,14 +334,14 @@ describe('cli.tsx — --provider startup ordering', () => {
     applyLoadedEnvFileValues(loaded)
 
     applyProfileEnvToProcessEnv(process.env, {
-      CLAUDE_CODE_USE_OPENAI: '1',
+      OPENCLAUDE_USE_OPENAI: '1',
       OPENAI_API_KEY: 'profile-key',
       OPENAI_BASE_URL: 'https://profile.example/v1',
       OPENAI_MODEL: 'profile-model',
     })
     applyLoadedEnvFileValues(loaded)
 
-    expect(process.env.CLAUDE_CODE_USE_OPENAI).toBe('1')
+    expect(process.env.OPENCLAUDE_USE_OPENAI).toBe('1')
     expect(process.env.OPENAI_API_KEY).toBe('file-key')
     expect(process.env.OPENAI_BASE_URL).toBe('https://file.example/v1')
     expect(process.env.OPENAI_MODEL).toBe('file-model')
@@ -331,7 +349,7 @@ describe('cli.tsx — --provider startup ordering', () => {
 
   it('keeps explicit --provider values ahead of provider env-file reapply checkpoints', () => {
     const filePath = writeProviderEnvFile([
-      'CLAUDE_CODE_USE_OPENAI=1',
+      'OPENCLAUDE_USE_OPENAI=1',
       'OPENAI_API_KEY=file-key',
       'OPENAI_BASE_URL=https://file.example/v1',
       'OPENAI_MODEL=file-model',
@@ -349,8 +367,8 @@ describe('cli.tsx — --provider startup ordering', () => {
     applyLoadedEnvFileValues(loaded)
     reapplyRememberedProviderFlag()
 
-    expect(process.env.CLAUDE_CODE_USE_OPENAI).toBeUndefined()
-    expect(process.env.CLAUDE_CODE_USE_GEMINI).toBe('1')
+    expect(process.env.OPENCLAUDE_USE_OPENAI).toBeUndefined()
+    expect(process.env.OPENCLAUDE_USE_GEMINI).toBe('1')
     expect(process.env.GEMINI_MODEL).toBe('gemini-2.0-flash')
   })
 
@@ -383,6 +401,11 @@ describe('cli.tsx — --provider startup ordering', () => {
 
 })
 
+let mockGlobalConfig: { theme?: string; hasCompletedOnboarding?: boolean } = {
+  theme: 'dark',
+  hasCompletedOnboarding: true,
+}
+
 const mockImporters = {
   startupProfiler: async () => ({
     profileCheckpoint: mockProfileCheckpoint,
@@ -392,6 +415,7 @@ const mockImporters = {
     logsHandler: mockLogsHandler,
     attachHandler: mockAttachHandler,
     killHandler: mockKillHandler,
+    waitHandler: mockWaitHandler,
     handleBgFlag: mockHandleBgFlag,
   }),
   bgFinalizer: async () => ({
@@ -406,6 +430,7 @@ const mockImporters = {
   }),
   config: async () => ({
     enableConfigs: mockEnableConfigs,
+    getGlobalConfig: () => mockGlobalConfig,
   }),
   managedEnv: async () => ({
     applySafeConfigEnvironmentVariables:
@@ -487,6 +512,8 @@ describe('cli.tsx — background routing behavior', () => {
 
   afterEach(() => {
     process.argv = [...savedArgv]
+    // Later SDK initialization must not replay a test's provider selection.
+    clearRememberedProviderFlagForTests()
   })
 
   it('dispatches background management commands before startup work', async () => {
@@ -520,6 +547,67 @@ describe('cli.tsx — background routing behavior', () => {
       expect(mockValidateProviderEnvForStartupOrExit).not.toHaveBeenCalled()
       expect(mockCliMain).not.toHaveBeenCalled()
     }
+  })
+
+  it('dispatches wait through the local background fast path instead of startup', async () => {
+    // Regression for #2162: `wait` must not fall through to ordinary startup.
+    await runCliEntrypoint(['wait', 'session-1', '--timeout', '30s'], bgOptions)
+
+    expect(mockWaitHandler.mock.calls).toEqual([
+      [['session-1', '--timeout', '30s'], { featureEnabled: true }],
+    ])
+    expect(mockParseProviderEnvFileArgs).not.toHaveBeenCalled()
+    expect(mockHandleBgFlag).not.toHaveBeenCalled()
+    expect(mockValidateProviderEnvForStartupOrExit).not.toHaveBeenCalled()
+    expect(mockCliMain).not.toHaveBeenCalled()
+  })
+
+  it.each([130, 143])('exits directly with wait interruption code %i on Windows', async code => {
+    const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    const exited = new Error('process.exit')
+    const exit = spyOn(process, 'exit').mockImplementation(() => { throw exited })
+    const kill = spyOn(process, 'kill').mockImplementation(() => {
+      throw new Error('must not self-signal on Windows')
+    })
+    mockWaitHandler.mockResolvedValueOnce(code)
+    try {
+      Object.defineProperty(process, 'platform', { ...originalPlatform, value: 'win32' })
+      await expect(runCliEntrypoint(['wait', 'session-1'], bgOptions)).rejects.toBe(exited)
+      expect(exit).toHaveBeenCalledWith(code)
+      expect(kill).not.toHaveBeenCalled()
+    } finally {
+      Object.defineProperty(process, 'platform', originalPlatform)
+      exit.mockRestore()
+      kill.mockRestore()
+    }
+  })
+
+  it('keeps wait on the fast path before provider validation', async () => {
+    const src = await Bun.file(`${import.meta.dir}/cli.tsx`).text()
+    const waitIndex = src.indexOf("args[0] === 'wait'")
+    const providerValidationIndex = src.indexOf(
+      'await validateProviderEnvForStartupOrExit()',
+    )
+
+    expect(waitIndex).toBeGreaterThanOrEqual(0)
+    expect(providerValidationIndex).toBeGreaterThanOrEqual(0)
+    expect(waitIndex).toBeLessThan(providerValidationIndex)
+  })
+
+  it('recognizes wait when background sessions are disabled instead of starting up', async () => {
+    const disabledOptions = {
+      bgSessionsEnabled: false,
+      importers: mockImporters,
+    } as unknown as Parameters<CliMain>[1]
+
+    await runCliEntrypoint(['wait', 'session-1'], disabledOptions)
+
+    expect(mockWaitHandler.mock.calls).toEqual([
+      [['session-1'], { featureEnabled: false }],
+    ])
+    expect(mockPsHandler).not.toHaveBeenCalled()
+    expect(mockCliMain).not.toHaveBeenCalled()
+    expect(mockValidateProviderEnvForStartupOrExit).not.toHaveBeenCalled()
   })
 
   it('keeps kill reachable when retention settings cannot be loaded', async () => {
@@ -729,6 +817,18 @@ describe('cli.tsx — background routing behavior', () => {
     expect(mockCliMain).toHaveBeenCalledTimes(1)
   })
 
+  it('allows ChatGPT plan login after root options without a working profile', async () => {
+    await runCliEntrypoint(['--model', 'preview', 'auth', 'chatgpt-plan', 'login'], bgOptions)
+    expect(mockApplyStartupEnvFromProfile).not.toHaveBeenCalled()
+    expect(mockValidateProviderEnvForStartupOrExit).not.toHaveBeenCalled()
+    expect(mockCliMain).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps validation when auth is a root option value', async () => {
+    await runCliEntrypoint(['--system-prompt', 'auth', 'chatgpt-plan'], bgOptions)
+    expect(mockValidateProviderEnvForStartupOrExit).toHaveBeenCalledTimes(1)
+  })
+
   it('does not restore or validate a saved profile after an explicit Anthropic selection', async () => {
     const originalExit = process.exit
     const originalConsoleError = console.error
@@ -757,7 +857,7 @@ describe('cli.tsx — background routing behavior', () => {
       'anthropic',
       '--model',
       'sonnet',
-    ])
+    ], { rememberForSettingsEnv: true })
     expect(consoleErrorMock).not.toHaveBeenCalled()
     expect(exitMock).not.toHaveBeenCalled()
     expect(mockValidateProviderEnvForStartupOrExit).toHaveBeenCalledTimes(1)
@@ -790,7 +890,7 @@ describe('cli.tsx — background routing behavior', () => {
     expect(mockApplyModelFlagFromArgs).toHaveBeenCalledWith([
       '--provider=anthropic',
       '--model=sonnet',
-    ])
+    ], { rememberForSettingsEnv: true })
     expect(consoleErrorMock).not.toHaveBeenCalled()
     expect(exitMock).not.toHaveBeenCalled()
     expect(mockValidateProviderEnvForStartupOrExit).toHaveBeenCalledTimes(1)
@@ -816,7 +916,7 @@ describe('cli.tsx — background routing behavior', () => {
     const originalConsoleError = console.error
     const originalModel = process.env.OPENAI_MODEL
     const originalBaseUrl = process.env.OPENAI_BASE_URL
-    const originalUseOpenAI = process.env.CLAUDE_CODE_USE_OPENAI
+    const originalUseOpenAI = process.env.OPENCLAUDE_USE_OPENAI
     const originalApiKey = process.env.OPENAI_API_KEY
     const exitMock = mock((_code?: number | string | null) => undefined as never)
     const consoleErrorMock = mock((_message?: unknown) => {})
@@ -851,9 +951,9 @@ describe('cli.tsx — background routing behavior', () => {
         process.env.OPENAI_BASE_URL = originalBaseUrl
       }
       if (originalUseOpenAI === undefined) {
-        delete process.env.CLAUDE_CODE_USE_OPENAI
+        delete process.env.OPENCLAUDE_USE_OPENAI
       } else {
-        process.env.CLAUDE_CODE_USE_OPENAI = originalUseOpenAI
+        process.env.OPENCLAUDE_USE_OPENAI = originalUseOpenAI
       }
       if (originalApiKey === undefined) {
         delete process.env.OPENAI_API_KEY
@@ -871,6 +971,28 @@ describe('cli.tsx — background routing behavior', () => {
     expect(mockCliMain).toHaveBeenCalledTimes(1)
   })
 
+  it('shows the logo-only banner when onboarding is complete but the theme is unset', async () => {
+    const previousNodeEnv = process.env.NODE_ENV
+    const previousConfig = mockGlobalConfig
+    try {
+      process.env.NODE_ENV = 'production'
+      mockGlobalConfig = { theme: undefined, hasCompletedOnboarding: true }
+
+      await runCliEntrypoint([], bgOptions)
+
+      expect(mockPrintStartupScreen).toHaveBeenCalledWith(undefined, {
+        logoOnly: true,
+      })
+    } finally {
+      mockGlobalConfig = previousConfig
+      if (previousNodeEnv === undefined) {
+        delete process.env.NODE_ENV
+      } else {
+        process.env.NODE_ENV = previousNodeEnv
+      }
+    }
+  })
+
   it('still applies a root model option before a nested model command', async () => {
     const args = [
       '--model=deepseek/deepseek-v4-flash',
@@ -884,7 +1006,7 @@ describe('cli.tsx — background routing behavior', () => {
 
     expect(mockApplyModelFlagFromArgs).toHaveBeenCalledWith([
       '--model=deepseek/deepseek-v4-flash',
-    ])
+    ], { rememberForSettingsEnv: true })
     expect(mockPrintStartupScreen).toHaveBeenCalledWith(
       'deepseek/deepseek-v4-flash',
     )
@@ -895,7 +1017,9 @@ describe('cli.tsx — background routing behavior', () => {
 
     await runCliEntrypoint(args, bgOptions)
 
-    expect(mockApplyModelFlagFromArgs).toHaveBeenCalledWith(args)
+    expect(mockApplyModelFlagFromArgs).toHaveBeenCalledWith(args, {
+      rememberForSettingsEnv: true,
+    })
     expect(mockPrintStartupScreen).toHaveBeenCalledWith('aimlapi')
   })
 
@@ -910,7 +1034,9 @@ describe('cli.tsx — background routing behavior', () => {
 
     await runCliEntrypoint(args, bgOptions)
 
-    expect(mockApplyModelFlagFromArgs).toHaveBeenCalledWith(args)
+    expect(mockApplyModelFlagFromArgs).toHaveBeenCalledWith(args, {
+      rememberForSettingsEnv: true,
+    })
     expect(mockPrintStartupScreen).toHaveBeenCalledWith(
       'deepseek/deepseek-v4-flash',
     )
@@ -929,7 +1055,9 @@ describe('cli.tsx — background routing behavior', () => {
     expect(mockApplyStartupEnvFromProfile.mock.calls[0]?.[0]).toMatchObject({
       modelOverride: 'deepseek/deepseek-v4-flash',
     })
-    expect(mockApplyModelFlagFromArgs).toHaveBeenCalledWith(args)
+    expect(mockApplyModelFlagFromArgs).toHaveBeenCalledWith(args, {
+      rememberForSettingsEnv: true,
+    })
     expect(mockPrintStartupScreen).toHaveBeenCalledWith(
       'deepseek/deepseek-v4-flash',
     )
@@ -1103,7 +1231,9 @@ describe('cli.tsx — background routing behavior', () => {
 
     await runCliEntrypoint(args, bgOptions)
 
-    expect(mockApplyModelFlagFromArgs).toHaveBeenCalledWith(args)
+    expect(mockApplyModelFlagFromArgs).toHaveBeenCalledWith(args, {
+      rememberForSettingsEnv: true,
+    })
     expect(mockValidateProviderEnvForStartupOrExit).toHaveBeenCalledTimes(1)
     expect(mockPrintStartupScreen).toHaveBeenCalledWith(
       'deepseek/deepseek-v4-flash',
@@ -1111,88 +1241,462 @@ describe('cli.tsx — background routing behavior', () => {
   })
 })
 
-describe('Node 24 premature exit regression (issue #1678)', () => {
-  it('built CLI stays alive during initialization in interactive mode without premature exit', async () => {
-    const os = await import('node:os')
-    const path = await import('node:path')
-    const fs = await import('node:fs/promises')
-    const url = await import('node:url')
+describe('built Node CLI startup regressions', () => {
+  let buildDir: string
 
-    const scriptPath = path.join(os.tmpdir(), `test-cli-startup-${Date.now()}.mjs`)
-    const cliUrl = url.pathToFileURL(path.resolve(import.meta.dir, '../../dist/cli.mjs')).href
-    let proc
+  beforeAll(async () => {
+    const repoRoot = resolve(import.meta.dir, '../..')
+    buildDir = await mkdtemp(join(tmpdir(), 'openclaude-startup-test-'))
+    // Build current source privately, as in commanderCompatibility.test.ts.
+    // Unit tests must not depend on a missing or stale repository dist bundle.
+    for (const directory of ['src', 'scripts', 'node_modules']) {
+      await symlink(join(repoRoot, directory), join(buildDir, directory), 'junction')
+    }
+    for (const file of ['package.json', 'tsconfig.json']) {
+      await copyFile(join(repoRoot, file), join(buildDir, file))
+    }
+    // Stage the real launcher next to the private build so `bin/openclaude`
+    // resolves dist/cli.mjs from this buildDir, not the repo's dist bundle.
+    await mkdir(join(buildDir, 'bin'), { recursive: true })
+    for (const entry of await readdir(join(repoRoot, 'bin'))) {
+      await copyFile(join(repoRoot, 'bin', entry), join(buildDir, 'bin', entry))
+    }
+    const build = Bun.spawn([process.execPath, 'run', 'scripts/build.ts'], {
+      cwd: buildDir,
+      env: { ...process.env, NODE_ENV: 'production' },
+      stdin: 'ignore',
+      stdout: 'pipe',
+      stderr: 'pipe',
+      timeout: 120_000,
+    })
+    const [exitCode, stdout, stderr] = await Promise.all([
+      build.exited,
+      new Response(build.stdout).text(),
+      new Response(build.stderr).text(),
+    ])
+    if (exitCode !== 0) {
+      throw new Error(`CLI build failed (${exitCode}):\n${stdout}\n${stderr}`)
+    }
+  }, 130_000) // Leave time beyond the build deadline for output and cleanup.
 
+  afterAll(async () => {
+    if (buildDir) await rm(buildDir, { recursive: true, force: true })
+  })
+
+  async function discoverBeforeInput(aimlapiEnabled: boolean) {
+    const root = mkdtempSync(join(tmpdir(), 'openclaude-mcp-startup-'))
+    const cli = join(buildDir, 'dist/cli.mjs')
+    // Keep stdin open without sending text: discovery must finish before the
+    // input await, and no setup, MCP connection or model request should start.
+    const proc = Bun.spawn({
+      cmd: ['node', cli, '--print', '--debug-to-stderr', '--settings', JSON.stringify({
+        enabledPlugins: { 'aimlapi@builtin': aimlapiEnabled },
+      })],
+      cwd: root,
+      env: {
+        PATH: process.env.PATH,
+        SystemRoot: process.env.SystemRoot,
+        TMPDIR: process.env.TMPDIR,
+        TMP: process.env.TMP,
+        TEMP: process.env.TEMP,
+        OPENCLAUDE_CONFIG_DIR: root,
+        GIT_CEILING_DIRECTORIES: root,
+        OPENCLAUDE_USE_OPENAI: '1',
+        OPENAI_BASE_URL: 'http://127.0.0.1:1/v1',
+        OPENAI_API_KEY: 'unused-test-key',
+        AIMLAPI_API_KEY: 'unused-aimlapi-test-key',
+        OPENCLAUDE_DISABLE_EARLY_INPUT: '1',
+        OPENCLAUDE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+      },
+      stdin: 'pipe',
+      stdout: 'ignore',
+      stderr: 'pipe',
+    })
+    // Each child gets ten seconds; the test leaves five more for teardown.
+    const deadline = setTimeout(() => proc.kill('SIGKILL'), 10_000)
+    let stderr = ''
+    const reader = proc.stderr.getReader()
+    const decoder = new TextDecoder()
+    const discoveryPattern = /Found (\d+) plugins \((\d+) enabled, (\d+) disabled\)/
     try {
-      await Bun.write(scriptPath, `
+      while (true) {
+        const { value, done } = await reader.read()
+        if (done) break
+        stderr += decoder.decode(value, { stream: true })
+        if (discoveryPattern.test(stderr)) break
+      }
+      const discovery = stderr.match(discoveryPattern)
+      if (!discovery) throw new Error(`Plugin discovery did not complete: ${stderr}`)
+      expect(stderr).not.toContain('[STARTUP] Running setup()')
+      return {
+        total: Number(discovery[1]),
+        enabled: Number(discovery[2]),
+        disabled: Number(discovery[3]),
+      }
+    } finally {
+      clearTimeout(deadline)
+      proc.kill('SIGKILL')
+      await proc.exited
+      await reader.cancel()
+      reader.releaseLock()
+      rmSync(root, { recursive: true, force: true })
+    }
+  }
+
+  it('session discovers the enabled aimlapi builtin before delayed pipe input arrives', async () => {
+    const disabled = await discoverBeforeInput(false)
+    const enabled = await discoverBeforeInput(true)
+    // Only aimlapi's setting changes, so unrelated builtins do not affect this
+    // comparison and cannot satisfy it when aimlapi is missing from discovery.
+    expect(enabled.total).toBe(disabled.total)
+    expect(enabled.enabled).toBe(disabled.enabled + 1)
+    expect(enabled.disabled).toBe(disabled.disabled - 1)
+  }, 25_000)
+
+  it('built CLI stays alive during initialization in interactive mode without premature exit', async () => {
+    const scriptPath = join(buildDir, 'startup.mjs')
+    const cliUrl = pathToFileURL(join(buildDir, 'dist/cli.mjs')).href
+    await Bun.write(scriptPath, `
         // Mock TTY so the CLI thinks it's interactive and starts the TUI
         process.stdout.isTTY = true;
         process.stdin.isTTY = true;
         process.stdin.setRawMode = () => {};
-        process.env.OPENCLAUDE_DISABLE_TELEMETRY = '1';
-        process.env.OPENGATEWAY_API_KEY = 'dummy';
-
-        // Ensure the CLI auto-runs even if the test runner disabled it globally
-        delete process.env.OPENCLAUDE_DISABLE_CLI_ENTRYPOINT_AUTO_RUN;
-
-        // Use absolute import to work from os.tmpdir()
+        process.stdin.ref = () => process.stdin;
+        process.stdin.unref = () => process.stdin;
         // If the entrypoint uses void main(), this promise resolves immediately.
         // If it correctly uses await main(), it stays pending while the CLI runs.
-        import('${cliUrl}').then(() => {
+        import(${JSON.stringify(cliUrl)}).then(() => {
           console.log('---PREMATURE_EVAL_END---');
           process.exit(0);
         });
       `)
 
-      proc = Bun.spawn(['node', scriptPath], { stdout: 'pipe' })
-      const reader = proc.stdout.getReader()
+    // Fixture config, written before the child starts. A first-run install
+    // renders onboarding instead of the interactive prompt and never prints
+    // the "Ready — type /help" banner this test waits for, so mark onboarding
+    // complete to exercise the steady-state startup path.
+    const configDir = join(buildDir, 'config')
+    await mkdir(configDir, { recursive: true })
+    await Bun.write(join(configDir, '.openclaude.json'), JSON.stringify({
+      theme: 'dark',
+      hasCompletedOnboarding: true,
+    }))
 
-      let gotOutput = false
-      let evaluationEndedPrematurely = false
-
-      async function readStdout() {
+    // Deliberately supply only the environment needed by this interactive
+    // fixture. Parent provider settings, CI, and auto-run guards must not
+    // change startup, and no real user/project configuration should be read.
+    const proc = Bun.spawn(['node', scriptPath], {
+      cwd: buildDir,
+      env: {
+        PATH: process.env.PATH,
+        SystemRoot: process.env.SystemRoot,
+        TMPDIR: tmpdir(),
+        TEMP: tmpdir(),
+        TMP: tmpdir(),
+        HOME: buildDir,
+        USERPROFILE: buildDir,
+        OPENCLAUDE_CONFIG_DIR: join(buildDir, 'config'),
+        XDG_CONFIG_HOME: join(buildDir, 'config'),
+        XDG_CACHE_HOME: join(buildDir, 'cache'),
+        NODE_COMPILE_CACHE: join(buildDir, 'cache'),
+        OPENCLAUDE_DISABLE_TELEMETRY: '1',
+        OPENGATEWAY_API_KEY: 'dummy',
+      },
+      stdin: 'pipe',
+      stdout: 'pipe',
+      stderr: 'pipe',
+      timeout: 8_000,
+    })
+    let stdout = ''
+    let stderr = ''
+    async function capture(stream: ReadableStream<Uint8Array>, append: (text: string) => void) {
+      const reader = stream.getReader()
+      const decoder = new TextDecoder()
+      try {
         while (true) {
           const { done, value } = await reader.read()
           if (done) break
-          const text = new TextDecoder().decode(value)
-          if (text.includes('---PREMATURE_EVAL_END---')) {
-            evaluationEndedPrematurely = true
-          } else if (text.trim().length > 0) {
-            gotOutput = true
-          }
+          append(decoder.decode(value, { stream: true }))
         }
+        append(decoder.decode())
+      } finally {
+        reader.releaseLock()
       }
+    }
+    const output = Promise.all([
+      capture(proc.stdout, text => { stdout += text }),
+      capture(proc.stderr, text => { stderr += text }),
+    ])
 
-      // Start reading without awaiting it yet
-      const readPromise = readStdout()
-
-      // Wait until we get startup output or detect premature evaluation end
-      const start = Date.now()
-      while (!gotOutput && !evaluationEndedPrematurely && Date.now() - start < 5000) {
+    try {
+      // Wait for the real startup banner, a premature evaluation, or an exit.
+      const deadline = Date.now() + 7_000
+      while (!stdout.includes('Ready — type') &&
+        !stdout.includes('---PREMATURE_EVAL_END---') &&
+        proc.exitCode === null && Date.now() < deadline) {
         await new Promise(r => setTimeout(r, 10))
       }
-
-      expect(gotOutput).toBe(true)
+      if (!stdout.includes('Ready — type')) {
+        throw new Error(`CLI did not reach startup (exit ${proc.exitCode}):\n${stdout}\n${stderr}`)
+      }
 
       // The critical regression window: wait 500ms *after* output.
       // With void main(), Node 24 will exit during the subsequent async imports because the event loop empties,
       // which allows the import() promise above to resolve and emit the signal.
       await new Promise(r => setTimeout(r, 500))
 
-      expect(evaluationEndedPrematurely).toBe(false)
-      expect(proc.exitCode).toBe(null)
+      expect(stdout).not.toContain('---PREMATURE_EVAL_END---')
+      expect(proc.exitCode, `CLI exited during initialization:\n${stderr}`).toBe(null)
       expect(proc.killed).toBe(false)
     } finally {
-      if (proc && proc.exitCode === null && !proc.killed) {
-        proc.kill()
-      }
-      await fs.unlink(scriptPath).catch(() => {})
+      if (proc.exitCode === null) proc.kill('SIGKILL')
+      await proc.exited
+      await output
     }
-  })
+  }, 10_000) // Leave time beyond the eight-second child deadline for cleanup.
 
   it('cli.tsx uses top-level await for main() to prevent premature exit', async () => {
     const src = await Bun.file(`${import.meta.dir}/cli.tsx`).text()
     expect(src).toMatch(/await main\(\)/)
     expect(src).not.toMatch(/^\s*void main\(\)/m)
+  })
+
+  describe('built CLI wait with FIFO registry paths (#2497)', () => {
+    // A FIFO at a metadata or terminal-fact path must not stall the read:
+    // `open` on a FIFO blocks until a writer appears. The wait-path
+    // readers open registry files with O_NONBLOCK and refuse non-regular
+    // files, so the FIFO reports as unreadable metadata (exit 4) instead
+    // of leaving the waiter behind a pending read — under Node the old
+    // stall also hung the timeout exit itself, because process.exit()
+    // waits for the blocked libuv threadpool worker. These tests spawn
+    // the real launcher under Node and assert the child process itself
+    // exits promptly. The in-process wait tests inject unresolved
+    // promises for the signal-during-a-pending-read cases, which have no
+    // filesystem request retaining the event loop and cannot prove the
+    // executable stops.
+    // mkfifo is Unix-only.
+    if (process.platform === 'win32') return
+
+    const WAIT_SESSION_ID = 'bg-wait-fifo1'
+
+    type WaitFixture = {
+      root: string
+      configDir: string
+      registryRoot: string
+      sleeper: ReturnType<typeof Bun.spawn>
+    }
+
+    async function setupWaitFixture(): Promise<WaitFixture> {
+      const root = await mkdtemp(join(tmpdir(), 'openclaude-wait-fifo-'))
+      const configDir = join(root, 'config')
+      const registryRoot = join(configDir, 'bg-sessions')
+      await mkdir(join(registryRoot, 'terminal'), { recursive: true })
+      _setBackgroundSessionsRootForTesting(registryRoot)
+      const sleeper = Bun.spawn(['sleep', '300'], {
+        stdin: 'ignore',
+        stdout: 'ignore',
+        stderr: 'ignore',
+      })
+      await createBackgroundSession({
+        id: WAIT_SESSION_ID,
+        pid: sleeper.pid,
+        cwd: root,
+        command: ['sleep', '300'],
+        sessionId: `sess-${WAIT_SESSION_ID}`,
+      })
+      return { root, configDir, registryRoot, sleeper }
+    }
+
+    async function teardownWaitFixture(fixture: WaitFixture): Promise<void> {
+      _setBackgroundSessionsRootForTesting(undefined)
+      fixture.sleeper.kill('SIGKILL')
+      await fixture.sleeper.exited
+      await rm(fixture.root, { recursive: true, force: true })
+    }
+
+    // Atomic FIFO placement: build the FIFO beside the target, then rename
+    // over it, so no poll can observe the path as missing mid-swap.
+    async function replaceWithFifo(path: string): Promise<void> {
+      const tmp = `${path}.fifo-tmp`
+      const made = Bun.spawnSync(['mkfifo', tmp])
+      if (made.exitCode !== 0) {
+        throw new Error(
+          `mkfifo ${tmp} failed: ${made.stderr.toString()}`,
+        )
+      }
+      await rename(tmp, path)
+    }
+
+    function spawnWaiter(fixture: WaitFixture) {
+      return Bun.spawn(
+        [
+          'node',
+          join(buildDir, 'bin', 'openclaude'),
+          'wait',
+          WAIT_SESSION_ID,
+          '--json',
+        ],
+        {
+          env: {
+            PATH: process.env.PATH ?? '',
+            HOME: fixture.root,
+            TMPDIR: fixture.root,
+            TMP: fixture.root,
+            TEMP: fixture.root,
+            OPENCLAUDE_CONFIG_DIR: fixture.configDir,
+            OPENCLAUDE_DISABLE_TELEMETRY: '1',
+            // Share one compile cache across the wait children so only the
+            // first pays the cold-cache startup cost.
+            NODE_COMPILE_CACHE: join(buildDir, 'node-compile-cache'),
+          },
+          stdin: 'ignore',
+          stdout: 'pipe',
+          stderr: 'pipe',
+        },
+      )
+    }
+
+    type WaiterProc = ReturnType<typeof spawnWaiter>
+
+    async function readChildOutput(proc: WaiterProc) {
+      const [stdout, stderr] = await Promise.all([
+        new Response(proc.stdout).text(),
+        new Response(proc.stderr).text(),
+      ])
+      return { stdout, stderr }
+    }
+
+    // Asserts the child process itself exits with the expected code within
+    // the timeout — not just that waitHandler returns or sets exitCode.
+    // Bun reports a signal death as 128 + the signal number, so a waiter
+    // killed by SIGINT/SIGTERM resolves 130/143, the same values as
+    // process.exit(130/143).
+    async function expectWaiterExit(
+      proc: WaiterProc,
+      expectedCode: number,
+      timeoutMs = 15_000,
+    ): Promise<{ stdout: string; stderr: string }> {
+      // The watchdog timer is cleared in the finally, so it cannot leak
+      // past the test (maintainer review 5948202472 on #2497).
+      let timer: ReturnType<typeof setTimeout> | undefined
+      try {
+        const outcome = await Promise.race([
+          proc.exited.then(code => ({ code, timedOut: false as const })),
+          new Promise<{ code: null; timedOut: true }>(resolve => {
+            timer = setTimeout(
+              () => resolve({ code: null, timedOut: true }),
+              timeoutMs,
+            )
+          }),
+        ])
+        if (outcome.timedOut) {
+          proc.kill('SIGKILL')
+          await proc.exited
+          const output = await readChildOutput(proc)
+          throw new Error(
+            `waiter did not exit within ${timeoutMs}ms ` +
+              `(stdout: ${JSON.stringify(output.stdout)}, ` +
+              `stderr: ${JSON.stringify(output.stderr)})`,
+          )
+        }
+        expect(outcome.code).toBe(expectedCode)
+        return await readChildOutput(proc)
+      } finally {
+        if (timer !== undefined) clearTimeout(timer)
+      }
+    }
+
+    function expectObservationErrorJson(
+      output: { stdout: string; stderr: string },
+      id: string | null,
+    ): void {
+      // One output only: a single JSON line on stdout, nothing on stderr.
+      expect(output.stderr).toBe('')
+      const lines = output.stdout.trim().split('\n')
+      expect(lines).toHaveLength(1)
+      const result = JSON.parse(lines[0]!) as Record<string, unknown>
+      expect(result.waitResult).toBe('observation_error')
+      expect(result.error).toBe('metadata_unreadable')
+      expect(result.id).toBe(id)
+    }
+
+    const sleep = (ms: number) =>
+      new Promise<void>(resolve => setTimeout(resolve, ms))
+
+    it('exits 4 promptly under Node when the metadata path is a FIFO', async () => {
+      const fixture = await setupWaitFixture()
+      try {
+        await replaceWithFifo(
+          join(fixture.registryRoot, 'sessions', `${WAIT_SESSION_ID}.json`),
+        )
+        const proc = spawnWaiter(fixture)
+        const output = await expectWaiterExit(proc, 4)
+        expectObservationErrorJson(output, null)
+      } finally {
+        await teardownWaitFixture(fixture)
+      }
+    }, 90_000)
+
+    it('exits 4 promptly under Node when a terminal-fact path is a FIFO', async () => {
+      const fixture = await setupWaitFixture()
+      try {
+        await replaceWithFifo(
+          join(
+            fixture.registryRoot,
+            'terminal',
+            `${WAIT_SESSION_ID}.natural.json`,
+          ),
+        )
+        const proc = spawnWaiter(fixture)
+        const output = await expectWaiterExit(proc, 4)
+        expectObservationErrorJson(output, null)
+      } finally {
+        await teardownWaitFixture(fixture)
+      }
+    }, 90_000)
+
+    it('exits 4 promptly under Node when the pinned metadata path becomes a FIFO', async () => {
+      const fixture = await setupWaitFixture()
+      try {
+        const proc = spawnWaiter(fixture)
+        // Let the waiter start, pin, and finish its first polls before
+        // swapping the metadata for a FIFO: polls run every 500 ms, so a
+        // swap 12 s after spawn lands during a pinned read. The
+        // observation-error JSON names the pinned id, proving the FIFO
+        // was hit after pinning rather than during selector resolution.
+        await sleep(12_000)
+        await replaceWithFifo(
+          join(fixture.registryRoot, 'sessions', `${WAIT_SESSION_ID}.json`),
+        )
+        const output = await expectWaiterExit(proc, 4)
+        expectObservationErrorJson(output, WAIT_SESSION_ID)
+      } finally {
+        await teardownWaitFixture(fixture)
+      }
+    }, 90_000)
+
+    it('exits 0 for a terminal session with regular files', async () => {
+      const fixture = await setupWaitFixture()
+      try {
+        await recordBackgroundSessionNaturalTermination(
+          WAIT_SESSION_ID,
+          { exitCode: 0 },
+          { ownerPid: fixture.sleeper.pid },
+        )
+        const proc = spawnWaiter(fixture)
+        const output = await expectWaiterExit(proc, 0, 25_000)
+        expect(output.stderr).toBe('')
+        const lines = output.stdout.trim().split('\n')
+        expect(lines).toHaveLength(1)
+        const result = JSON.parse(lines[0]!) as Record<string, unknown>
+        expect(result.waitResult).toBe('terminal')
+        expect(result.status).toBe('exited')
+        expect(result.exitCode).toBe(0)
+        expect(result.id).toBe(WAIT_SESSION_ID)
+      } finally {
+        await teardownWaitFixture(fixture)
+      }
+    }, 90_000)
   })
 })
 

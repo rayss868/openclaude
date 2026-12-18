@@ -214,6 +214,16 @@ export async function* openaiStreamToAnthropic(
   const thinkFilter = createThinkTagFilter()
   let lastStopReason: 'tool_use' | 'max_tokens' | 'end_turn' | null = null
   let hasEmittedFinalUsage = false
+  // Most recent non-empty usage seen on any chunk; used when the terminal
+  // message_delta has to be emitted after the loop instead of on the
+  // finish_reason chunk.
+  let lastStreamUsage: Partial<AnthropicUsage> | undefined
+  const ZERO_USAGE: Partial<AnthropicUsage> = {
+    input_tokens: 0,
+    output_tokens: 0,
+    cache_creation_input_tokens: 0,
+    cache_read_input_tokens: 0,
+  }
   let protocolComplete = false
   let providerTerminalObserved = false
   let readerFailed = false
@@ -497,6 +507,7 @@ export async function* openaiStreamToAnthropic(
     yield {
       type: 'message_delta',
       delta: { stop_reason: lastStopReason, stop_sequence: null },
+      usage: lastStreamUsage ?? ZERO_USAGE,
     }
   }
 
@@ -553,14 +564,18 @@ export async function* openaiStreamToAnthropic(
       throwIfStreamAborted(signal)
       const trimmed = line.trim()
       if (!trimmed) continue
-      if (trimmed === 'data: [DONE]') {
+      // The space after `data:` is optional in SSE.
+      const data = trimmed.startsWith('data:')
+        ? trimmed.slice(5).replace(/^ /, '')
+        : undefined
+      if (data === '[DONE]') {
         streamTrace.recordControl()
         // `[DONE]` is protocol completion; do not wait for a transport EOF.
         // Leave streamComplete false so finally cancels an unread response body.
         protocolComplete = true
         break
       }
-      if (!trimmed.startsWith('data: ')) {
+      if (data === undefined) {
         if (trimmed.startsWith(':') || trimmed.startsWith('event:')) {
           streamTrace.recordControl()
         } else {
@@ -571,7 +586,7 @@ export async function* openaiStreamToAnthropic(
 
       let chunk: OpenAIStreamChunk
       try {
-        const parsed: unknown = JSON.parse(trimmed.slice(6))
+        const parsed: unknown = JSON.parse(data)
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
           streamTrace.recordIgnored()
         } else {
@@ -590,6 +605,26 @@ export async function* openaiStreamToAnthropic(
       // message instead of "stream ended without [DONE]".
       const inStreamError = (chunk as unknown as { error?: { message?: string; type?: string; code?: string } }).error
       if (inStreamError && typeof inStreamError === 'object') {
+        if (isOllamaStream && ollamaTextBuffer) {
+          // Already think-filtered: emitTextDelta would filter it again and
+          // drop it if the filter is still inside an unclosed block.
+          if (!hasEmittedContentStart) {
+            throwIfStreamAborted(signal)
+            yield {
+              type: 'content_block_start',
+              index: contentBlockIndex,
+              content_block: { type: 'text', text: '' },
+            }
+            hasEmittedContentStart = true
+          }
+          throwIfStreamAborted(signal)
+          yield {
+            type: 'content_block_delta',
+            index: contentBlockIndex,
+            delta: { type: 'text_delta', text: ollamaTextBuffer },
+          }
+          ollamaTextBuffer = ''
+        }
         const message =
           typeof inStreamError.message === 'string'
             ? inStreamError.message
@@ -610,6 +645,9 @@ export async function* openaiStreamToAnthropic(
       }
 
       const chunkUsage = convertOpenAIStreamUsage(chunk.usage)
+      if (chunkUsage) {
+        lastStreamUsage = chunkUsage
+      }
 
       for (const choice of chunk.choices ?? []) {
         throwIfStreamAborted(signal)
@@ -970,6 +1008,7 @@ export async function* openaiStreamToAnthropic(
                 index: contentBlockIndex,
                 delta: { type: 'text_delta', text: ollamaTextBuffer },
               }
+              ollamaTextBuffer = ''
             }
           }
 
@@ -1171,12 +1210,17 @@ export async function* openaiStreamToAnthropic(
           lastStopReason = stopReason
 
           throwIfStreamAborted(signal)
-          yield {
-            type: 'message_delta',
-            delta: { stop_reason: stopReason, stop_sequence: null },
-            ...(chunkUsage ? { usage: chunkUsage } : {}),
-          }
+          // Only close the message here when usage is already available.
+          // When the provider delivers usage on a later chunk, defer the
+          // delta so every message_delta carries a usage object — SDK
+          // consumers (Agent SDK / Claudian) read event.usage unguarded and
+          // real Claude Code never emits a usage-less message_delta.
           if (chunkUsage) {
+            yield {
+              type: 'message_delta',
+              delta: { stop_reason: stopReason, stop_sequence: null },
+              usage: chunkUsage,
+            }
             hasEmittedFinalUsage = true
           }
         }
@@ -1219,6 +1263,16 @@ export async function* openaiStreamToAnthropic(
       }
     }
       if (protocolComplete) break
+    }
+    // Deferred terminal delta: emitted when the finish_reason chunk carried
+    // no usage and none of the per-chunk paths above closed the message.
+    if (lastStopReason !== null && !hasEmittedFinalUsage) {
+      throwIfStreamAborted(signal)
+      yield {
+        type: 'message_delta',
+        delta: { stop_reason: lastStopReason, stop_sequence: null },
+        usage: lastStreamUsage ?? ZERO_USAGE,
+      }
     }
     yield* finalizeIncompleteStream()
   } catch (error) {

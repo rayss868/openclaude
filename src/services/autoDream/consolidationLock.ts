@@ -10,16 +10,44 @@ import { getProjectRoot } from '../../bootstrap/state.js'
 import { getAutoMemPath } from '../../memdir/paths.js'
 import { logForDebugging } from '../../utils/debug.js'
 import { isProcessRunning } from '../../utils/genericProcessUtils.js'
+import { lock } from '../../utils/lockfile.js'
 import { listCandidates } from '../../utils/listSessionsImpl.js'
 import { getProjectDir } from '../../utils/sessionStorage.js'
 
 const LOCK_FILE = '.consolidate-lock'
+export const DREAM_GUARD_LOST = 'dream-guard-lost'
 
 // Stale past this even if the PID is live (PID reuse guard).
 const HOLDER_STALE_MS = 60 * 60 * 1000
 
 function lockPath(): string {
   return join(getAutoMemPath(), LOCK_FILE)
+}
+
+// A renewable, cross-process reservation separate from the cooldown mtime.
+// Hold it for the whole query/fork, including Stop hook continuations.
+export async function tryAcquireDreamGuard(
+  controller: AbortController,
+): Promise<AsyncDisposable | null> {
+  try {
+    await mkdir(getAutoMemPath(), { recursive: true })
+    const release = await lock(lockPath(), {
+      realpath: false, // No successful consolidation yet on the first run.
+      stale: 60_000,
+      onCompromised: error => {
+        controller.abort(DREAM_GUARD_LOST)
+        logForDebugging(`[dream] lost guard: ${error.message}`)
+      },
+    })
+    return {
+      [Symbol.asyncDispose]: () => release().catch(error => {
+        logForDebugging(`[dream] guard release failed: ${error.message}`)
+      }),
+    }
+  } catch (error) {
+    logForDebugging(`[dream] could not reserve consolidation: ${error}`)
+    return null
+  }
 }
 
 /**
@@ -124,14 +152,22 @@ export async function listSessionsTouchedSince(
 }
 
 /**
- * Stamp from manual /dream. Optimistic — fires at prompt-build time,
- * no post-skill completion hook. Best-effort.
+ * Best-effort stamp after the manual /dream query completes successfully.
+ *
+ * `atMs` is the time the run selected its sessions. The lock mtime is also
+ * the watermark listSessionsTouchedSince filters on, so a completion-time
+ * stamp must be backdated to it: stamping "now" would skip sessions that
+ * were touched while the dream was running and never reviewed.
  */
-export async function recordConsolidation(): Promise<void> {
+export async function recordConsolidation(atMs?: number): Promise<void> {
   try {
     // Memory dir may not exist yet (manual /dream before any auto-trigger).
     await mkdir(getAutoMemPath(), { recursive: true })
     await writeFile(lockPath(), String(process.pid))
+    if (atMs !== undefined) {
+      const t = atMs / 1000 // utimes wants seconds
+      await utimes(lockPath(), t, t)
+    }
   } catch (e: unknown) {
     logForDebugging(
       `[autoDream] recordConsolidation write failed: ${(e as Error).message}`,

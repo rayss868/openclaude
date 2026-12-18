@@ -128,6 +128,15 @@ their `transportConfig.openaiShim` so the first request is compatible. Native
 transports such as direct Ollama build their own request payloads and are
 unaffected.
 
+OpenAI-compatible HTTP 403 responses retry with the existing backoff and retry
+budget only when the body explicitly reports request throttling, such as
+`Too many requests` or `rate_limit_exceeded`. Authentication, permission, and
+billing/quota signals take precedence; empty bodies and generic `try again`
+messages remain terminal. An explicit `x-should-retry: false` header still
+prevents the outer retry. When the primary request returns a recognized
+throttle, credential pools cool the key instead of permanently discarding it.
+The GitHub fallback from chat completions to Responses does not update pool cooldowns.
+
 ### Reasoning support is per model and per route
 
 `capabilities.supportsReasoning` is descriptive. It says the model is known to
@@ -153,10 +162,10 @@ model is normalized.
 
 ### Public aggregator model discovery
 
-OpenRouter and Gitlawb Opengateway use public model-list endpoints to keep their
+OpenRouter and Twigpine OpenGateway use public model-list endpoints to keep their
 hybrid catalogs current. Listing models does not require credentials, but chat
 and other inference requests still require the provider's API key. OpenRouter
-refreshes stale discovery data in the background. Opengateway refreshes once at
+refreshes stale discovery data in the background. OpenGateway refreshes once at
 startup and uses that request instead of a separate readiness probe.
 
 ## Descriptor Authoring Pattern

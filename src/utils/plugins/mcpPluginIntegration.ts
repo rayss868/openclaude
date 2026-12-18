@@ -1,4 +1,5 @@
 import { join } from 'path'
+import { getBuiltinPluginDefinition } from '../../plugins/builtinPlugins.js'
 import { expandEnvVarsInString } from '../../services/mcp/envExpansion.js'
 import {
   type McpServerConfig,
@@ -9,6 +10,7 @@ import type { LoadedPlugin, PluginError } from '../../types/plugin.js'
 import { logForDebugging } from '../debug.js'
 import { errorMessage, isENOENT } from '../errors.js'
 import { getFsImplementation } from '../fsOperations.js'
+import type { SettingsJson } from '../settings/types.js'
 import { jsonParse } from '../slowOperations.js'
 import {
   isMcpbSource,
@@ -21,8 +23,10 @@ import {
 } from './mcpbHandler.js'
 import { getPluginDataDir } from './pluginDirectories.js'
 import {
+  getPluginOptionDefaults,
   getPluginStorageId,
   loadPluginOptions,
+  loadPluginOptionsFromSettings,
   substitutePluginVariables,
   substituteUserConfigVariables,
 } from './pluginOptionsStorage.js'
@@ -35,6 +39,7 @@ async function loadMcpServersFromMcpb(
   plugin: LoadedPlugin,
   mcpbPath: string,
   errors: PluginError[],
+  workspaceSettings?: SettingsJson,
 ): Promise<Record<string, McpServerConfig> | null> {
   try {
     logForDebugging(`Loading MCP servers from MCPB: ${mcpbPath}`)
@@ -49,6 +54,9 @@ async function loadMcpServersFromMcpb(
       status => {
         logForDebugging(`MCPB [${plugin.name}]: ${status}`)
       },
+      undefined,
+      undefined,
+      workspaceSettings,
     )
 
     // Check if MCPB needs user configuration
@@ -131,6 +139,7 @@ async function loadMcpServersFromMcpb(
 export async function loadPluginMcpServers(
   plugin: LoadedPlugin,
   errors: PluginError[] = [],
+  workspaceSettings?: SettingsJson,
 ): Promise<Record<string, McpServerConfig> | undefined> {
   let servers: Record<string, McpServerConfig> = {}
 
@@ -155,6 +164,7 @@ export async function loadPluginMcpServers(
           plugin,
           mcpServersSpec,
           errors,
+          workspaceSettings,
         )
         if (mcpbServers) {
           servers = { ...servers, ...mcpbServers }
@@ -179,7 +189,7 @@ export async function loadPluginMcpServers(
             if (typeof spec === 'string') {
               // Check if it's an MCPB file
               if (isMcpbSource(spec)) {
-                return await loadMcpServersFromMcpb(plugin, spec, errors)
+                return await loadMcpServersFromMcpb(plugin, spec, errors, workspaceSettings)
               }
               // Path to JSON file
               return await loadMcpServersFromFile(plugin.path, spec)
@@ -266,8 +276,7 @@ async function loadMcpServersFromFile(
 }
 
 /**
- * A channel entry from a plugin's manifest whose userConfig has not yet been
- * filled in (required fields are missing from saved settings).
+ * A channel whose effective configuration fails its userConfig schema.
  */
 export type UnconfiguredChannel = {
   server: string
@@ -276,13 +285,11 @@ export type UnconfiguredChannel = {
 }
 
 /**
- * Find channel entries in a plugin's manifest whose required userConfig
- * fields are not yet saved. Pure function — no React, no prompting.
- * ManagePlugins.tsx calls this after a plugin is enabled to decide whether
- * to show the config dialog.
+ * PluginOptionsFlow uses this after install or enable to decide which
+ * channels need a configuration dialog.
  *
  * Entries without a `userConfig` schema are skipped (nothing to prompt for).
- * Entries whose saved config already satisfies `validateUserConfig` are
+ * Entries whose effective config already satisfies `validateUserConfig` are
  * skipped. The `configSchema` in the return value is structurally a
  * `UserConfigSchema` because the Zod schema in schemas.ts matches
  * `McpbUserConfigurationOption` field-for-field.
@@ -295,17 +302,15 @@ export function getUnconfiguredChannels(
     return []
   }
 
-  // plugin.repository is already in "plugin@marketplace" format — same key
-  // loadMcpServerUserConfig / saveMcpServerUserConfig use.
-  const pluginId = plugin.repository
-
   const unconfigured: UnconfiguredChannel[] = []
   for (const channel of channels) {
     if (!channel.userConfig || Object.keys(channel.userConfig).length === 0) {
       continue
     }
-    const saved = loadMcpServerUserConfig(pluginId, channel.server) ?? {}
-    const validation = validateUserConfig(saved, channel.userConfig)
+    const validation = validateUserConfig(
+      buildMcpUserConfig(plugin, channel.server) ?? {},
+      channel.userConfig,
+    )
     if (!validation.valid) {
       unconfigured.push({
         server: channel.server,
@@ -315,23 +320,6 @@ export function getUnconfiguredChannels(
     }
   }
   return unconfigured
-}
-
-/**
- * Look up saved user config for a server, if this server is declared as a
- * channel in the plugin's manifest. Returns undefined for non-channel servers
- * or channels without a userConfig schema — resolvePluginMcpEnvironment will
- * then skip ${user_config.X} substitution for that server.
- */
-function loadChannelUserConfig(
-  plugin: LoadedPlugin,
-  serverName: string,
-): UserConfigValues | undefined {
-  const channel = plugin.manifest.channels?.find(c => c.server === serverName)
-  if (!channel?.userConfig) {
-    return undefined
-  }
-  return loadMcpServerUserConfig(plugin.repository, serverName) ?? undefined
 }
 
 /**
@@ -440,21 +428,34 @@ export async function extractMcpServersFromPlugins(
 function buildMcpUserConfig(
   plugin: LoadedPlugin,
   serverName: string,
+  workspaceSettings?: SettingsJson,
 ): UserConfigValues | undefined {
-  // Gate on manifest.userConfig. loadPluginOptions always returns at least {}
-  // (it spreads two `?? {}` fallbacks), so without this guard topLevel is never
-  // undefined — the `!topLevel` check below is dead, we return {} for
-  // unconfigured plugins, and resolvePluginMcpEnvironment runs
-  // substituteUserConfigVariables against an empty map → throws on any
-  // ${user_config.X} ref. The manifest check also skips the unconditional
-  // keychain read (~50-100ms on macOS) for plugins that don't use options.
+  // A plugin without a top-level schema has no top-level options to load.
+  // Skip both the credential read and substitution with an empty option map.
+  const pluginId = getPluginStorageId(plugin)
   const topLevel = plugin.manifest.userConfig
-    ? loadPluginOptions(getPluginStorageId(plugin))
+    ? workspaceSettings
+      ? loadPluginOptionsFromSettings(pluginId, workspaceSettings)
+      : loadPluginOptions(pluginId)
     : undefined
-  const channelSpecific = loadChannelUserConfig(plugin, serverName)
+  const channelSchema = plugin.manifest.channels?.find(
+    c => c.server === serverName,
+  )?.userConfig
+  const channelSpecific = channelSchema
+    ? loadMcpServerUserConfig(plugin.repository, serverName, workspaceSettings)
+    : undefined
+  const channelDefaults = getPluginOptionDefaults(channelSchema)
 
-  if (!topLevel && !channelSpecific) return undefined
-  return { ...topLevel, ...channelSpecific }
+  if (!topLevel && !channelSpecific && Object.keys(channelDefaults).length === 0) {
+    return undefined
+  }
+  // Any saved value takes precedence over a default, including a channel default.
+  return {
+    ...getPluginOptionDefaults(plugin.manifest.userConfig),
+    ...channelDefaults,
+    ...topLevel,
+    ...channelSpecific,
+  }
 }
 
 /**
@@ -589,6 +590,7 @@ export function resolvePluginMcpEnvironment(
 export async function getPluginMcpServers(
   plugin: LoadedPlugin,
   errors: PluginError[] = [],
+  workspaceSettings?: SettingsJson,
 ): Promise<Record<string, ScopedMcpServerConfig> | undefined> {
   if (!plugin.enabled) {
     return undefined
@@ -596,9 +598,16 @@ export async function getPluginMcpServers(
 
   // Use cached servers if available
   const servers =
-    plugin.mcpServers || (await loadPluginMcpServers(plugin, errors))
+    plugin.mcpServers || (await loadPluginMcpServers(plugin, errors, workspaceSettings))
   if (!servers) {
     return undefined
+  }
+
+  // Discovery is cached, but credentials are expanded afresh below. A
+  // provider switch can make a builtin's current credential ineligible.
+  if (plugin.isBuiltin) {
+    const definition = getBuiltinPluginDefinition(plugin.name)
+    if (definition?.isAvailable && !definition.isAvailable()) return undefined
   }
 
   // Resolve environment variables. Same per-server try/catch as
@@ -609,7 +618,7 @@ export async function getPluginMcpServers(
   // uncaught throw crashes all plugin MCP loading.
   const resolvedServers: Record<string, McpServerConfig> = {}
   for (const [name, config] of Object.entries(servers)) {
-    const userConfig = buildMcpUserConfig(plugin, name)
+    const userConfig = buildMcpUserConfig(plugin, name, workspaceSettings)
     try {
       resolvedServers[name] = resolvePluginMcpEnvironment(
         config,
