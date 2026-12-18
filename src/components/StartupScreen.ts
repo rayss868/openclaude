@@ -260,7 +260,7 @@ export function getStartupScreenLines(modelOverride?: string, cols?: number): st
   const ver =
     typeof MACRO !== 'undefined'
       ? (MACRO.DISPLAY_VERSION ?? MACRO.VERSION)
-      : '0.37.5-by-rayss'
+      : '0.39.0-by-rayss'
   const versionText = `openclaude v${ver}`
   const rows = [
     { label: 'Provider', value: fit(p.name), color: provC },

@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased
+## [0.39.0-by-rayss](https://github.com/rayss868/openclaude/compare/v0.37.5-by-rayss...v0.39.0-by-rayss) (2026-12-18)
+
+Upstream v0.39.0 merge release: brings the fork in line with upstream 0.39.0 while preserving all fork behavior (incognito isolation, fork lineage metadata, custom UI, `lastPrompt`/deep-search resume). Legacy `CLAUDE_CODE_*` env names are migrated to canonical `OPENCLAUDE_*` with the `envRebrand` compatibility bridge installed at every entrypoint.
+
+### Upstream Merge (v0.39.0)
+
+* merge upstream `2fb88b8f` (v0.39.0) into the fork; upstream-only features that depend on SDK 0.137 / code-mode QuickJS were dropped, the rest (GPT-6 catalog, provider onboarding, locale updates, memory/query fixes, and the legacy env-name migration) was kept.
+* align provider/env-only routing guards (MiniMax, Gemini Vertex, Rapid-MLX) and `ProviderManager`/`ConsoleOAuthFlow` onboarding with the upstream provider catalog.
+* restore valid bundle externals: `highlight.js` added to devDependencies (replacing `cli-highlight`), code-mode QuickJS externals removed.
 
 Incognito isolation and rewind hygiene: `/incognito` now blocks every remaining memory, cache, history, and git context path, and rewind clears conversation-derived memory so discarded turns are not recalled.
 
