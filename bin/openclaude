@@ -246,6 +246,54 @@ const HEAP_RELAUNCHED_ENV = 'OPENCLAUDE_HEAP_RELAUNCHED'
 const DISABLE_HEAP_RELAUNCH_ENV = 'OPENCLAUDE_DISABLE_HEAP_RELAUNCH'
 const FORCE_NODE_ENV = 'OPENCLAUDE_FORCE_NODE'
 const BUN_RELAUNCHED_ENV = 'OPENCLAUDE_BUN_RELAUNCHED'
+const BINARY_RELAUNCHED_ENV = 'OPENCLAUDE_BINARY_RELAUNCHED'
+
+function findCompiledBinary() {
+  const exeName = process.platform === 'win32' ? 'openclaude.exe' : 'openclaude'
+  const platformDir = `${process.platform}-${process.arch}`
+  const localBin = join(__dirname, '..', 'dist', 'bin', platformDir, exeName)
+  if (existsSync(localBin)) return localBin
+
+  try {
+    const req = nodeModule.createRequire(import.meta.url)
+    const pkgBin = req.resolve(`@rayss-dev/openclaude-${platformDir}/bin/${exeName}`)
+    if (existsSync(pkgBin)) return pkgBin
+  } catch {
+    // Platform optionalDependency package not installed; fall back to Bun/Node.
+  }
+
+  return null
+}
+
+function launchCompiledBinaryIfAvailable() {
+  if (typeof process.versions?.bun === 'string') return
+  if (process.env.NODE_ENV === 'test') return
+  if (process.env[FORCE_NODE_ENV] === '1') return
+  if (process.env[DISABLE_HEAP_RELAUNCH_ENV] === '1') return
+  if (process.env[HEAP_RELAUNCHED_ENV] === '1') return
+  if (process.env[BUN_RELAUNCHED_ENV] === '1') return
+  if (process.env[BINARY_RELAUNCHED_ENV] === '1') return
+  if (stripLauncherHeapArgsPreservingWaitSelector(process.argv.slice(2))[0] === 'wait') return
+
+  const binaryPath = findCompiledBinary()
+  if (!binaryPath) return
+
+  const childArgs = stripLauncherHeapArgs(process.argv.slice(2))
+  const result = spawnSync(binaryPath, childArgs, {
+    stdio: 'inherit',
+    env: {
+      ...process.env,
+      [BINARY_RELAUNCHED_ENV]: '1',
+    },
+  })
+
+  if (result.error) {
+    // Fallback to Bun / Node.js runtime if executing standalone binary fails.
+    return
+  }
+
+  process.exit(result.status ?? 1)
+}
 
 function findBunExecutable() {
   const exeName = process.platform === 'win32' ? 'bun.exe' : 'bun'
@@ -404,6 +452,7 @@ function relaunchWithLongSessionHeapIfNeeded() {
 }
 
 if (existsSync(distPath)) {
+  launchCompiledBinaryIfAvailable()
   launchWithBunIfAvailable()
   relaunchWithLongSessionHeapIfNeeded()
   enableNodeCompileCacheIfAvailable()

@@ -189,16 +189,19 @@ const featureFlagPreprocessPlugin = {
 let result: Awaited<ReturnType<typeof Bun.build>> | undefined
 let sdkResult: Awaited<ReturnType<typeof Bun.build>> | undefined
 let acpResult: Awaited<ReturnType<typeof Bun.build>> | undefined
+const isBinaryBuild = process.argv.includes('--binary')
+const targetArg = process.argv.find(a => a.startsWith('--target='))?.slice('--target='.length)
+let cliBuildConfig: Parameters<typeof Bun.build>[0] | undefined
 
 try {
 
-result = await Bun.build({
+cliBuildConfig = {
   entrypoints: ['./src/entrypoints/cli.tsx'],
   outdir: './dist',
-  target: 'node',
-  format: 'esm',
+  target: 'node' as const,
+  format: 'esm' as const,
   splitting: false,
-  sourcemap: 'external',
+  sourcemap: 'external' as const,
   // Whitespace+syntax only: identifier mangling would break the
   // constructor.name matching in errors.ts/toolExecution.ts/useCanUseTool.
   // The SDK build stays unminified — its React/Ink leak check greps import
@@ -523,7 +526,9 @@ ${exports}
     },
   ],
   external: CLI_EXTERNALS,
-})
+}
+
+result = await Bun.build(cliBuildConfig)
 
 if (!result.success) {
   console.error('Build failed:')
@@ -1210,5 +1215,76 @@ if (result?.success) {
         '(remove them):',
     )
     for (const s of staleAllowlist) console.warn(`    ${s}`)
+  }
+}
+
+if (isBinaryBuild && process.exitCode !== 1) {
+  const { copyFileSync, mkdirSync, rmSync } = await import('fs')
+  const targetMap: Record<string, { bunTarget: string; dir: string; exe: string }> = {
+    'win32-x64': { bunTarget: 'bun-windows-x64', dir: 'win32-x64', exe: 'openclaude.exe' },
+    'linux-x64': { bunTarget: 'bun-linux-x64', dir: 'linux-x64', exe: 'openclaude' },
+    'linux-arm64': { bunTarget: 'bun-linux-arm64', dir: 'linux-arm64', exe: 'openclaude' },
+    'darwin-x64': { bunTarget: 'bun-darwin-x64', dir: 'darwin-x64', exe: 'openclaude' },
+    'darwin-arm64': { bunTarget: 'bun-darwin-arm64', dir: 'darwin-arm64', exe: 'openclaude' },
+  }
+  const hostKey = `${process.platform}-${process.arch}`
+  const resolved = targetArg
+    ? Object.values(targetMap).find(t => t.bunTarget === targetArg) ?? {
+        bunTarget: targetArg,
+        dir: targetArg.replace(/^bun-/, ''),
+        exe: targetArg.includes('windows') ? 'openclaude.exe' : 'openclaude',
+      }
+    : targetMap[hostKey]
+
+  if (!resolved) {
+    console.error(`Unsupported host platform for binary build: ${hostKey}. Pass --target=<bun-target>.`)
+    process.exitCode = 1
+  } else {
+    console.log(`\nBuilding standalone binary (${resolved.bunTarget})...`)
+    const binaryExternals = CLI_EXTERNALS.filter(
+      e => e !== '@orama/orama' && e !== '@orama/plugin-data-persistence',
+    )
+    const bunBundle = await Bun.build({
+      ...cliBuildConfig!,
+      target: 'bun',
+      sourcemap: 'none',
+      naming: 'cli.bun.mjs',
+      external: binaryExternals,
+    })
+
+    if (!bunBundle.success) {
+      console.error('Binary bundle failed:')
+      for (const log of bunBundle.logs) console.error(log)
+      process.exitCode = 1
+    } else {
+      const outDir = join('dist', 'bin', resolved.dir)
+      mkdirSync(outDir, { recursive: true })
+      const outFile = join(outDir, resolved.exe)
+      const compileArgs = [
+        'bun',
+        'build',
+        '--compile',
+        `--target=${resolved.bunTarget}`,
+        ...binaryExternals.flatMap(e => ['--external', e]),
+        'dist/cli.bun.mjs',
+        '--outfile',
+        outFile,
+      ]
+      const proc = Bun.spawnSync(compileArgs, { stdout: 'inherit', stderr: 'inherit' })
+      rmSync('dist/cli.bun.mjs', { force: true })
+      if (proc.exitCode !== 0) {
+        console.error(`Failed to compile standalone binary (exit ${proc.exitCode})`)
+        process.exitCode = 1
+      } else {
+        if (!targetArg || resolved.dir === hostKey) {
+          const rgName = process.platform === 'win32' ? 'rg.exe' : 'rg'
+          const rgSrc = join('node_modules', '@vscode', 'ripgrep', 'bin', rgName)
+          if (existsSync(rgSrc)) {
+            copyFileSync(rgSrc, join(outDir, rgName))
+          }
+        }
+        console.log(`✓ Built standalone binary → ${outFile}`)
+      }
+    }
   }
 }

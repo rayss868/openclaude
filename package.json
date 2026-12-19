@@ -33,6 +33,7 @@
   ],
   "scripts": {
     "build": "bun run scripts/build.ts",
+    "build:binary": "bun run scripts/build.ts --binary",
     "benchmark:startup": "node scripts/benchmark-openclaude-startup.mjs",
     "integrations:generate": "bun run scripts/generate-integrations-artifacts.ts",
     "integrations:check": "bun run scripts/generate-integrations-artifacts.ts --check",
