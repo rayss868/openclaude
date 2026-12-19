@@ -185,11 +185,6 @@ function modelLooksZaiCompatible(model: string): boolean {
   return normalized.startsWith('glm-') || normalized.startsWith('zai-org/glm-')
 }
 
-function supportsZaiReasoningEffort(model: string | undefined): boolean {
-  const normalized = normalizedBaseModel(model)
-  return normalized === 'glm-5.2' || normalized === 'zai-org/glm-5.2' || normalized.endsWith('/glm-5.2')
-}
-
 function normalizeReasoningThinkingType(
   value: string | undefined,
 ): 'enabled' | 'disabled' | undefined {
@@ -290,14 +285,11 @@ function resolveCompatibilityReasoningControl(
   }
 
   if (wireFormat === 'zai_compatible') {
-    const levels: EffortLevel[] = supportsZaiReasoningEffort(model)
-      ? ['high', 'xhigh']
-      : ['high']
     return {
       supportsReasoning: true,
       controllable: true,
       mode: 'levels',
-      levels,
+      levels: ['high', 'xhigh'],
       defaultLevel: undefined,
       wireFormat,
       source: 'compat',
@@ -768,10 +760,7 @@ export function resolveOpenAIShimReasoningRequestPlan(options: {
       metadataWireFormat === 'zai_compatible' &&
       (options.reasoningControl?.levels.length ?? 0) > 0
     const reasoningEffort = options.requestedEffort &&
-      (metadataZaiSupportsReasoningEffort || (
-        metadataWireFormat !== 'zai_compatible' &&
-        supportsZaiReasoningEffort(options.model)
-      ))
+      (metadataZaiSupportsReasoningEffort || metadataWireFormat !== 'zai_compatible')
       ? options.requestedEffort
       : undefined
     return {

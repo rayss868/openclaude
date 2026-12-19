@@ -1650,7 +1650,7 @@ test('compat Z.AI routes expose only verified levels and clamp stale values', as
     controllable: true,
     source: 'compat',
     wireFormat: 'zai_compatible',
-    levels: ['high'],
+    levels: ['high', 'xhigh'],
   })
   expect(modelSupportsEffort('GLM-5.1')).toBe(true)
   expect(modelSupportsWireEffort('GLM-5.1')).toBe(true)
