@@ -65,15 +65,17 @@ export async function setup(
 ): Promise<void> {
   logForDiagnosticsNoPII('info', 'setup_started')
 
-  const nodeVersion = checkSupportedNodeVersion(process.version)
-  if (!nodeVersion.ok) {
-    // biome-ignore lint/suspicious/noConsole:: intentional console output
-    console.error(
-      chalk.bold.red(
-        `Error: ${nodeVersion.message}`,
-      ),
-    )
-    process.exit(1)
+  if (typeof process.versions?.bun !== 'string') {
+    const nodeVersion = checkSupportedNodeVersion(process.version)
+    if (!nodeVersion.ok) {
+      // biome-ignore lint/suspicious/noConsole:: intentional console output
+      console.error(
+        chalk.bold.red(
+          `Error: ${nodeVersion.message}`,
+        ),
+      )
+      process.exit(1)
+    }
   }
 
   // Set custom session ID if provided

@@ -244,6 +244,49 @@ const distPath = join(__dirname, '..', 'dist', 'cli.mjs')
 
 const HEAP_RELAUNCHED_ENV = 'OPENCLAUDE_HEAP_RELAUNCHED'
 const DISABLE_HEAP_RELAUNCH_ENV = 'OPENCLAUDE_DISABLE_HEAP_RELAUNCH'
+const FORCE_NODE_ENV = 'OPENCLAUDE_FORCE_NODE'
+const BUN_RELAUNCHED_ENV = 'OPENCLAUDE_BUN_RELAUNCHED'
+
+function findBunExecutable() {
+  const exeName = process.platform === 'win32' ? 'bun.exe' : 'bun'
+  const pathDirs = (process.env.PATH || '').split(process.platform === 'win32' ? ';' : ':').filter(Boolean)
+  for (const dir of pathDirs) {
+    const candidate = join(dir, exeName)
+    if (existsSync(candidate)) return candidate
+  }
+  const homeBun = join(os.homedir(), '.bun', 'bin', exeName)
+  if (existsSync(homeBun)) return homeBun
+  return null
+}
+
+function launchWithBunIfAvailable() {
+  if (typeof process.versions?.bun === 'string') return
+  if (process.env.NODE_ENV === 'test') return
+  if (process.env[FORCE_NODE_ENV] === '1') return
+  if (process.env[DISABLE_HEAP_RELAUNCH_ENV] === '1') return
+  if (process.env[HEAP_RELAUNCHED_ENV] === '1') return
+  if (process.env[BUN_RELAUNCHED_ENV] === '1') return
+  if (stripLauncherHeapArgsPreservingWaitSelector(process.argv.slice(2))[0] === 'wait') return
+
+  const bunPath = findBunExecutable()
+  if (!bunPath) return
+
+  const childArgs = stripLauncherHeapArgs(process.argv.slice(2))
+  const result = spawnSync(bunPath, [distPath, ...childArgs], {
+    stdio: 'inherit',
+    env: {
+      ...process.env,
+      [BUN_RELAUNCHED_ENV]: '1',
+    },
+  })
+
+  if (result.error) {
+    // Fallback to Node.js runtime if spawning Bun fails.
+    return
+  }
+
+  process.exit(result.status ?? 1)
+}
 
 function currentNodeOptionArgs() {
   return [...process.execArgv, ...nodeOptionArgs(process.env.NODE_OPTIONS)]
@@ -361,6 +404,7 @@ function relaunchWithLongSessionHeapIfNeeded() {
 }
 
 if (existsSync(distPath)) {
+  launchWithBunIfAvailable()
   relaunchWithLongSessionHeapIfNeeded()
   enableNodeCompileCacheIfAvailable()
   await import(pathToFileURL(distPath).href)
