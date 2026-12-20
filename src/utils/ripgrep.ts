@@ -36,6 +36,13 @@ function isErrnoException(error: unknown): error is NodeJS.ErrnoException {
  */
 function resolveBuiltinRgPath(): string | null {
   try {
+    const siblingRg = path.join(
+      path.dirname(process.execPath),
+      process.platform === 'win32' ? 'rg.exe' : 'rg',
+    )
+    if (existsSync(siblingRg)) {
+      return siblingRg
+    }
     // Lazy require so the resolution failure path stays graceful at import
     // time. The package only exports `rgPath`, so we do not need the rest.
     const mod = require('@vscode/ripgrep') as { rgPath?: string }
@@ -94,8 +101,16 @@ const getRipgrepConfig = memoize((): RipgrepConfig => {
   const userWantsSystemRipgrep = isEnvDefinedFalsy(
     process.env.USE_BUILTIN_RIPGREP,
   )
-  const bundledMode = isInBundledMode()
   const builtinCommand = resolveBuiltinRgPath()
+  const siblingRgExists = existsSync(
+    path.join(
+      path.dirname(process.execPath),
+      process.platform === 'win32' ? 'rg.exe' : 'rg',
+    ),
+  )
+  // Bun-compiled standalone binaries set Bun.embeddedFiles (>0) without
+  // embedding ripgrep; prefer the sibling rg binary when shipped alongside it.
+  const bundledMode = siblingRgExists ? false : isInBundledMode()
   const { cmd: systemExecutablePath } = findExecutable('rg', [])
 
   return resolveRipgrepConfig({

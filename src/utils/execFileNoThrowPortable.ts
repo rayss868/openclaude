@@ -77,6 +77,7 @@ export function execSyncWithDefaults_DEPRECATED(
       cwd: getCwd(),
       stdio,
       shell: true, // execSync typically runs shell commands
+      windowsHide: true,
       reject: false, // Don't throw on non-zero exit codes
       input,
     })

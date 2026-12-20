@@ -1257,9 +1257,17 @@ if (isBinaryBuild && process.exitCode !== 1) {
       for (const log of bunBundle.logs) console.error(log)
       process.exitCode = 1
     } else {
+      const { renameSync } = await import('fs')
       const outDir = join('dist', 'bin', resolved.dir)
       mkdirSync(outDir, { recursive: true })
       const outFile = join(outDir, resolved.exe)
+      const oldFile = `${outFile}.old`
+      if (existsSync(oldFile)) {
+        try { rmSync(oldFile, { force: true }) } catch {}
+      }
+      if (existsSync(outFile)) {
+        try { renameSync(outFile, oldFile) } catch {}
+      }
       const compileArgs = [
         'bun',
         'build',
@@ -1278,9 +1286,13 @@ if (isBinaryBuild && process.exitCode !== 1) {
       } else {
         if (!targetArg || resolved.dir === hostKey) {
           const rgName = process.platform === 'win32' ? 'rg.exe' : 'rg'
-          const rgSrc = join('node_modules', '@vscode', 'ripgrep', 'bin', rgName)
-          if (existsSync(rgSrc)) {
-            copyFileSync(rgSrc, join(outDir, rgName))
+          try {
+            const rgMod = nodeRequire('@vscode/ripgrep') as { rgPath?: string }
+            if (rgMod.rgPath && existsSync(rgMod.rgPath)) {
+              copyFileSync(rgMod.rgPath, join(outDir, rgName))
+            }
+          } catch {
+            // Optional if @vscode/ripgrep is unavailable for this host
           }
         }
         console.log(`✓ Built standalone binary → ${outFile}`)

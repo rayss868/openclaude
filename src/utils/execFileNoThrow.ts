@@ -226,6 +226,7 @@ export function execFileNoThrowWithCwd(
       cwd: finalCwd,
       env: sanitizedEnv.value,
       shell: false,
+      windowsHide: true,
       signal: finalAwaitCloseOnAbort ? undefined : abortSignal,
       stdio: [stdinMode, 'pipe', 'pipe'],
     })

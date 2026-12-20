@@ -452,8 +452,8 @@ function relaunchWithLongSessionHeapIfNeeded() {
 }
 
 if (existsSync(distPath)) {
-  launchCompiledBinaryIfAvailable()
   launchWithBunIfAvailable()
+  launchCompiledBinaryIfAvailable()
   relaunchWithLongSessionHeapIfNeeded()
   enableNodeCompileCacheIfAvailable()
   await import(pathToFileURL(distPath).href)

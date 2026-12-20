@@ -729,6 +729,16 @@ export async function main() {
     }
   }
 
+  // Strip leaked Bun virtual entrypoint paths (e.g. B:/~BUN/root/openclaude.exe) from user argv
+  if (process.argv.length > 2) {
+    const cleanTail = process.argv
+      .slice(2)
+      .filter(arg => !/^[A-Za-z]:\/~BUN\//.test(arg) && !arg.startsWith('/$bunfs/'));
+    if (cleanTail.length !== process.argv.length - 2) {
+      process.argv = [process.argv[0]!, process.argv[1]!, ...cleanTail];
+    }
+  }
+
   // Check for interactivity early to set isInteractiveSession before init()
   // This is needed because telemetry initialization calls auth functions that need this flag
   const isInteractive = isInteractiveSession({
@@ -963,6 +973,16 @@ async function run(): Promise<CommanderCommand> {
       logEvent('tengu_code_prompt_ignored', {});
       // biome-ignore lint/suspicious/noConsole:: intentional console output
       console.warn(chalk.yellow('Tip: You can launch OpenClaude with just `openclaude`'));
+      prompt = undefined;
+    }
+
+    // Ignore Bun single-file executable virtual entrypoint path if it leaks into argv/prompt
+    if (
+      typeof prompt === 'string' &&
+      (/^[A-Za-z]:\/~BUN\//.test(prompt) ||
+        prompt.startsWith('/$bunfs/') ||
+        (isInBundledMode() && prompt === process.argv[1]))
+    ) {
       prompt = undefined;
     }
 
