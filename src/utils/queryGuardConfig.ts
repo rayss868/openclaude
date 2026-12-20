@@ -16,6 +16,8 @@ export const MAX_CONFIGURABLE_QUERY_HARD_MAX_MS = 0x7fffffff
 
 /** Preset values offered in `/config` (plus any current custom value). */
 export const QUERY_IDLE_TIMEOUT_OPTIONS_MS = [
+  30 * 1000,
+  60 * 1000,
   5 * 60 * 1000,
   10 * 60 * 1000,
   15 * 60 * 1000,

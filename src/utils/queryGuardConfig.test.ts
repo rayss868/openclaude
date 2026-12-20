@@ -141,6 +141,8 @@ describe('query guard config', () => {
       DEFAULT_QUERY_IDLE_TIMEOUT_MS,
     )
     expect(QUERY_IDLE_TIMEOUT_OPTIONS_MS).toEqual([
+      30_000,
+      60_000,
       300_000,
       600_000,
       900_000,
