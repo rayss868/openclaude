@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.39.1-by-rayss](https://github.com/rayss868/openclaude/compare/v0.39.0-by-rayss...v0.39.1-by-rayss) (2026-12-20)
+
+Maintenance release on top of the 0.39.0 upstream merge: Windows launch hardening, cross-OS standalone binary builds, faster Bun-based startup, reasoning-effort passthrough on ZAI compat routes, and shorter query idle timeout presets in `/config`.
+
+### Features
+
+* **build:** add cross-OS standalone binary build (`bun run build:binary`, `--binary` / `--target=<bun-target>` flags) that inlines Orama persistence into a Bun-targeted bundle, compiles `dist/bin/<platform>-<arch>/openclaude(.exe)`, copies the ripgrep binary on host builds, and auto-detects local or platform-package binaries in `bin/openclaude` before falling back to Bun/Node.js (`dac4666f`).
+* **config:** add **30 sec** and **1 min** presets to the `/config` "Query idle timeout" setting (`QUERY_IDLE_TIMEOUT_OPTIONS_MS`), so stalled turns can be cut short from the UI instead of hand-editing `~/.openclaude.json` or setting `OPENCLAUDE_QUERY_IDLE_TIMEOUT_MS` (`f5b40d74`).
+
+### Performance
+
+* **cli:** auto-delegate the launcher to Bun when available (`launchWithBunIfAvailable`) to skip the Node 24 heap relaunch, V8 compile overhead, and Windows `UV_TTY_MODE_RAW_VT` input lag, with automatic Node.js fallback and Bun-aware version checks in `src/setup.ts` (`fd4bfe60`).
+
+### Bug Fixes
+
+* **windows:** resolve compiled-binary ripgrep self-spawning (sibling `rg.exe` detection disables bundled mode), strip leaked Bun virtual entrypoint paths (`B:/~BUN/...`) from user argv, hide transient console windows (`windowsHide: true`), and prioritize the Bun launcher to stop startup console flicker (`b767ec3d`).
+* **effort:** forward `reasoning_effort` for every model on zai-compatible compat routes (previously gated to `glm-5.2` only), so models like `glm-5.3-flash` via custom gateways honor the user's effort setting (`9b6fd815`).
+
+### Dependencies
+
+* bump `google-auth-library` to 11.3.1 and tidy package metadata (`8371c4bf`).
+
 ## [0.39.0-by-rayss](https://github.com/rayss868/openclaude/compare/v0.37.5-by-rayss...v0.39.0-by-rayss) (2026-12-18)
 
 Upstream v0.39.0 merge release: brings the fork in line with upstream 0.39.0 while preserving all fork behavior (incognito isolation, fork lineage metadata, custom UI, `lastPrompt`/deep-search resume). Legacy `CLAUDE_CODE_*` env names are migrated to canonical `OPENCLAUDE_*` with the `envRebrand` compatibility bridge installed at every entrypoint.
