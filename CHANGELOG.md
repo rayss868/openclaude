@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.39.2-by-rayss](https://github.com/rayss868/openclaude/compare/v0.39.1-by-rayss...v0.39.2-by-rayss) (2026-12-21)
+
+Maintenance release adding query idle timeout auto-retry and a `/usage` rework with per-answer token breakdowns and response speed metrics.
+
+### Features
+
+* **usage:** wire `usageContext` (`querySource`, `requestKey`, `durationMs`, `ttftMs`) into `addToTotalSessionCost()` on both streaming and non-streaming paths in `src/services/api/claude.ts`, record latency fields in the local usage ledger, and render average response speed (`avg`, `TTFT`, `tok/s`) plus a **Recent answers** table in `/usage` (`059cd0e2`).
+* **retry:** automatically retry a turn when the `QueryGuard` idle timeout fires (`terminalReason === 'query-timeout'`), honoring `apiRetry.maxRetries` (including `'unlimited'`) and `apiRetry.delayMs` / exponential backoff (`e8ec5c80`).
+
 ## [0.39.1-by-rayss](https://github.com/rayss868/openclaude/compare/v0.39.0-by-rayss...v0.39.1-by-rayss) (2026-12-20)
 
 Maintenance release on top of the 0.39.0 upstream merge: Windows launch hardening, cross-OS standalone binary builds, faster Bun-based startup, reasoning-effort passthrough on ZAI compat routes, and shorter query idle timeout presets in `/config`.
