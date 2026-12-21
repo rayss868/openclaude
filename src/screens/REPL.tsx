@@ -140,6 +140,7 @@ import { getFeatureValue_CACHED_MAY_BE_STALE } from 'src/services/analytics/grow
 import { textForResubmit, handleMessageFromStream, type StreamingToolUse, type StreamingThinking, isCompactBoundaryMessage, getMessagesAfterCompactBoundary, getContentText, createUserMessage, createAssistantMessage, createTurnDurationMessage, createAgentsKilledMessage, createSystemMessage, createCommandInputMessage, formatCommandInputTags } from '../utils/messages.js';
 import { getCurrentTurnCacheMetrics, resetCurrentTurn } from '../services/api/cacheStatsTracker.js';
 import { formatCacheMetricsCompact, formatCacheMetricsFull } from '../services/api/cacheMetrics.js';
+import { getConfiguredRetryDelayMs, getDefaultMaxRetries, getRetryDelay } from '../services/api/withRetry.js';
 import { generateSessionTitle, titleOrNullForPromptFallback } from '../utils/sessionTitle.js';
 import { BASH_INPUT_TAG, COMMAND_MESSAGE_TAG, COMMAND_NAME_TAG, LOCAL_COMMAND_STDOUT_TAG } from '../constants/xml.js';
 import { escapeXml } from '../utils/xml.js';
@@ -1025,6 +1026,9 @@ export function REPL({
   // Ref that always points to the current abort controller, used by the
   // REPL bridge to abort the active query when a remote interrupt arrives.
   const abortControllerRef = useRef<AbortController | null>(null);
+  const queryTimeoutRetryCountRef = useRef(0);
+  const isQueryTimeoutRetryRef = useRef(false);
+  const queryTimeoutRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   abortControllerRef.current = abortController;
 
   // Ref for the bridge result callback — set after useReplBridge initializes,
@@ -3436,6 +3440,15 @@ export function REPL({
     return queryTerminal;
   }, [initialMcpClients, resetLoadingState, getToolUseContext, toolPermissionContext, setAppState, customSystemPrompt, onTurnComplete, appendSystemPrompt, canUseTool, mainThreadAgentDefinition, onQueryEvent, sessionTitle, titleDisabled, getAutoCompactTrackingForSession, setAutoCompactTrackingForSession, setAutoCompactTrackingForSessionIfUnchanged, queryGuard, interruptionCorrectionTracker]);
   const onQuery = useCallback(async (newMessages: MessageType[], abortController: AbortController, shouldQuery: boolean, additionalAllowedTools: string[], mainLoopModelParam: string, onBeforeQueryCallback?: (input: string, newMessages: MessageType[]) => Promise<boolean>, input?: string, effort?: EffortValue, isInterruptionCorrectionEligible = false, onModelRequestStart?: () => void): Promise<void | false> => {
+    if (queryTimeoutRetryTimerRef.current) {
+      clearTimeout(queryTimeoutRetryTimerRef.current);
+      queryTimeoutRetryTimerRef.current = null;
+    }
+    if (!isQueryTimeoutRetryRef.current) {
+      queryTimeoutRetryCountRef.current = 0;
+    }
+    isQueryTimeoutRetryRef.current = false;
+
     // If this is a teammate, mark them as active when starting a turn
     if (isAgentSwarmsEnabled()) {
       const teamName = getTeamName();
@@ -3740,6 +3753,23 @@ export function REPL({
           setLastQueryCompletionTime(Date.now());
           lifecycleTracker.clear();
           clearQueryProfile();
+          if (guardCompletedContext.terminalReason === 'query-timeout') {
+            const maxRetries = getDefaultMaxRetries();
+            if (queryTimeoutRetryCountRef.current < maxRetries) {
+              const attempt = ++queryTimeoutRetryCountRef.current;
+              const delayMs = getConfiguredRetryDelayMs() ?? getRetryDelay(attempt);
+              const limitLabel = Number.isFinite(maxRetries) ? `${attempt}/${maxRetries}` : `${attempt} (unlimited)`;
+              setMessages(prev => [...prev, createSystemMessage(`Query timed out — retrying in ${Math.max(1, Math.round(delayMs / 1000))}s… (attempt ${limitLabel})`, 'info')]);
+              queryTimeoutRetryTimerRef.current = setTimeout(() => {
+                queryTimeoutRetryTimerRef.current = null;
+                if (queryGuard.isActive) return;
+                const retryAbortController = createAbortController();
+                setAbortController(retryAbortController);
+                isQueryTimeoutRetryRef.current = true;
+                void onQuery([], retryAbortController, shouldQuery, additionalAllowedTools, mainLoopModelParam, undefined, undefined, effort);
+              }, delayMs);
+            }
+          }
         } else if (!queryGuard.isActive) {
           lifecycleTracker.clear();
           clearQueryProfile();

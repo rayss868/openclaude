@@ -1116,7 +1116,7 @@ function getApiRetrySettings():
  * Fixed retry delay (ms) from the `apiRetry.delayMs` setting, or null when the
  * user did not configure one (callers fall back to the default backoff).
  */
-function getConfiguredRetryDelayMs(): number | null {
+export function getConfiguredRetryDelayMs(): number | null {
   const delayMs = getApiRetrySettings()?.delayMs
   return typeof delayMs === 'number' && Number.isFinite(delayMs) && delayMs >= 0
     ? delayMs
