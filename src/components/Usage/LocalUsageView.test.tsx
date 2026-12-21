@@ -229,6 +229,13 @@ describe('LocalUsageView', () => {
   test('renders speed summary and recent answers table', async () => {
     const out = await render({
       summary: summary({
+        totals: {
+          ...summary().totals,
+          input: 72_000,
+          output: 3_200,
+          cacheRead: 3_200_000,
+          cacheWrite: 0,
+        },
         speed: {
           avgDurationMs: 2400,
           avgTtftMs: 420,
@@ -243,22 +250,24 @@ describe('LocalUsageView', () => {
             route: 'anthropic',
             input: 1200,
             output: 300,
-            cacheRead: 0,
-            tokens: 1500,
+            cacheRead: 198_000,
+            tokens: 199_500,
             durationMs: 2400,
             ttftMs: 420,
-            tokensPerSec: 151.5,
+            tokensPerSec: 125,
           },
         ],
       }),
     })
+    expect(out).toContain('72k in · 3.2k out · 3.2m cached')
     expect(out).toContain('avg 2.4s')
     expect(out).toContain('TTFT 420ms')
     expect(out).toContain('45 tok/s')
     expect(out).toContain('Recent answers')
     expect(out).toContain('14:05')
     expect(out).toContain('1.2k')
+    expect(out).toContain('198k')
     expect(out).toContain('300')
-    expect(out).toContain('152 t/s')
+    expect(out).toContain('125 t/s')
   })
 })

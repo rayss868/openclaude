@@ -286,12 +286,7 @@ function computeTokensPerSec(event: UsageEvent): number | undefined {
   if (event.output <= 0 || event.durationMs === undefined || event.durationMs <= 0) {
     return undefined
   }
-  const genMs =
-    event.ttftMs !== undefined && event.durationMs > event.ttftMs
-      ? event.durationMs - event.ttftMs
-      : event.durationMs
-  if (genMs <= 0) return undefined
-  return (event.output * 1000) / genMs
+  return (event.output * 1000) / event.durationMs
 }
 
 function summarizeAnswers(

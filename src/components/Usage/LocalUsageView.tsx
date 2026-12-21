@@ -165,6 +165,18 @@ function Headline({
     }
   }
 
+  const tokenParts: string[] = []
+  if (totals.input + totals.output + totals.cacheRead + totals.cacheWrite > 0) {
+    tokenParts.push(`${formatTokens(totals.input)} in`)
+    tokenParts.push(`${formatTokens(totals.output)} out`)
+    if (totals.cacheRead > 0) {
+      tokenParts.push(`${formatTokens(totals.cacheRead)} cached`)
+    }
+    if (totals.cacheWrite > 0) {
+      tokenParts.push(`${formatTokens(totals.cacheWrite)} cache write`)
+    }
+  }
+
   return (
     <Box flexDirection="column">
       <Text>
@@ -177,6 +189,9 @@ function Headline({
           </Text>
         ) : null}
       </Text>
+      {tokenParts.length > 0 ? (
+        <Text dimColor>{tokenParts.join(' · ')}</Text>
+      ) : null}
       <Text dimColor>{details.join(' · ')}</Text>
     </Box>
   )
@@ -366,10 +381,12 @@ function RecentAnswers({
 }): React.ReactNode {
   if (!answers || answers.length === 0) return null
 
+  const showCache = width >= 82
   const showTtft = width >= 72
   const showSpeed = width >= 62
   const timeW = 5
   const inW = 6
+  const cacheW = 6
   const outW = 6
   const durW = 6
   const ttftW = 6
@@ -379,6 +396,7 @@ function RecentAnswers({
     COLUMN_GAP.length +
     inW +
     COLUMN_GAP.length +
+    (showCache ? cacheW + COLUMN_GAP.length : 0) +
     outW +
     COLUMN_GAP.length +
     durW +
@@ -398,6 +416,7 @@ function RecentAnswers({
     time: string
     model: string
     input: string
+    cache: string
     output: string
     duration: string
     ttft: string
@@ -407,6 +426,7 @@ function RecentAnswers({
       cells.time.padEnd(timeW),
       truncateUsageText(cells.model, modelW).padEnd(modelW),
       cells.input.padStart(inW),
+      showCache ? cells.cache.padStart(cacheW) : null,
       cells.output.padStart(outW),
       cells.duration.padStart(durW),
       showTtft ? cells.ttft.padStart(ttftW) : null,
@@ -424,6 +444,7 @@ function RecentAnswers({
           time: 'Time',
           model: 'Model',
           input: 'In',
+          cache: 'Cache',
           output: 'Out',
           duration: 'Dur',
           ttft: 'TTFT',
@@ -436,6 +457,7 @@ function RecentAnswers({
             time: formatAnswerTime(answer.ts),
             model: answer.model,
             input: formatTokens(answer.input),
+            cache: answer.cacheRead > 0 ? formatTokens(answer.cacheRead) : '—',
             output: formatTokens(answer.output),
             duration: formatLatencyMs(answer.durationMs),
             ttft: formatLatencyMs(answer.ttftMs),
