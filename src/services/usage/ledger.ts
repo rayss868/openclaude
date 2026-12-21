@@ -34,6 +34,10 @@ export type RecordUsageInput = {
    * sharing a key update one event; the last report wins.
    */
   requestKey?: string
+  /** Total request duration in milliseconds. */
+  durationMs?: number
+  /** Time to first token in milliseconds. */
+  ttftMs?: number
 }
 
 // Bounds so a long-lived process or a persistently failing disk cannot grow
@@ -107,6 +111,12 @@ export function buildUsageEvent(
     0
   ) {
     event.unreported = true
+  }
+  if (isNonNegativeNumber(input.durationMs)) {
+    event.durationMs = Math.round(input.durationMs)
+  }
+  if (isNonNegativeNumber(input.ttftMs)) {
+    event.ttftMs = Math.round(input.ttftMs)
   }
   return event
 }
@@ -343,6 +353,12 @@ export function parseUsageEventLine(line: string): UsageEvent | null {
     !isNonNegativeNumber(event.webSearch)
   ) {
     return null
+  }
+  if (event.durationMs !== undefined && !isNonNegativeNumber(event.durationMs)) {
+    delete event.durationMs
+  }
+  if (event.ttftMs !== undefined && !isNonNegativeNumber(event.ttftMs)) {
+    delete event.ttftMs
   }
   return event as UsageEvent
 }

@@ -2686,6 +2686,12 @@ async function* queryModel(
               costUSDForPart,
               usage,
               options.model,
+              {
+                querySource: options.querySource,
+                requestKey: streamRequestId ?? `stream:${start}`,
+                durationMs: Date.now() - start,
+                ...(ttftMs > 0 ? { ttftMs } : {}),
+              },
             )
 
             const refusalMessage = getErrorMessageIfRefusal(
@@ -3421,6 +3427,12 @@ async function* queryModel(
         fallbackCost,
         fallbackUsage,
         options.model,
+        {
+          querySource: options.querySource,
+          requestKey: fallbackMessage.message.id ?? `fallback:${start}`,
+          durationMs: Date.now() - start,
+          ...(ttftMs > 0 ? { ttftMs } : {}),
+        },
       )
     }
   }

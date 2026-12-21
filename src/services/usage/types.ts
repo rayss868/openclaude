@@ -40,6 +40,10 @@ export type UsageEvent = {
   fast?: true
   /** The provider returned no token counts for this request. */
   unreported?: true
+  /** Total request duration in milliseconds. */
+  durationMs?: number
+  /** Time to first token in milliseconds. */
+  ttftMs?: number
 }
 
 export type UsageTokenCounts = {

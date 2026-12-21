@@ -225,4 +225,40 @@ describe('LocalUsageView', () => {
     const failed = await render({ summary: null, error: 'EACCES' })
     expect(failed).toContain('Could not read local usage: EACCES')
   })
+
+  test('renders speed summary and recent answers table', async () => {
+    const out = await render({
+      summary: summary({
+        speed: {
+          avgDurationMs: 2400,
+          avgTtftMs: 420,
+          avgTokensPerSec: 45,
+          timedRequests: 1,
+        },
+        recentAnswers: [
+          {
+            id: 'ans1',
+            ts: new Date(2026, 10, 10, 14, 5).getTime(),
+            model: 'claude-sonnet-4-6',
+            route: 'anthropic',
+            input: 1200,
+            output: 300,
+            cacheRead: 0,
+            tokens: 1500,
+            durationMs: 2400,
+            ttftMs: 420,
+            tokensPerSec: 151.5,
+          },
+        ],
+      }),
+    })
+    expect(out).toContain('avg 2.4s')
+    expect(out).toContain('TTFT 420ms')
+    expect(out).toContain('45 tok/s')
+    expect(out).toContain('Recent answers')
+    expect(out).toContain('14:05')
+    expect(out).toContain('1.2k')
+    expect(out).toContain('300')
+    expect(out).toContain('152 t/s')
+  })
 })

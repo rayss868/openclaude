@@ -18,6 +18,7 @@ import {
   type UsageShare,
 } from '../../services/usage/format.js'
 import type {
+  LocalUsageAnswer,
   LocalUsageModel,
   LocalUsageRange,
   LocalUsageSummary,
@@ -68,6 +69,7 @@ export function LocalUsageView({
         <Headline summary={summary} range={range} />
         <UsageChart summary={summary} range={range} width={width} now={now} />
         <ModelTable models={summary.models} width={width} />
+        <RecentAnswers answers={summary.recentAnswers} width={width} />
         <Breakdowns summary={summary} />
       </>
     )
@@ -150,6 +152,17 @@ function Headline({
   if (hasPricedModels(summary)) {
     const marker = summary.unpricedModels.length > 0 ? '*' : ''
     details.push(`~${formatUsageCost(summary.costUSD)}${marker}`)
+  }
+  if (summary.speed) {
+    if (summary.speed.avgDurationMs !== null) {
+      details.push(`avg ${formatLatencyMs(summary.speed.avgDurationMs)}`)
+    }
+    if (summary.speed.avgTtftMs !== null) {
+      details.push(`TTFT ${formatLatencyMs(summary.speed.avgTtftMs)}`)
+    }
+    if (summary.speed.avgTokensPerSec !== null) {
+      details.push(`${Math.round(summary.speed.avgTokensPerSec)} tok/s`)
+    }
   }
 
   return (
@@ -328,6 +341,111 @@ function ModelTable({
           +{hidden} more model{hidden === 1 ? '' : 's'}
         </Text>
       ) : null}
+    </Box>
+  )
+}
+
+function formatLatencyMs(ms: number | undefined): string {
+  if (ms === undefined || !Number.isFinite(ms) || ms <= 0) return '—'
+  if (ms < 1000) return `${Math.round(ms)}ms`
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`
+  return `${Math.floor(ms / 60_000)}m${Math.round((ms % 60_000) / 1000)}s`
+}
+
+function formatAnswerTime(ts: number): string {
+  const d = new Date(ts)
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+}
+
+function RecentAnswers({
+  answers,
+  width,
+}: {
+  answers: readonly LocalUsageAnswer[] | undefined
+  width: number
+}): React.ReactNode {
+  if (!answers || answers.length === 0) return null
+
+  const showTtft = width >= 72
+  const showSpeed = width >= 62
+  const timeW = 5
+  const inW = 6
+  const outW = 6
+  const durW = 6
+  const ttftW = 6
+  const speedW = 7
+  const fixed =
+    timeW +
+    COLUMN_GAP.length +
+    inW +
+    COLUMN_GAP.length +
+    outW +
+    COLUMN_GAP.length +
+    durW +
+    COLUMN_GAP.length +
+    (showTtft ? ttftW + COLUMN_GAP.length : 0) +
+    (showSpeed ? speedW + COLUMN_GAP.length : 0)
+  const modelW = Math.max(
+    10,
+    Math.min(
+      width - fixed,
+      28,
+      Math.max('Model'.length, ...answers.map(a => a.model.length)),
+    ),
+  )
+
+  const row = (cells: {
+    time: string
+    model: string
+    input: string
+    output: string
+    duration: string
+    ttft: string
+    speed: string
+  }): string =>
+    [
+      cells.time.padEnd(timeW),
+      truncateUsageText(cells.model, modelW).padEnd(modelW),
+      cells.input.padStart(inW),
+      cells.output.padStart(outW),
+      cells.duration.padStart(durW),
+      showTtft ? cells.ttft.padStart(ttftW) : null,
+      showSpeed ? cells.speed.padStart(speedW) : null,
+    ]
+      .filter(cell => cell !== null)
+      .join(COLUMN_GAP)
+      .trimEnd()
+
+  return (
+    <Box flexDirection="column">
+      <Text bold>Recent answers</Text>
+      <Text dimColor>
+        {row({
+          time: 'Time',
+          model: 'Model',
+          input: 'In',
+          output: 'Out',
+          duration: 'Dur',
+          ttft: 'TTFT',
+          speed: 'Speed',
+        })}
+      </Text>
+      {answers.map(answer => (
+        <Text key={answer.id}>
+          {row({
+            time: formatAnswerTime(answer.ts),
+            model: answer.model,
+            input: formatTokens(answer.input),
+            output: formatTokens(answer.output),
+            duration: formatLatencyMs(answer.durationMs),
+            ttft: formatLatencyMs(answer.ttftMs),
+            speed:
+              answer.tokensPerSec !== undefined
+                ? `${Math.round(answer.tokensPerSec)} t/s`
+                : '—',
+          })}
+        </Text>
+      ))}
     </Box>
   )
 }

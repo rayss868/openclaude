@@ -60,6 +60,27 @@ export type LocalUsageGroup = {
   requests: number
 }
 
+export type LocalUsageAnswer = {
+  id: string
+  ts: number
+  model: string
+  route: string
+  input: number
+  output: number
+  cacheRead: number
+  tokens: number
+  durationMs?: number
+  ttftMs?: number
+  tokensPerSec?: number
+}
+
+export type LocalUsageSpeed = {
+  avgDurationMs: number | null
+  avgTtftMs: number | null
+  avgTokensPerSec: number | null
+  timedRequests: number
+}
+
 export type LocalUsageSummary = {
   range: LocalUsageRange
   today: string
@@ -95,6 +116,10 @@ export type LocalUsageSummary = {
    * range that have no event file left, so the totals may be missing usage.
    */
   unreadableMonths: string[]
+  /** Average response speed across timed requests in the selected window. */
+  speed?: LocalUsageSpeed
+  /** Most recent individual answers (newest first). */
+  recentAnswers?: LocalUsageAnswer[]
 }
 
 export type QueryLocalUsageOptions = {
@@ -255,6 +280,77 @@ function cacheHitRateOf(rows: readonly UsageRollupRow[]): number | null {
   return inputSide > 0 ? cacheRead / inputSide : null
 }
 
+const RECENT_ANSWERS_LIMIT = 8
+
+function computeTokensPerSec(event: UsageEvent): number | undefined {
+  if (event.output <= 0 || event.durationMs === undefined || event.durationMs <= 0) {
+    return undefined
+  }
+  const genMs =
+    event.ttftMs !== undefined && event.durationMs > event.ttftMs
+      ? event.durationMs - event.ttftMs
+      : event.durationMs
+  if (genMs <= 0) return undefined
+  return (event.output * 1000) / genMs
+}
+
+function summarizeAnswers(
+  events: readonly UsageEvent[],
+  limit: number = RECENT_ANSWERS_LIMIT,
+): { speed: LocalUsageSpeed; recentAnswers: LocalUsageAnswer[] } {
+  let durationSum = 0
+  let durationCount = 0
+  let ttftSum = 0
+  let ttftCount = 0
+  let tpsSum = 0
+  let tpsCount = 0
+
+  for (const event of events) {
+    if (event.durationMs !== undefined && event.durationMs > 0) {
+      durationSum += event.durationMs
+      durationCount++
+    }
+    if (event.ttftMs !== undefined && event.ttftMs > 0) {
+      ttftSum += event.ttftMs
+      ttftCount++
+    }
+    const tps = computeTokensPerSec(event)
+    if (tps !== undefined) {
+      tpsSum += tps
+      tpsCount++
+    }
+  }
+
+  const recentAnswers: LocalUsageAnswer[] = [...events]
+    .sort((a, b) => b.ts - a.ts)
+    .slice(0, limit)
+    .map(event => ({
+      id: event.id,
+      ts: event.ts,
+      model: event.model,
+      route: event.route,
+      input: event.input,
+      output: event.output,
+      cacheRead: event.cacheRead,
+      tokens: tokensOf(event),
+      ...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}),
+      ...(event.ttftMs !== undefined ? { ttftMs: event.ttftMs } : {}),
+      ...(computeTokensPerSec(event) !== undefined
+        ? { tokensPerSec: computeTokensPerSec(event) }
+        : {}),
+    }))
+
+  return {
+    speed: {
+      avgDurationMs: durationCount > 0 ? durationSum / durationCount : null,
+      avgTtftMs: ttftCount > 0 ? ttftSum / ttftCount : null,
+      avgTokensPerSec: tpsCount > 0 ? tpsSum / tpsCount : null,
+      timedRequests: durationCount,
+    },
+    recentAnswers,
+  }
+}
+
 function buildSummary(input: {
   range: LocalUsageRange
   today: string
@@ -267,6 +363,8 @@ function buildSummary(input: {
   firstTrackedDate: string | null
   invalidLines: number
   unreadableMonths: string[]
+  speed?: LocalUsageSpeed
+  recentAnswers?: LocalUsageAnswer[]
 }): LocalUsageSummary {
   const totals: LocalUsageTotals = {
     tokens: 0,
@@ -308,6 +406,10 @@ function buildSummary(input: {
     firstTrackedDate: input.firstTrackedDate,
     invalidLines: input.invalidLines,
     unreadableMonths: input.unreadableMonths,
+    ...(input.speed !== undefined ? { speed: input.speed } : {}),
+    ...(input.recentAnswers !== undefined
+      ? { recentAnswers: input.recentAnswers }
+      : {}),
   }
 }
 
@@ -336,9 +438,11 @@ export async function queryLocalUsage(
 
   if (range === 'session') {
     const sessionId = options.sessionId ?? getSessionId()
-    const day = aggregateUsageEvents(
-      getRecordedUsageEvents().filter(event => event.session === sessionId),
+    const sessionEvents = getRecordedUsageEvents().filter(
+      event => event.session === sessionId,
     )
+    const day = aggregateUsageEvents(sessionEvents)
+    const { speed, recentAnswers } = summarizeAnswers(sessionEvents)
     return buildSummary({
       range,
       today,
@@ -351,6 +455,8 @@ export async function queryLocalUsage(
       firstTrackedDate: firstTrackedDate ?? (day.rows.length ? today : null),
       invalidLines: 0,
       unreadableMonths: [],
+      speed,
+      recentAnswers,
     })
   }
 
@@ -418,6 +524,8 @@ export async function queryLocalUsage(
     }
   }
 
+  const { speed, recentAnswers } = summarizeAnswers(todayData.events)
+
   return buildSummary({
     range,
     today,
@@ -431,5 +539,7 @@ export async function queryLocalUsage(
       firstTrackedDate ?? (todayRollup.rows.length ? today : null),
     invalidLines: todayData.invalidLines,
     unreadableMonths: [...unreadableMonths].sort(),
+    speed,
+    recentAnswers,
   })
 }
