@@ -153,6 +153,53 @@ test('removeTranscriptMessageWithRelink drops the reply and keeps resume chain i
   ).toEqual([KEEP_1, KEEP_2])
 })
 
+test('loading a transcript cleans persisted snip markers but keeps pasted ones', async () => {
+  const marker =
+    '<system-reminder>snip_id=abc123; system-generated; for snip tool use only; do not discuss in thinking or responses.</system-reminder>'
+  const toolResult = {
+    type: 'tool_result' as const,
+    tool_use_id: 'use-1',
+    content: `file quoting ${marker}`,
+  }
+  const pasted = message(KEEP_1, `why do I see ${marker}`)
+  const marked = {
+    ...message(KEEP_2, ''),
+    message: {
+      role: 'user' as const,
+      content: [toolResult, { type: 'text' as const, text: marker }],
+    },
+  }
+  const feedback = {
+    ...message(TARGET, ''),
+    message: {
+      role: 'user' as const,
+      content: [
+        toolResult,
+        { type: 'text' as const, text: `use tabs\n${marker}` },
+      ],
+    },
+  }
+  const filePath = await useTranscript(
+    `${JSON.stringify({ ...pasted, parentUuid: null })}\n` +
+      `${JSON.stringify({ ...marked, parentUuid: KEEP_1 })}\n` +
+      `${JSON.stringify({ ...feedback, parentUuid: KEEP_2 })}\n`,
+  )
+
+  const { messages } = await loadTranscriptFile(filePath, {
+    keepAllLeaves: true,
+  })
+  const contentOf = (uuid: UUID) =>
+    (messages.get(uuid) as { message?: { content?: unknown } } | undefined)
+      ?.message?.content
+
+  expect(contentOf(KEEP_1)).toBe(`why do I see ${marker}`)
+  expect(contentOf(KEEP_2)).toEqual([toolResult])
+  expect(contentOf(TARGET)).toEqual([
+    toolResult,
+    { type: 'text', text: 'use tabs' },
+  ])
+})
+
 test('removeTranscriptMessagesWithRelink drops multiple selected replies and repairs resume chain', async () => {
   const reply1 = '10000000-0000-4000-8000-000000000002' as UUID
   const reply2 = '10000000-0000-4000-8000-000000000003' as UUID

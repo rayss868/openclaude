@@ -101,6 +101,7 @@ import {
   isCompactBoundaryMessage,
   SYNTHETIC_MODEL,
 } from './messages.js'
+import { stripPersistedSnipTags } from './messages/apiTransform.js'
 import { sanitizePath } from './path.js'
 import {
   extractJsonStringField,
@@ -6830,7 +6831,12 @@ export async function loadTranscriptFile(
         if (entry.parentUuid && progressBridge.has(entry.parentUuid)) {
           entry.parentUuid = progressBridge.get(entry.parentUuid) ?? null
         }
-        messages.set(entry.uuid, entry)
+        messages.set(
+          entry.uuid,
+          entry.type === 'user'
+            ? (stripPersistedSnipTags(entry) as typeof entry)
+            : entry,
+        )
         // Compact boundary: prior marble-origami-commit entries reference
         // messages that won't be in the post-boundary chain. The >5MB
         // backward-scan path discards them naturally by never reading the
