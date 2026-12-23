@@ -790,6 +790,13 @@ export function normalizeToolInputForValidation(
       const { write_id, chunk_index, ...rest } = input
       return rest
     }
+    // Strict tool schemas mark every property as required, so those models can
+    // only send `content: ""` on "finish". It carries nothing to write; any
+    // other content still fails validation instead of being dropped.
+    if (writeMode === 'finish' && input.content === '') {
+      const { content: _content, ...rest } = input
+      return rest
+    }
     return input
   }
 
