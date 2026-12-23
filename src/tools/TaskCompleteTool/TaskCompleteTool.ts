@@ -21,7 +21,8 @@ export const TaskCompleteTool = buildTool({
   searchHint: 'signal that the current task is complete',
   maxResultSizeChars: 1000,
   userFacingName: () => 'Complete Task',
-  shouldDefer: true,
+  // Never deferred: query.ts nudges every turn that ends without this call, so
+  // hiding it behind ToolSearch costs extra requests on finished work.
   isEnabled: () => true,
   isConcurrencySafe: () => true,
   isReadOnly: () => true,

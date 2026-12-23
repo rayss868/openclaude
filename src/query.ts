@@ -2901,7 +2901,7 @@ async function* queryLoop(
           turnCount,
           continuationNudgeCount: nudgeCount,
           agentStepLimit,
-          transition: { reason: 'continuation_nudge' },
+          transition: { reason: 'task_complete_nudge' },
         }
         state = next
         continue
@@ -3126,6 +3126,84 @@ async function* queryLoop(
         content: toolFailureLoopDecision.message,
       })
       return { reason: 'tool_failure_loop' }
+    }
+
+    // Stop the turn here when TaskComplete is the only tool in this response
+    // and a summary exists. The completion check above only runs on tool-free
+    // iterations, so without this the "Continue with the task" nudge below
+    // would keep a finished turn alive. This runs before queued prompts are
+    // drained and before the maxTurns check, so a finished turn neither
+    // swallows a queued prompt nor reports max_turns. Iterations mixing
+    // TaskComplete with other tools fall through so their results can be read.
+    const hasOtherTools = toolUseBlocks.some(
+      b => b.name !== TASK_COMPLETE_TOOL_NAME,
+    )
+    if (toolUseBlocks.length > 0 && !hasOtherTools) {
+      // Stop hooks and goal evaluation see the closing text, not the signal:
+      // they read the last assistant message and expect no dangling tool_use.
+      const summaryMessages = assistantMessages
+        .map(msg => ({
+          ...msg,
+          message: {
+            ...msg.message,
+            content: msg.message.content.filter(b => b.type !== 'tool_use'),
+          },
+        }))
+        .filter(msg => msg.message.content.length > 0)
+      const hasSummaryText = summaryMessages.some(msg =>
+        msg.message.content.some(
+          block => block.type === 'text' && block.text.trim().length > 0,
+        ),
+      )
+      if (hasSummaryText) {
+        const stopHookResult = yield* handleStopHooks(
+          messagesForQuery,
+          summaryMessages,
+          systemPrompt,
+          userContext,
+          systemContext,
+          toolUseContext,
+          querySource,
+          stopHookActive,
+          deps.goalEvaluationDeps,
+          deps.stopHookExecutionDeps,
+        )
+        if (stopHookResult.preventContinuation) {
+          return { reason: 'stop_hook_prevented' }
+        }
+        if (stopHookResult.blockingErrors.length === 0) {
+          return { reason: 'completed' }
+        }
+        state = {
+          messages: [
+            ...messagesForQuery,
+            ...assistantMessages,
+            ...toolResults,
+            ...stopHookResult.blockingErrors,
+          ],
+          toolUseContext,
+          autoCompactTracking: tracking,
+          maxOutputTokensRecoveryCount: 0,
+          hasAttemptedReactiveCompact,
+          hasAttemptedContextOverflowRecovery,
+          hasAttemptedProviderFallback,
+          maxOutputTokensOverride: undefined,
+          providerMaxOutputTokensCap,
+          pendingToolUseSummary: undefined,
+          stopHookActive: stopHookResult.stopHookActive,
+          turnCount,
+          continuationNudgeCount: state.continuationNudgeCount,
+          agentStepLimit: nextAgentStepLimit,
+          transition: { reason: 'stop_hook_blocking' },
+        }
+        continue
+      }
+      // The model already wrote its closing text, was nudged only because
+      // TaskComplete was missing, and has now called it. Stop hooks ran on that
+      // text, so asking for another summary would only repeat it.
+      if (state.transition?.reason === 'task_complete_nudge') {
+        return { reason: 'completed' }
+      }
     }
 
     if (shouldRequestAgentStepSummary && nextAgentStepLimit) {
@@ -3453,26 +3531,6 @@ async function* queryLoop(
 	    // actually ends.
 	    if (toolUseBlocks.some(b => b.name === TASK_COMPLETE_TOOL_NAME)) {
 	      hasCalledTaskComplete = true
-
-	      // Stop the turn here when TaskComplete is the only tool in this
-	      // response and a summary text is present. The completion check above
-	      // only runs on tool-free iterations (needsFollowUp === false), so a
-	      // model that pairs every summary with TaskComplete — the "call
-	      // TaskComplete when fully complete" instruction in the nudge invites
-	      // exactly this — re-calls it each iteration and never reaches that
-	      // path, looping forever. Iterations mixing TaskComplete with other
-	      // tools still fall through to the nudge so their results can be read.
-	      const hasOtherTools = toolUseBlocks.some(
-	        b => b.name !== TASK_COMPLETE_TOOL_NAME,
-	      )
-	      const hasSummaryText = assistantMessages.some(msg =>
-	        msg.message.content.some(
-	          block => block.type === 'text' && block.text.trim().length > 0,
-	        ),
-	      )
-	      if (!hasOtherTools && hasSummaryText) {
-	        return { reason: 'completed' }
-	      }
 	    }
 
 	    // Add a continuation nudge after tool results to prevent the model

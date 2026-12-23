@@ -57,6 +57,7 @@ import { validateArrayOf, assertNonEmptyString, assertObject, assertFunction } f
 import { invalidateRemovedToolSchemas } from './utils/toolSchemaCache.js'
 import type { AttributionState } from './utils/commitAttribution.js'
 import { getGlobalConfig } from './utils/config.js'
+import { TASK_COMPLETE_TOOL_NAME } from './tools/TaskCompleteTool/constants.js'
 import { getCwd } from './utils/cwd.js'
 import { isBareMode, isEnvTruthy } from './utils/envUtils.js'
 import { logForDebugging } from './utils/debug.js'
@@ -75,6 +76,7 @@ import { registerStructuredOutputEnforcement } from './utils/hooks/hookHelpers.j
 import { getInMemoryErrors } from './utils/log.js'
 import {
   countToolCalls,
+  getLastAssistantMessage,
   isCompactBoundaryMessage,
   SYNTHETIC_MESSAGES,
 } from './utils/messages.js'
@@ -1246,15 +1248,31 @@ export class QueryEngine {
     let textResult = ''
     let isApiError = false
 
-    if (result.type === 'assistant') {
-      const lastContent = last(result.message.content)
+    // A turn that ends with TaskComplete leaves its tool_result last; the answer
+    // is the assistant text before the call.
+    const lastToolUse = last(getLastAssistantMessage(messages)?.message.content)
+    const answer =
+      result.type === 'user' &&
+      lastToolUse?.type === 'tool_use' &&
+      lastToolUse.name === TASK_COMPLETE_TOOL_NAME
+        ? messages.findLast(
+            m =>
+              m.type === 'assistant' &&
+              m.message.content.some(b => b.type === 'text'),
+          )
+        : result
+
+    if (answer?.type === 'assistant') {
+      const lastContent = answer.message.content.findLast(
+        b => b.type !== 'tool_use',
+      )
       if (
         lastContent?.type === 'text' &&
         !SYNTHETIC_MESSAGES.has(lastContent.text)
       ) {
         textResult = lastContent.text
       }
-      isApiError = Boolean(result.isApiErrorMessage)
+      isApiError = Boolean(answer.isApiErrorMessage)
     }
 
     yield {

@@ -29,7 +29,8 @@ try {
     '../../bootstrap/state.js'
   )
   const { QueryEngine } = await import('../../QueryEngine.js')
-  const { createSystemMessage } = await import('../../utils/messages.js')
+  const { createAssistantMessage, createSystemMessage, createUserMessage } =
+    await import('../../utils/messages.js')
   const { getDefaultAppState } = await import(
     '../../state/AppStateStore.js'
   )
@@ -37,7 +38,7 @@ try {
   setSessionPersistenceDisabled(true)
 
   let appState = getDefaultAppState()
-  const engine = new QueryEngine({
+  const engineConfig = {
     cwd: fixtureCwd,
     tools: [],
     commands: [],
@@ -54,7 +55,8 @@ try {
     query: async function* () {
       yield createSystemMessage('Goal achieved: tests pass', 'info')
     },
-  } as never)
+  }
+  const engine = new QueryEngine(engineConfig as never)
 
   const emitted: unknown[] = []
   for await (const message of engine.submitMessage('hello')) {
@@ -80,6 +82,32 @@ try {
 
   assert.ok(goalStatusMessage)
   assert.equal(goalStatusMessage.parent_tool_use_id, null)
+
+  // A turn that ends with TaskComplete still reports its summary as the result.
+  const completed = new QueryEngine({
+    ...engineConfig,
+    query: async function* () {
+      yield createAssistantMessage({ content: 'All tests pass.' })
+      yield createAssistantMessage({
+        content: [
+          { type: 'tool_use', id: 'done', name: 'TaskComplete', input: {} },
+        ] as never,
+      })
+      yield createUserMessage({
+        content: [
+          { type: 'tool_result', tool_use_id: 'done', content: 'acknowledged' },
+        ],
+      })
+    },
+  } as never)
+  let finalResult: unknown
+  for await (const message of completed.submitMessage('hello')) {
+    if (message.type === 'result') finalResult = message
+  }
+  assert.equal(
+    (finalResult as { result?: string } | undefined)?.result,
+    'All tests pass.',
+  )
 } finally {
   mock.restore()
   if (originalMacro === undefined) {
