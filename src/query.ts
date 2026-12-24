@@ -1838,6 +1838,7 @@ async function* queryLoop(
                     ...normalizeMessagesForAPI(
                       [result.message],
                       toolUseContext.options.tools,
+                      false,
                     ).filter(_ => _.type === 'user'),
                   )
                 }
@@ -2999,6 +3000,7 @@ async function* queryLoop(
           ...normalizeMessagesForAPI(
             [update.message],
             toolUseContext.options.tools,
+            false,
           ).filter(_ => _.type === 'user'),
         )
       }
