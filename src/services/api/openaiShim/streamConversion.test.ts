@@ -806,3 +806,105 @@ test('reads SSE data fields that omit the space after the colon', async () => {
   )
   expect(events.at(-1)).toMatchObject({ type: 'message_stop' })
 })
+
+test('skips a duplicate final tool call replayed after streamed deltas', async () => {
+  const events = await collect(
+    openaiStreamToAnthropic(
+      makeSseResponse([
+        makeOpenAIChunk({
+          tool_calls: [
+            {
+              index: 0,
+              id: 'call_1',
+              function: { name: 'Bash', arguments: '{"command":"ls"}' },
+            },
+          ],
+        }),
+        // Some gateways re-send the completed call after the deltas.
+        makeOpenAIChunk({
+          tool_calls: [
+            {
+              index: 0,
+              id: 'call_1',
+              function: { name: 'Bash', arguments: '{"command":"ls"}' },
+            },
+          ],
+        }),
+        makeOpenAIChunk({}, 'tool_calls'),
+        '[DONE]',
+      ]),
+      'test-model',
+      undefined,
+      false,
+      undefined,
+      createStreamDependencies(),
+    ),
+  )
+
+  const toolStarts = events.filter(
+    event =>
+      event.type === 'content_block_start' &&
+      event.content_block?.type === 'tool_use',
+  )
+  expect(toolStarts).toHaveLength(1)
+  expect(toolStarts[0]).toMatchObject({
+    content_block: { type: 'tool_use', id: 'call_1', name: 'Bash' },
+  })
+})
+
+test('defers message_start until the first body byte arrives', async () => {
+  // Two SSE frames with a small delay between them: message_start must land
+  // after the first read, not before the loop starts.
+  const encoder = new TextEncoder()
+  const response = new Response(
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode(`data: ${JSON.stringify(makeOpenAIChunk({ content: 'a' }))}\n\n`),
+        )
+        setTimeout(() => {
+          controller.enqueue(
+            encoder.encode(`data: ${JSON.stringify(makeOpenAIChunk({ content: 'b' }, 'stop'))}\n\n`),
+          )
+          controller.enqueue(encoder.encode('data: [DONE]\n\n'))
+          controller.close()
+        }, 20)
+      },
+    }),
+    { headers: { 'content-type': 'text/event-stream' } },
+  )
+
+  const events = await collect(
+    openaiStreamToAnthropic(
+      response,
+      'test-model',
+      undefined,
+      false,
+      undefined,
+      createStreamDependencies(),
+    ),
+  )
+
+  expect(events[0]).toMatchObject({ type: 'message_start' })
+  expect(events.at(-1)).toMatchObject({ type: 'message_stop' })
+})
+
+test('emits message_start when the stream ends with zero body bytes', async () => {
+  const response = new Response('', {
+    headers: { 'content-type': 'text/event-stream' },
+  })
+
+  const events = await collect(
+    openaiStreamToAnthropic(
+      response,
+      'test-model',
+      undefined,
+      false,
+      undefined,
+      createStreamDependencies(),
+    ),
+  )
+
+  expect(events[0]).toMatchObject({ type: 'message_start' })
+  expect(events.at(-1)).toMatchObject({ type: 'message_stop' })
+})

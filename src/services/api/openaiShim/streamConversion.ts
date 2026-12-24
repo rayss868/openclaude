@@ -208,6 +208,11 @@ export async function* openaiStreamToAnthropic(
       normalizeAtStop: boolean
     }
   >()
+  // Tool-call ids already emitted as content_block_start. Some OpenAI-compatible
+  // gateways re-send the completed tool call (full id + name + arguments) in a
+  // later chunk after the streamed deltas; without this set the duplicate is
+  // emitted as a second tool_use block and executed twice.
+  const emittedToolCallIds = new Set<string>()
   let hasEmittedContentStart = false
   let hasEmittedThinkingStart = false
   let hasClosedThinking = false
@@ -514,25 +519,10 @@ export async function* openaiStreamToAnthropic(
   try {
     throwIfStreamAborted(signal)
 
-    // Emit message_start
-    yield {
-      type: 'message_start',
-      message: {
-        id: messageId,
-        type: 'message',
-        role: 'assistant',
-        content: [],
-        model,
-        stop_reason: null,
-        stop_sequence: null,
-        usage: {
-          input_tokens: 0,
-          output_tokens: 0,
-          cache_creation_input_tokens: 0,
-          cache_read_input_tokens: 0,
-        },
-      },
-    }
+    // message_start is deferred until the first body byte arrives. Emitting it
+    // eagerly measures only the header handshake, so ttftMs in the consumer
+    // would report a near-zero time-to-first-token for slow providers.
+    let emitMessageStart = true
 
     while (true) {
       const { done, value } = await readWithIdleTimeout(reader, streamIdleTimeoutMs, {
@@ -554,6 +544,29 @@ export async function* openaiStreamToAnthropic(
       }
       if (value) lastDataTime = performance.now()
       streamTrace.recordRaw(value)
+
+      if (emitMessageStart) {
+        emitMessageStart = false
+        throwIfStreamAborted(signal)
+        yield {
+          type: 'message_start',
+          message: {
+            id: messageId,
+            type: 'message',
+            role: 'assistant',
+            content: [],
+            model,
+            stop_reason: null,
+            stop_sequence: null,
+            usage: {
+              input_tokens: 0,
+              output_tokens: 0,
+              cache_creation_input_tokens: 0,
+              cache_read_input_tokens: 0,
+            },
+          },
+        }
+      }
 
       throwIfStreamAborted(signal)
       buffer += decoder.decode(value, { stream: true })
@@ -763,6 +776,12 @@ export async function* openaiStreamToAnthropic(
           }
           for (const tc of delta.tool_calls) {
             if (tc.id && tc.function?.name) {
+              // Duplicate final tool call after streamed deltas (gateway
+              // replay): skip instead of emitting a second tool_use block.
+              if (emittedToolCallIds.has(tc.id)) {
+                continue
+              }
+              emittedToolCallIds.add(tc.id)
               // New tool call starting — close any open thinking block first
               if (hasEmittedThinkingStart && !hasClosedThinking) {
                 throwIfStreamAborted(signal)
@@ -1263,6 +1282,31 @@ export async function* openaiStreamToAnthropic(
       }
     }
       if (protocolComplete) break
+    }
+    // Stream ended with zero body bytes: the deferred message_start still has
+    // to be emitted so the Anthropic event order (message_start → … →
+    // message_stop) stays well-formed for consumers that read it unguarded.
+    if (emitMessageStart) {
+      emitMessageStart = false
+      throwIfStreamAborted(signal)
+      yield {
+        type: 'message_start',
+        message: {
+          id: messageId,
+          type: 'message',
+          role: 'assistant',
+          content: [],
+          model,
+          stop_reason: null,
+          stop_sequence: null,
+          usage: {
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_creation_input_tokens: 0,
+            cache_read_input_tokens: 0,
+          },
+        },
+      }
     }
     // Deferred terminal delta: emitted when the finish_reason chunk carried
     // no usage and none of the per-chunk paths above closed the message.
