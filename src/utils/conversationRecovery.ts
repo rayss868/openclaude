@@ -3,6 +3,7 @@ import type { UUID } from 'crypto'
 import { relative } from 'path'
 import { getCwd } from 'src/utils/cwd.js'
 import { addInvokedSkill } from '../bootstrap/state.js'
+import { TASK_COMPLETE_TOOL_NAME } from '../tools/TaskCompleteTool/constants.js'
 import { asSessionId } from '../types/ids.js'
 import type {
   AttributionSnapshotMessage,
@@ -569,8 +570,8 @@ function detectTurnInterruption(
  * Is this tool_result the output of a tool that legitimately terminates a
  * turn? SendUserMessage is the canonical case: in brief mode, calling it is
  * the turn's final act — there is no follow-up assistant text (#20467
- * removed it). A transcript ending here means the turn COMPLETED, not that
- * it was killed mid-tool.
+ * removed it). TaskComplete likewise ends a turn. A transcript ending here
+ * means the turn COMPLETED, not that it was killed mid-tool.
  *
  * Walks back to find the assistant tool_use that this result belongs to and
  * checks its name. The matching tool_use is typically the immediately
@@ -597,7 +598,8 @@ function isTerminalToolResult(
         return (
           b.name === BRIEF_TOOL_NAME ||
           b.name === LEGACY_BRIEF_TOOL_NAME ||
-          b.name === SEND_USER_FILE_TOOL_NAME
+          b.name === SEND_USER_FILE_TOOL_NAME ||
+          b.name === TASK_COMPLETE_TOOL_NAME
         )
       }
     }

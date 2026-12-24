@@ -461,7 +461,7 @@ This fork adds reliability, UX, and agent-loop improvements on top of upstream O
 ### Anti-stall continuation loop
 - Auto-continues when a model returns an empty response after tool use
 - Nudges the AI to continue tool work when it stops without calling `TaskComplete`
-- Honors `TaskComplete` at loop end (not call site); no nudge while it waits on a background agent
+- Ends the turn when `TaskComplete` is called on its own with a summary, after Stop hooks and goal checks pass; no nudge while it waits on a background agent
 - Multi-lingual continuation signals, including Indonesian
 - `TaskComplete` requires a final summary; exempt from identical-input blocking
 - No continuation nudge when the AI ends with a question

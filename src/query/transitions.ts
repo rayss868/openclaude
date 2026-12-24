@@ -28,4 +28,5 @@ export type Continue =
   | { reason: 'stop_hook_blocking' }
   | { reason: 'token_budget_continuation' }
   | { reason: 'continuation_nudge' }
+  | { reason: 'task_complete_nudge' }
   | { reason: 'next_turn' }
