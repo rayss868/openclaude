@@ -60,6 +60,16 @@ export type BuiltinStatusData = {
     label: string;
     usedPercent: number;
   } | null;
+  /**
+   * Wall-clock duration and tokens/sec of the just-finished turn (the last
+   * human prompt → final reply, including its tool loop). Hidden while a
+   * prompt is still being processed; recomputed fresh for each new prompt.
+   * Null before the first finished turn.
+   */
+  turnSpeed: {
+    durationMs: number;
+    tokensPerSec: number;
+  } | null;
 };
 export function buildBuiltinStatusSegments(data: BuiltinStatusData): StatusSegment[] {
   const segments: StatusSegment[] = [{
@@ -109,7 +119,23 @@ export function buildBuiltinStatusSegments(data: BuiltinStatusData): StatusSegme
       color: pct >= 85 ? 'error' : pct >= 60 ? 'warning' : undefined
     });
   }
+  if (data.turnSpeed) {
+    const { durationMs, tokensPerSec } = data.turnSpeed;
+    segments.push({
+      key: 'speed',
+      priority: 4,
+      text: `${formatLatencyShort(durationMs)} · ${tokensPerSec.toFixed(1)} tok/s`,
+      shortText: `${tokensPerSec.toFixed(1)} tok/s`
+    });
+  }
   return segments;
+}
+
+/** "830ms", "26.9s", or "2m5s" — compact duration for the status line. */
+function formatLatencyShort(ms: number): string {
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
+  return `${Math.floor(ms / 60_000)}m${Math.round((ms % 60_000) / 1000)}s`;
 }
 
 /** Trailing marker signalling that segments were hidden for width. */
@@ -169,6 +195,60 @@ export function getWorstRateLimit(): BuiltinStatusData['rateLimit'] {
   if (candidates.length === 0) return null;
   return candidates.reduce((worst, c) => c.usedPercent > worst.usedPercent ? c : worst);
 }
+
+/** A human prompt (not meta, not a tool_result carrier, not another origin). */
+function isHumanPromptStart(msg: Message): boolean {
+  if (msg.type !== 'user') return false;
+  const originKind = (msg as { origin?: { kind?: string } }).origin?.kind;
+  if (originKind !== undefined && originKind !== 'human') return false;
+  const content = msg.message?.content;
+  const isToolResult = Array.isArray(content) && content.length > 0 &&
+    content.every((b: { type?: string }) => b?.type === 'tool_result');
+  return !isToolResult && !msg.isMeta;
+}
+
+/**
+ * Speed of the just-finished turn only. A turn starts at a human prompt and
+ * ends at its final assistant reply (the message before the next human
+ * prompt, or the newest message for the last turn); its duration is that
+ * wall-clock span and its output is the sum of all assistant output tokens
+ * in the span (one turn can issue many API requests via the tool loop).
+ * While the newest turn is still running (no stop_reason yet) the segment
+ * is hidden — the figure appears once the prompt finishes processing, and
+ * is recomputed fresh for each new prompt. Null before any finished turn.
+ */
+export function getTurnSpeed(messages: readonly Message[]): BuiltinStatusData['turnSpeed'] {
+  let lastHumanIndex = -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (isHumanPromptStart(messages[i]!)) {
+      lastHumanIndex = i;
+      break;
+    }
+  }
+  if (lastHumanIndex === -1) return null;
+
+  const lastMsg = messages.at(-1)!;
+  const running = lastMsg.type === 'assistant' && lastMsg.message?.stop_reason == null;
+  if (running) return null;
+
+  const startMs = Date.parse(messages[lastHumanIndex]!.timestamp);
+  if (!Number.isFinite(startMs)) return null;
+  const endMs = Date.parse(lastMsg.timestamp);
+  const durationMs = Number.isFinite(endMs) ? Math.max(0, endMs - startMs) : 0;
+  if (durationMs <= 0) return null;
+
+  let outputSum = 0;
+  for (let i = lastHumanIndex; i < messages.length; i++) {
+    const msg = messages[i]!;
+    if (msg.type !== 'assistant') continue;
+    outputSum += Math.max(0, msg.message?.usage?.output_tokens ?? 0);
+  }
+
+  return {
+    durationMs,
+    tokensPerSec: (outputSum * 1000) / durationMs,
+  };
+}
 type Props = {
   // Same contract as StatusLine: messages stay behind a ref;
   // lastAssistantMessageId is the re-render/recompute trigger.
@@ -207,7 +287,8 @@ function BuiltinStatusLineInner({
       contextInputTokens: inputTokens,
       contextWindow: contextWindowSize,
       contextIsEstimated: currentUsage?.is_estimated,
-      costUSD: getTotalCost()
+      costUSD: getTotalCost(),
+      turnSpeed: getTurnSpeed(msgs)
     };
     // messagesRef is stable; lastAssistantMessageId is the messages-changed signal
     // eslint-disable-next-line react-hooks/exhaustive-deps
