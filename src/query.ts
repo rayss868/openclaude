@@ -443,13 +443,16 @@ function createAutoCompactDiagnosticMessage(args: {
   nextRetryAtMs?: number
   circuitBreakerActive?: boolean
   circuitBreakerTripped?: boolean
+  failureReason?: string
 }): Message | undefined {
   const {
     consecutiveFailures,
     nextRetryAtMs,
     circuitBreakerActive,
     circuitBreakerTripped,
+    failureReason,
   } = args
+  const reasonText = failureReason ? ` Reason: ${failureReason}.` : ''
 
   if (circuitBreakerActive || circuitBreakerTripped) {
     const retryDelayMs =
@@ -459,7 +462,7 @@ function createAutoCompactDiagnosticMessage(args: {
         ? ` It will retry after ${formatAutoCompactRetryDelay(retryDelayMs)}.`
         : ''
     return createSystemMessage(
-      `Automatic compaction is paused after repeated failures.${retryText} OpenClaude will stop before sending oversized requests while the guard is active.`,
+      `Automatic compaction is paused after repeated failures.${reasonText}${retryText} OpenClaude will stop before sending oversized requests while the guard is active.`,
       'warning',
     )
   }
@@ -469,7 +472,7 @@ function createAutoCompactDiagnosticMessage(args: {
     consecutiveFailures > 0
   ) {
     return createSystemMessage(
-      `Automatic compaction failed (${consecutiveFailures}/${MAX_CONSECUTIVE_AUTOCOMPACT_FAILURES}); OpenClaude will retry compaction on the next eligible turn.`,
+      `Automatic compaction failed (${consecutiveFailures}/${MAX_CONSECUTIVE_AUTOCOMPACT_FAILURES}); OpenClaude will retry compaction on the next eligible turn.${reasonText}`,
       'warning',
     )
   }
@@ -1121,6 +1124,7 @@ async function* queryLoop(
       lastFailureAtMs,
       circuitBreakerActive,
       circuitBreakerTripped,
+      failureReason,
     } = await deps.autocompact(
       messagesForQuery,
       toolUseContext,
@@ -1231,6 +1235,11 @@ async function* queryLoop(
     ) {
       // Autocompact returned breaker metadata. Thread it through the loop so
       // cooldown can skip retry storms, expire, and then half-open retry.
+      // The session may keep running through a cooldown: announce it once.
+      const cooldownAlreadyAnnounced =
+        circuitBreakerActive === true &&
+        nextRetryAtMs !== undefined &&
+        tracking?.nextRetryAtMs === nextRetryAtMs
       const nextTracking: AutoCompactTrackingState = {
         ...(tracking ?? { compacted: false, turnId: '', turnCounter: 0 }),
       }
@@ -1253,8 +1262,9 @@ async function* queryLoop(
         nextRetryAtMs,
         circuitBreakerActive,
         circuitBreakerTripped,
+        failureReason,
       })
-      if (diagnosticMessage) {
+      if (diagnosticMessage && !cooldownAlreadyAnnounced) {
         yield diagnosticMessage
       }
     }
@@ -1453,6 +1463,19 @@ async function* queryLoop(
       (!collapseOwnsIt && isAutoCompactEnabled()) ||
       hasActiveMessageLimitOverride ||
       isAboveActiveMessageHardCap
+    // A failed compaction must not end the session while tokens still fit:
+    // autocompact retries under its failure counter and cooldown. The hard cap
+    // (heap growth guard) and the token threshold still stop it.
+    const canContinueAfterFailedCompaction =
+      !compactionResult &&
+      (tracking?.consecutiveFailures ?? 0) > 0 &&
+      !isAboveActiveMessageHardCap &&
+      tokenCountWithEstimation(messagesForQuery) - snipTokensFreed <
+        getAutoCompactThreshold(toolUseContext.options.mainLoopModel)
+    const isAboveActiveMessageSafetyLimit =
+      shouldEnforceActiveMessageLimit &&
+      !canContinueAfterFailedCompaction &&
+      isAboveMaxActiveMessagesLimit(messagesForQuery.length, activeMessageLimit)
     if (
       tracking?.consecutiveFailures !== undefined &&
       tracking.consecutiveFailures >=
@@ -1467,11 +1490,6 @@ async function* queryLoop(
         tokenUsage,
         model,
       )
-      const isAboveActiveMessageSafetyLimit =
-        isAboveMaxActiveMessagesLimit(
-          messagesForQuery.length,
-          activeMessageLimit,
-        ) && shouldEnforceActiveMessageLimit
       const isAboveBreakerThreshold =
         isAboveAutoCompactThreshold ||
         ((circuitBreakerActive === true || circuitBreakerTripped === true) &&
@@ -1498,13 +1516,7 @@ async function* queryLoop(
       }
     }
 
-    if (
-      shouldEnforceActiveMessageLimit &&
-      isAboveMaxActiveMessagesLimit(
-        messagesForQuery.length,
-        activeMessageLimit,
-      )
-    ) {
+    if (isAboveActiveMessageSafetyLimit) {
       yield createAssistantAPIErrorMessage({
         content:
           'The conversation is over the active-message safety limit, but automatic compaction could not reduce it before the next provider request. OpenClaude stopped before sending another oversized request. Run /compact, undo recent large tool output, or start a new session with /new.',

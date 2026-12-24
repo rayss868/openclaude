@@ -12,7 +12,7 @@ import {
 } from '../../utils/context.js'
 import { logForDebugging } from '../../utils/debug.js'
 import { isEnvTruthy } from '../../utils/envUtils.js'
-import { hasExactErrorMessage } from '../../utils/errors.js'
+import { errorMessage, hasExactErrorMessage } from '../../utils/errors.js'
 import type { CacheSafeParams } from '../../utils/forkedAgent.js'
 import { logError } from '../../utils/log.js'
 import { tokenCountWithEstimation } from '../../utils/tokens.js'
@@ -428,6 +428,31 @@ export async function shouldAutoCompact(
   return isAboveAutoCompactThreshold
 }
 
+/**
+ * Short cause for the user-visible failure warning. Returns fixed wording only:
+ * provider error text can echo credentials or conversation content.
+ */
+function describeAutoCompactFailure(error: unknown): string {
+  const message = errorMessage(error)
+  if (/^(Conversation|Prompt is) too long/.test(message)) {
+    return 'the conversation is too long to summarize'
+  }
+  if (message.startsWith('Failed to generate conversation summary')) {
+    return 'the model returned no summary'
+  }
+  if (message.startsWith('Compaction interrupted')) {
+    return 'the summary response was interrupted'
+  }
+  const status = /API Error: (?:[^{]{0,40}\b)?([45]\d\d)\b/.exec(message)?.[1]
+  if (status) return `provider error ${status}`
+  if (/timed out|timeout/i.test(message)) return 'the request timed out'
+  if (/unable to connect|connection error/i.test(message)) {
+    return 'could not connect to the provider'
+  }
+  if (message.includes('API Error')) return 'provider error'
+  return 'unexpected error'
+}
+
 export async function autoCompactIfNeeded(
   messages: Message[],
   toolUseContext: ToolUseContext,
@@ -443,6 +468,7 @@ export async function autoCompactIfNeeded(
   lastFailureAtMs?: number
   circuitBreakerActive?: boolean
   circuitBreakerTripped?: boolean
+  failureReason?: string
 }> {
   const model = toolUseContext.options.mainLoopModel
   // Force compaction if a pressure/count signal set forceReason.
@@ -637,6 +663,7 @@ export async function autoCompactIfNeeded(
       lastFailureAtMs: failureAtMs,
       circuitBreakerActive: circuitBreakerTripped,
       circuitBreakerTripped,
+      failureReason: describeAutoCompactFailure(error),
     }
   }
 }
