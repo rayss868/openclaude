@@ -974,6 +974,30 @@ describe('normalizeToolInputForValidation', () => {
     expect(FileWriteTool.inputSchema.safeParse(startInput).success).toBe(true)
   })
 
+  test('FileWrite treats empty finish content as omitted but rejects real content', () => {
+    const finish = {
+      file_path: 'a.md',
+      write_mode: 'finish',
+      write_id: 'w-1',
+      chunk_index: 2,
+    }
+    const empty = normalizeToolInputForValidation(FileWriteTool, {
+      ...finish,
+      content: '',
+    })
+    expect(empty).toEqual(finish)
+    expect(FileWriteTool.inputSchema.safeParse(empty).success).toBe(true)
+
+    for (const content of ['\n', 'last chunk']) {
+      const input = normalizeToolInputForValidation(FileWriteTool, {
+        ...finish,
+        content,
+      })
+      expect(input).toEqual({ ...finish, content })
+      expect(FileWriteTool.inputSchema.safeParse(input).success).toBe(false)
+    }
+  })
+
   test('FileWrite keeps chunk metadata intact for append/finish writes', () => {
     const appendInput = normalizeToolInputForValidation(FileWriteTool, {
       file_path: 'a.md',

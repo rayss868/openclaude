@@ -74,17 +74,29 @@ export const inputSchema = lazySchema(() =>
       write_mode: z
         .enum(['replace', 'start', 'append', 'finish'])
         .default('replace')
-        .describe('Write lifecycle mode'),
-      write_id: z.string().optional().describe('Chunked write identifier'),
+        .describe(
+          '"replace" (default) writes the whole file in one call. For a chunked write use "start", then "append", then "finish".',
+        ),
+      write_id: z
+        .string()
+        .optional()
+        .describe(
+          'Required for append and finish: the write_id returned by start. Omit for replace and start.',
+        ),
       chunk_index: z
         .number()
         .int()
         .nonnegative()
         .optional()
         .describe(
-          'Chunk sequence index; the first append after start must be 1',
+          'Required for append only: the chunk sequence index; the first append after start must be 1',
         ),
-      content: z.string().optional().describe('Content to write to the file'),
+      content: z
+        .string()
+        .optional()
+        .describe(
+          'Content to write to the file. Required for replace, start and append. Omit for finish.',
+        ),
     })
     .superRefine((value, ctx) => {
       if (value.write_mode === 'finish') {
@@ -92,7 +104,9 @@ export const inputSchema = lazySchema(() =>
           ctx.addIssue({
             code: 'custom',
             path: ['content'],
-            message: 'content must be omitted when write_mode is finish',
+            message:
+              'content must be omitted when write_mode is finish. This content was not written and the file is unchanged. ' +
+              'If it belongs in the file, send it with write_mode "append" first, then call "finish" without content.',
           })
         }
         if (!value.write_id) {
@@ -109,7 +123,9 @@ export const inputSchema = lazySchema(() =>
         ctx.addIssue({
           code: 'custom',
           path: ['content'],
-          message: `content is required when write_mode is ${value.write_mode}`,
+          message:
+            `content is required when write_mode is ${value.write_mode}. Nothing was written. ` +
+            `Call again with file_path and content together.`,
         })
       } else if (value.content.length > MAX_FILE_WRITE_CHUNK_CHARS) {
         ctx.addIssue({
@@ -125,9 +141,10 @@ export const inputSchema = lazySchema(() =>
             code: 'custom',
             message:
               `write_id and chunk_index are only valid for append mode. ` +
-              `To fix: for write_mode "replace" or "start", omit write_id and ` +
-              `chunk_index entirely — send only file_path, write_mode, and ` +
-              `content. Chunked writes are needed once content exceeds ` +
+              `Nothing was written. To continue a chunked write, resend this ` +
+              `chunk with write_mode "append". For write_mode "replace" or ` +
+              `"start", omit write_id and chunk_index entirely — send only ` +
+              `file_path, write_mode, and content. Chunked writes are needed once content exceeds ` +
               `${MAX_FILE_WRITE_CHUNK_LINES} lines or ${MAX_FILE_WRITE_CHUNK_CHARS} characters; ` +
               `in that case use ` +
               `write_mode "start" (no write_id/chunk_index), then repeated ` +
