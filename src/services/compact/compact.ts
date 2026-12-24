@@ -18,10 +18,7 @@ import type { CanUseToolFn } from '../../hooks/useCanUseTool.js'
 import type { Tool, ToolUseContext } from '../../Tool.js'
 import type { LocalAgentTaskState } from '../../tasks/LocalAgentTask/LocalAgentTask.js'
 import { FileReadTool } from '../../tools/FileReadTool/FileReadTool.js'
-import {
-  FILE_READ_TOOL_NAME,
-  FILE_UNCHANGED_STUB,
-} from '../../tools/FileReadTool/prompt.js'
+import { FILE_READ_TOOL_NAME } from '../../tools/FileReadTool/prompt.js'
 import { ToolSearchTool } from '../../tools/ToolSearchTool/ToolSearchTool.js'
 import type { AgentId } from '../../types/ids.js'
 import type {
@@ -54,9 +51,12 @@ import {
 } from '../../utils/contextAnalysis.js'
 import { logForDebugging } from '../../utils/debug.js'
 import { hasExactErrorMessage } from '../../utils/errors.js'
+import { getFileModificationTime } from '../../utils/file.js'
+import { readFileSyncWithMetadata } from '../../utils/fileRead.js'
 import {
   cacheToObject,
   createFileStateCacheWithSizeLimit,
+  type FileState,
 } from '../../utils/fileStateCache.js'
 import {
   type CacheSafeParams,
@@ -637,17 +637,18 @@ export async function compactConversation(
     // early-return in getSkillListingAttachments.
 
     // Run async attachment generation in parallel
-    const [fileAttachments, asyncAgentAttachments] = await Promise.all([
+    const [restoredFiles, asyncAgentAttachments] = await Promise.all([
       createPostCompactFileAttachments(
         preCompactReadFileState,
         context,
         POST_COMPACT_MAX_FILES_TO_RESTORE,
+        messagesToKeep,
       ),
       createAsyncAgentAttachmentsIfNeeded(context),
     ])
 
     const postCompactFileAttachments: AttachmentMessage[] = [
-      ...fileAttachments,
+      ...restoredFiles.attachments,
       ...asyncAgentAttachments,
     ]
     const planAttachment = createPlanAttachmentIfNeeded(context.agentId)
@@ -872,7 +873,7 @@ export async function compactConversation(
     if (context.abortController.signal.aborted) {
       throw new APIUserAbortError({ message: ERROR_MESSAGE_USER_ABORT })
     }
-    context.readFileState.clear()
+    replaceReadFileState(context, restoredFiles.readFileState, planAttachment)
     context.loadedNestedMemoryPaths?.clear()
 
     return {
@@ -1074,7 +1075,7 @@ export async function partialCompactConversation(
     // Intentionally NOT resetting sentSkillNames — see compactConversation()
     // for rationale (~4K tokens saved per compact event).
 
-    const [fileAttachments, asyncAgentAttachments] = await Promise.all([
+    const [restoredFiles, asyncAgentAttachments] = await Promise.all([
       createPostCompactFileAttachments(
         preCompactReadFileState,
         context,
@@ -1085,7 +1086,7 @@ export async function partialCompactConversation(
     ])
 
     const postCompactFileAttachments: AttachmentMessage[] = [
-      ...fileAttachments,
+      ...restoredFiles.attachments,
       ...asyncAgentAttachments,
     ]
     const planAttachment = createPlanAttachmentIfNeeded(context.agentId)
@@ -1247,7 +1248,7 @@ export async function partialCompactConversation(
     if (context.abortController.signal.aborted) {
       throw new APIUserAbortError({ message: ERROR_MESSAGE_USER_ABORT })
     }
-    context.readFileState.clear()
+    replaceReadFileState(context, restoredFiles.readFileState, planAttachment)
     context.loadedNestedMemoryPaths?.clear()
 
     return {
@@ -1657,24 +1658,32 @@ async function streamCompactSummary({
  * Re-reads files using FileReadTool to get fresh content with proper validation.
  * Files are selected based on recency, but constrained by both file count and token budget limits.
  *
- * Files already present as Read tool results in preservedMessages are skipped —
- * re-injecting identical content the model can already see in the preserved tail
- * is pure waste (up to 25K tok/compact). Mirrors the diff-against-preserved
- * pattern that getDeferredToolsDeltaAttachment uses at the same call sites.
+ * Files whose current content is already shown by a Read tool result in
+ * preservedMessages are skipped — re-injecting identical content the model can
+ * already see in the preserved tail is pure waste (up to 25K tok/compact).
+ * Mirrors the diff-against-preserved pattern that
+ * getDeferredToolsDeltaAttachment uses at the same call sites.
  *
  * @param readFileState The current file state tracking recently read files
  * @param toolUseContext The tool use context for calling FileReadTool
  * @param maxFiles Maximum number of files to restore (default: 5)
  * @param preservedMessages Messages kept post-compact; Read results here are skipped
- * @returns Array of attachment messages for the most recently accessed files that fit within token budget
+ * @returns Attachment messages for the most recently accessed files that fit within token budget, and
+ * the read state of every file whose complete content the model still sees after compaction
  */
 export async function createPostCompactFileAttachments(
-  readFileState: Record<string, { content: string; timestamp: number }>,
+  readFileState: Record<string, FileState>,
   toolUseContext: ToolUseContext,
   maxFiles: number,
   preservedMessages: Message[] = [],
-): Promise<AttachmentMessage[]> {
-  const preservedReadPaths = collectReadToolFilePaths(preservedMessages)
+): Promise<{
+  attachments: AttachmentMessage[]
+  readFileState: Map<string, FileState>
+}> {
+  const visibleFiles = collectPreservedReadState(
+    preservedMessages,
+    readFileState,
+  )
   const recentFiles = Object.entries(readFileState)
     .map(([filename, state]) => ({ filename, ...state }))
     .filter(
@@ -1682,13 +1691,22 @@ export async function createPostCompactFileAttachments(
         !shouldExcludeFromPostCompactRestore(
           file.filename,
           toolUseContext.agentId,
-        ) && !preservedReadPaths.has(expandPath(file.filename)),
+        ) && !visibleFiles.has(expandPath(file.filename)),
     )
     .sort((a, b) => b.timestamp - a.timestamp)
     .slice(0, maxFiles)
 
   const results = await Promise.all(
     recentFiles.map(async file => {
+      // The restore read must not hit the readFileState dedup stub:
+      // the earlier read was compacted away, so a file_unchanged
+      // result would point at content the model no longer has. A
+      // fresh cache also keeps the restore read from mutating the
+      // live store.
+      const restoreReadState = createFileStateCacheWithSizeLimit(
+        toolUseContext.readFileState.max,
+        toolUseContext.readFileState.maxSize,
+      )
       const attachment = await generateFileAttachment(
         file.filename,
         {
@@ -1696,36 +1714,77 @@ export async function createPostCompactFileAttachments(
           fileReadingLimits: {
             maxTokens: POST_COMPACT_MAX_TOKENS_PER_FILE,
           },
-          // The restore read must not hit the readFileState dedup stub:
-          // the earlier read was compacted away, so a file_unchanged
-          // result would point at content the model no longer has. A
-          // fresh cache also keeps the restore read from mutating the
-          // live store.
-          readFileState: createFileStateCacheWithSizeLimit(
-            toolUseContext.readFileState.max,
-            toolUseContext.readFileState.maxSize,
-          ),
+          readFileState: restoreReadState,
         },
         'tengu_post_compact_file_restore_success',
         'tengu_post_compact_file_restore_error',
         'compact',
       )
-      return attachment ? createAttachmentMessage(attachment) : null
+      return attachment
+        ? {
+            path: expandPath(file.filename),
+            message: createAttachmentMessage(attachment),
+            // Unset when only a reference was attached (file too large).
+            state: restoreReadState.get(file.filename),
+          }
+        : null
     }),
   )
 
   let usedTokens = 0
-  return results.filter((result): result is AttachmentMessage => {
+  const attachments: AttachmentMessage[] = []
+  for (const result of results) {
     if (result === null) {
-      return false
+      continue
     }
-    const attachmentTokens = roughTokenCountEstimation(jsonStringify(result))
-    if (usedTokens + attachmentTokens <= POST_COMPACT_TOKEN_BUDGET) {
-      usedTokens += attachmentTokens
-      return true
+    const attachmentTokens = roughTokenCountEstimation(
+      jsonStringify(result.message),
+    )
+    if (usedTokens + attachmentTokens > POST_COMPACT_TOKEN_BUDGET) {
+      continue
     }
-    return false
-  })
+    usedTokens += attachmentTokens
+    attachments.push(result.message)
+    if (result.state) {
+      visibleFiles.set(result.path, result.state)
+    }
+  }
+  return { attachments, readFileState: visibleFiles }
+}
+
+/**
+ * Edit/Write trust readFileState as "the model has seen this file". Compaction
+ * drops earlier reads, so keep only files whose complete content is still in
+ * the compacted context; everything else must be Read again.
+ */
+function replaceReadFileState(
+  context: ToolUseContext,
+  visibleFiles: Map<string, FileState>,
+  planAttachment: AttachmentMessage | null,
+): void {
+  context.readFileState.clear()
+  for (const [path, state] of visibleFiles) {
+    context.readFileState.set(path, state)
+  }
+
+  if (planAttachment?.attachment.type !== 'plan_file_reference') {
+    return
+  }
+  const { planFilePath, planContent } = planAttachment.attachment
+  try {
+    // mtime first: a write between the two calls must look newer, not older.
+    const timestamp = getFileModificationTime(planFilePath)
+    if (readFileSyncWithMetadata(planFilePath).content === planContent) {
+      context.readFileState.set(planFilePath, {
+        content: planContent,
+        timestamp,
+        offset: undefined,
+        limit: undefined,
+      })
+    }
+  } catch {
+    // Plan file gone or unreadable: leave it unread.
+  }
 }
 
 /**
@@ -1864,59 +1923,69 @@ export async function createAsyncAgentAttachmentsIfNeeded(
 }
 
 /**
- * Scan messages for Read tool_use blocks and collect their file_path inputs
- * (normalized via expandPath). Used to dedup post-compact file restoration
- * against what's already visible in the preserved tail.
+ * Collect the read state of files whose current, complete content is shown by a
+ * Read result in the messages kept across compaction. Used to dedup post-compact
+ * file restoration against what's already visible there.
  *
- * Skips Reads whose tool_result is a dedup stub — the stub points at an
- * earlier full Read that may have been compacted away, so we want
- * createPostCompactFileAttachments to re-inject the real content.
+ * Compares the rendered result, so ranged reads, errors, dedup stubs, cleared
+ * results and reads that predate an edit don't count: those files are
+ * re-injected by createPostCompactFileAttachments or must be Read again.
  */
-function collectReadToolFilePaths(messages: Message[]): Set<string> {
-  const stubIds = new Set<string>()
-  for (const message of messages) {
-    if (message.type !== 'user' || !Array.isArray(message.message.content)) {
-      continue
-    }
-    for (const block of message.message.content) {
-      if (
-        block.type === 'tool_result' &&
-        typeof block.content === 'string' &&
-        block.content.startsWith(FILE_UNCHANGED_STUB)
-      ) {
-        stubIds.add(block.tool_use_id)
-      }
-    }
-  }
-
-  const paths = new Set<string>()
+function collectPreservedReadState(
+  messages: Message[],
+  readFileState: Record<string, FileState>,
+): Map<string, FileState> {
+  const readPaths = new Map<string, string>()
+  const visibleFiles = new Map<string, FileState>()
   for (const message of messages) {
     if (
-      message.type !== 'assistant' ||
+      (message.type !== 'assistant' && message.type !== 'user') ||
       !Array.isArray(message.message.content)
     ) {
       continue
     }
     for (const block of message.message.content) {
-      if (
-        block.type !== 'tool_use' ||
-        block.name !== FILE_READ_TOOL_NAME ||
-        stubIds.has(block.id)
-      ) {
+      if (block.type === 'tool_use' && block.name === FILE_READ_TOOL_NAME) {
+        const input = block.input
+        if (
+          input &&
+          typeof input === 'object' &&
+          'file_path' in input &&
+          typeof input.file_path === 'string'
+        ) {
+          readPaths.set(block.id, expandPath(input.file_path))
+        }
         continue
       }
-      const input = block.input
+      if (block.type !== 'tool_result') {
+        continue
+      }
+      const path = readPaths.get(block.tool_use_id)
+      const state = path === undefined ? undefined : readFileState[path]
       if (
-        input &&
-        typeof input === 'object' &&
-        'file_path' in input &&
-        typeof input.file_path === 'string'
+        path !== undefined &&
+        state &&
+        !state.isPartialView &&
+        (state.offset ?? 1) <= 1 &&
+        state.limit === undefined &&
+        block.content === renderFullRead(path, state.content)
       ) {
-        paths.add(expandPath(input.file_path))
+        visibleFiles.set(path, state)
       }
     }
   }
-  return paths
+  return visibleFiles
+}
+
+function renderFullRead(filePath: string, content: string) {
+  const numLines = content.split('\n').length
+  return FileReadTool.mapToolResultToToolResultBlockParam(
+    {
+      type: 'text',
+      file: { filePath, content, numLines, startLine: 1, totalLines: numLines },
+    },
+    '',
+  ).content
 }
 
 const SKILL_TRUNCATION_MARKER =
