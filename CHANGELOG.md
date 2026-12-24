@@ -1,6 +1,16 @@
 # Changelog
 
-## [0.39.2-by-rayss](https://github.com/rayss868/openclaude/compare/v0.39.1-by-rayss...v0.39.2-by-rayss) (2026-12-21)
+## [0.39.3-by-rayss](https://github.com/rayss868/openclaude/compare/v0.39.2-by-rayss...v0.39.3-by-rayss) (2026-12-24)
+
+Maintenance release adding a finished-turn speed readout to the builtin status line and hardening the OpenAI Chat Completions shim against gateway quirks.
+
+### Features
+
+* **statusline:** add a speed segment to the builtin status footer showing the just-finished turn's wall-clock duration and tokens/sec (`26.9s · 79.1 tok/s`), measured from the last human prompt through the whole tool loop, hidden while a prompt is still processing, and recomputed fresh per turn (`c112ae69`).
+
+### Bug Fixes
+
+* **openai:** deduplicate gateway-replayed tool calls (skip a completed tool call re-sent after its streamed deltas instead of emitting a second `tool_use` block), route silently-empty completions (`end_turn` with zero content blocks) to the non-streaming fallback instead of ending the turn with no message, and defer `message_start` until the first body byte so consumer `ttftMs` no longer reports a near-zero time-to-first-token (`61a0360c`).
 
 Maintenance release adding query idle timeout auto-retry and a `/usage` rework with per-answer token breakdowns and response speed metrics.
 
