@@ -961,6 +961,14 @@ function shouldRetry(error: APIError, persistentRetryEnabled: boolean): boolean 
     openAICategory &&
     !isRetryableOpenAICompatibilityFailureCategory(openAICategory)
   ) {
+    // "All 400s are retried" policy: a 400 from an OpenAI-compatible gateway
+    // is frequently the gateway's upstream hiccup surfaced as
+    // invalid_request_error, not a genuinely broken request. Only the
+    // non-replayable marker (self-heal exhausted, set by the shim after it
+    // tried every parameter fallback) still short-circuits here.
+    if (error.status === 400 && !isOpenAIRequestNonReplayable(error)) {
+      return true
+    }
     return false
   }
 
@@ -1048,6 +1056,12 @@ function shouldRetry(error: APIError, persistentRetryEnabled: boolean): boolean 
 
   // Retry internal errors.
   if (error.status && error.status >= 500) return true
+
+  // Retry all other 400s (e.g. gateways that surface an upstream rejection
+  // as invalid_request_error). The request itself may be fine; failing it
+  // permanently on the first attempt loses the turn. Self-heal-exhausted
+  // 400s are already filtered above via isOpenAIRequestNonReplayable.
+  if (error.status === 400) return true
 
   return false
 }
