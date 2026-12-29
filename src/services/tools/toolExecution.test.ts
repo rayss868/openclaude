@@ -706,6 +706,134 @@ describe('query lifecycle tool-use cleanup', () => {
 })
 
 describe('normalizeToolInputForValidation', () => {
+  test('coerces JSON-string object params for JSON Schema tools', () => {
+    const tool = {
+      name: 'mcp__web-curl__fetch_api',
+      inputJSONSchema: {
+        type: 'object',
+        properties: {
+          url: { type: 'string' },
+          method: { type: 'string' },
+          headers: { type: 'object' },
+        },
+      },
+    } as never
+    const input = {
+      url: 'https://example.test',
+      method: 'POST',
+      headers: '{"Authorization":"Bearer t","Content-Type":"application/json"}',
+    }
+    const normalized = normalizeToolInputForValidation(tool, input)
+    expect(normalized).toEqual({
+      url: 'https://example.test',
+      method: 'POST',
+      headers: { Authorization: 'Bearer t', 'Content-Type': 'application/json' },
+    })
+    expect(
+      (normalized as Record<string, unknown>).headers,
+    ).toEqual({ Authorization: 'Bearer t', 'Content-Type': 'application/json' })
+  })
+
+  test('coerces JSON-string array params for JSON Schema tools', () => {
+    const tool = {
+      name: 'mcp__tool__run',
+      inputJSONSchema: {
+        type: 'object',
+        properties: { items: { type: 'array' } },
+      },
+    } as never
+    expect(
+      normalizeToolInputForValidation(tool, { items: '[1,2,3]' }),
+    ).toEqual({ items: [1, 2, 3] })
+  })
+
+  test('coerces JSON-string number and boolean params', () => {
+    const tool = {
+      name: 'mcp__tool__run',
+      inputJSONSchema: {
+        type: 'object',
+        properties: {
+          limit: { type: 'number' },
+          flag: { type: 'boolean' },
+        },
+      },
+    } as never
+    expect(
+      normalizeToolInputForValidation(tool, { limit: '5', flag: 'true' }),
+    ).toEqual({ limit: 5, flag: true })
+  })
+
+  test('coerces nested object fields for JSON Schema tools', () => {
+    const tool = {
+      name: 'mcp__tool__run',
+      inputJSONSchema: {
+        type: 'object',
+        properties: {
+          config: {
+            type: 'object',
+            properties: { retries: { type: 'number' } },
+          },
+        },
+      },
+    } as never
+    expect(
+      normalizeToolInputForValidation(tool, {
+        config: { retries: '3' },
+      }),
+    ).toEqual({ config: { retries: 3 } })
+  })
+
+  test('does not touch string-typed fields holding JSON', () => {
+    const tool = {
+      name: 'mcp__web-curl__fetch_api',
+      inputJSONSchema: {
+        type: 'object',
+        properties: { body: { type: 'string' } },
+      },
+    } as never
+    const body = '{"a":1}'
+    expect(
+      normalizeToolInputForValidation(tool, { body }),
+    ).toEqual({ body })
+    expect(
+      (normalizeToolInputForValidation(tool, { body }) as Record<string, unknown>)
+        .body,
+    ).toBe(body)
+  })
+
+  test('leaves malformed JSON strings unchanged for JSON Schema tools', () => {
+    const tool = {
+      name: 'mcp__tool__run',
+      inputJSONSchema: {
+        type: 'object',
+        properties: { headers: { type: 'object' } },
+      },
+    } as never
+    const bad = '{not json'
+    expect(
+      normalizeToolInputForValidation(tool, { headers: bad }),
+    ).toEqual({ headers: bad })
+  })
+
+  test('does not touch inputs of tools without inputJSONSchema', () => {
+    const input = { value: '{"a":1}' }
+    expect(
+      normalizeToolInputForValidation({ name: 'SomeBuiltinTool' } as never, input),
+    ).toBe(input)
+  })
+
+  test('preserves input identity when nothing needed coercing', () => {
+    const tool = {
+      name: 'mcp__tool__run',
+      inputJSONSchema: {
+        type: 'object',
+        properties: { headers: { type: 'object' } },
+      },
+    } as never
+    const input = { headers: { Authorization: 'Bearer t' } }
+    expect(normalizeToolInputForValidation(tool, input)).toBe(input)
+  })
+
   test('treats blank Read.pages as omitted', () => {
     expect(
       normalizeToolInputForValidation({ name: 'Read' } as never, {

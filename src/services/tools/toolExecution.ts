@@ -31,6 +31,7 @@ import type { CanUseToolFn } from '../../hooks/useCanUseTool.js'
 import {
   findToolByName,
   type Tool,
+  type ToolInputJSONSchema,
   type ToolProgress,
   type ToolProgressData,
   type ToolUseContext,
@@ -751,12 +752,154 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+/**
+ * Coerce JSON-schema-typed values that arrived as strings back into native
+ * types. Some OpenAI-compatible models serialize object/array parameters as
+ * JSON strings; ajv (and the downstream MCP server) expect the real type.
+ *
+ * Rules:
+ * - Only values whose schema type is object/array/number/boolean are touched;
+ *   schema-typed strings (e.g. a `body: string` holding raw JSON) pass through
+ *   unchanged.
+ * - Coercion is JSON.parse only — no loose conversion (trim/Number()).
+ * - Parse failures and non-matching results leave the value as-is, so ajv
+ *   reports the original error instead of a coercion artifact.
+ * - Already-correct references are returned unchanged unless a nested value
+ *   was coerced, keeping identity for callers that compare with toBe.
+ */
+function coerceInputToJsonSchemaTypes(
+  schema: ToolInputJSONSchema,
+  input: Record<string, unknown>,
+): unknown {
+  const props = schema.properties
+  if (!props || typeof props !== 'object') {
+    return input
+  }
+
+  let changed = false
+  const out: Record<string, unknown> = { ...input }
+
+  for (const key of Object.keys(input)) {
+    const propSchema = props[key]
+    if (!isRecord(propSchema)) continue
+    const coerced = coerceValue(propSchema, input[key])
+    if (coerced !== input[key]) {
+      out[key] = coerced
+      changed = true
+    }
+  }
+
+  return changed ? out : input
+}
+
+function schemaAllowsType(propSchema: Record<string, unknown>, type: string): boolean {
+  const declared = propSchema.type
+  if (typeof declared === 'string') return declared === type
+  if (Array.isArray(declared)) return declared.includes(type)
+  return false
+}
+
+function coerceValue(schema: unknown, value: unknown): unknown {
+  if (!isRecord(schema)) return value
+
+  // Descend into objects that are already the right type to fix nested fields.
+  if (isRecord(value) && schemaAllowsType(schema, 'object')) {
+    const nestedProps = schema.properties
+    if (isRecord(nestedProps)) {
+      let changed = false
+      const out: Record<string, unknown> = { ...value }
+      for (const key of Object.keys(value)) {
+        const nestedSchema = nestedProps[key]
+        if (!isRecord(nestedSchema)) continue
+        const coerced = coerceValue(nestedSchema, value[key])
+        if (coerced !== value[key]) {
+          out[key] = coerced
+          changed = true
+        }
+      }
+      return changed ? out : value
+    }
+    return value
+  }
+
+  if (Array.isArray(value)) {
+    // Descend into arrays to fix nested element types.
+    if (schemaAllowsType(schema, 'array') && isRecord(schema.items)) {
+      let changed = false
+      const out = value.slice()
+      for (let i = 0; i < value.length; i++) {
+        const coerced = coerceValue(schema.items, value[i])
+        if (coerced !== value[i]) {
+          out[i] = coerced
+          changed = true
+        }
+      }
+      return changed ? out : value
+    }
+    return value
+  }
+
+  if (typeof value !== 'string') return value
+
+  if (schemaAllowsType(schema, 'object') && value.trimStart().startsWith('{')) {
+    try {
+      const parsed: unknown = JSON.parse(value)
+      if (isRecord(parsed)) return parsed
+    } catch {
+      /* leave as-is; ajv reports the original error */
+    }
+    return value
+  }
+
+  if (schemaAllowsType(schema, 'array') && value.trimStart().startsWith('[')) {
+    try {
+      const parsed: unknown = JSON.parse(value)
+      if (Array.isArray(parsed)) return parsed
+    } catch {
+      /* leave as-is */
+    }
+    return value
+  }
+
+  if (
+    (schemaAllowsType(schema, 'number') || schemaAllowsType(schema, 'integer')) &&
+    /^-?\d+(\.\d+)?([eE][+-]?\d+)?$/.test(value.trim())
+  ) {
+    try {
+      const parsed: unknown = JSON.parse(value)
+      if (typeof parsed === 'number') return parsed
+    } catch {
+      /* leave as-is */
+    }
+    return value
+  }
+
+  if (
+    schemaAllowsType(schema, 'boolean') &&
+    (value === 'true' || value === 'false')
+  ) {
+    return value === 'true'
+  }
+
+  return value
+}
+
 export function normalizeToolInputForValidation(
-  tool: Pick<Tool, 'name'>,
+  tool: Pick<Tool, 'name' | 'inputJSONSchema'>,
   input: unknown,
 ): unknown {
   if (!isRecord(input)) {
     return input
+  }
+
+  if (tool.inputJSONSchema) {
+    // MCP tools validate against a raw JSON Schema via ajv, and some
+    // OpenAI-compatible models (e.g. GLM flash) serialize object/array
+    // parameters as JSON strings. Coerce them back to native values here so
+    // both the ajv validation and the MCP server receive the expected types.
+    // Built-in tools use zod schemas and have no inputJSONSchema, so they are
+    // untouched by this path.
+    return coerceInputToJsonSchemaTypes(tool.inputJSONSchema, input)
   }
 
   if (tool.name === FILE_READ_TOOL_NAME) {
