@@ -16,6 +16,10 @@ import {
 import { consumeCompactionRequest } from './utils/memoryPressure.js'
 import { buildPostCompactMessages } from './services/compact/compact.js'
 import type { MicrocompactResult } from './services/compact/microCompact.js'
+import {
+  createBackgroundWaitGuardState,
+  updateBackgroundWaitGuard,
+} from './query/backgroundWaitGuard.js'
 /* eslint-disable @typescript-eslint/no-require-imports */
 const reactiveCompact = feature('REACTIVE_COMPACT')
   ? (require('./services/compact/reactiveCompact.js') as typeof import('./services/compact/reactiveCompact.js'))
@@ -802,6 +806,10 @@ async function* queryLoop(
   // at the new endpoint — KTD6 in the plan.
   let pinnedRouteProviderId: string | undefined = undefined
   const toolFailureGuardState = createToolFailureLoopGuardState()
+  // Detects "nudge -> sleep N; tail -> still running -> nudge" monitoring
+  // loops: shell commands that only wait on background tasks instead of
+  // making progress. Loop-local, mirrors toolFailureGuardState.
+  const backgroundWaitGuardState = createBackgroundWaitGuardState()
   // Identifies the turn this queryLoop invocation claimed in a shared budget.
   // Retries for that turn are allowed; a different invocation that snapped the
   // same next turn is stale and must not dispatch a duplicate provider call.
@@ -3096,6 +3104,34 @@ async function* queryLoop(
     // If a hook indicated to prevent continuation, stop here
     if (shouldPreventContinuation) {
       return { reason: 'hook_stopped' }
+    }
+
+    // Background-wait guard: a monitoring sleep command executed while the
+    // background tasks it waits on are still running (or the same command
+    // already ran earlier in this query) means the model is polling instead
+    // of waiting. Nudging it only produces sleep+tail spam and extra shells.
+    // Ending the turn is safe: each task completion enqueues a notification
+    // that wakes this query loop on its own.
+    const backgroundWaitDecision = updateBackgroundWaitGuard({
+      state: backgroundWaitGuardState,
+      toolUseBlocks,
+      tasks: toolUseContext.getAppState().tasks,
+    })
+    if (backgroundWaitDecision.tripped) {
+      logForDebugging(
+        `Background wait guard tripped: kind=${backgroundWaitDecision.kind} command=${backgroundWaitDecision.command?.slice(0, 120)}`,
+      )
+      logEvent('tengu_background_wait_guard_tripped', {
+        is_background_task_running:
+          backgroundWaitDecision.kind === 'background_task_running',
+        is_repeated_monitoring:
+          backgroundWaitDecision.kind === 'repeated_monitoring_command',
+        queryDepth: queryTracking.depth,
+      })
+      yield createAssistantAPIErrorMessage({
+        content: backgroundWaitDecision.message,
+      })
+      return { reason: 'background_wait' }
     }
 
     const toolFailureLoopDecision = updateToolFailureLoopGuard({

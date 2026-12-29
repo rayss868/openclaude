@@ -16,6 +16,7 @@ export type Terminal =
       maxSteps: number
     }
   | { reason: 'tool_failure_loop' }
+  | { reason: 'background_wait' }
 
 export type Continue =
   | { reason: 'collapse_drain_retry'; committed: number }

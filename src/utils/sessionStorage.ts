@@ -81,6 +81,7 @@ import type {
 import type { QueueOperationMessage } from '../types/messageQueueTypes.js'
 import { uniq } from './array.js'
 import { replaceFileAtomic } from './atomicReplace.js'
+import { rewriteEditedTranscriptLines } from './messageEditing.js'
 import { registerCleanup } from './cleanupRegistry.js'
 import { updateSessionName } from './concurrentSessions.js'
 import { getCwd } from './cwd.js'
@@ -4026,6 +4027,43 @@ export async function removeTranscriptMessagesWithRelink(
     // Deletion already applied in the UI; a failed relink leaves the old
     // transcript intact rather than corrupting it.
     logForDebugging(`Transcript relink after delete failed: ${error}`)
+  }
+}
+
+/**
+ * Replace a single transcript entry's message.content in place. The entry's
+ * uuid and parentUuid chain are untouched, so resume stays intact.
+ */
+export async function updateTranscriptMessageContent(
+  targetUuid: UUID,
+  content: unknown,
+): Promise<void> {
+  const project = getProject()
+  const sessionFile = project.sessionFile
+  if (sessionFile === null) return
+  try {
+    if ((await stat(sessionFile)).size > MAX_TOMBSTONE_REWRITE_BYTES) {
+      logForDebugging('Skipping edit rewrite: session file too large')
+      return
+    }
+    const contents = await readFile(sessionFile, 'utf8')
+    const lines = contents.split('\n').filter(line => line.trim())
+    const newContentJson = JSON.stringify(content)
+    const updated = rewriteEditedTranscriptLines(
+      lines,
+      targetUuid,
+      newContentJson,
+    )
+    if (!updated) return
+    await project.replaceTranscriptFile(
+      sessionFile,
+      updated.join('\n') + '\n',
+    )
+    clearSessionMessagesCache()
+  } catch (error) {
+    // The edit is already applied in the UI; a failed rewrite leaves the old
+    // transcript intact rather than corrupting it.
+    logForDebugging(`Transcript rewrite after edit failed: ${error}`)
   }
 }
 

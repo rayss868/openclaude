@@ -47,8 +47,12 @@ const VSCODE_FAMILY = new Set(['code', 'cursor', 'windsurf', 'codium'])
  * 'code' → matches.
  */
 export function classifyGuiEditor(editor: string): string | undefined {
-  const base = basename(editor.split(' ')[0] ?? '')
-  return GUI_EDITORS.find(g => base.includes(g))
+  // Scan every token: multi-word values like the Windows default
+  // 'start /wait notepad' name the GUI binary in a later token, and
+  // checking only the first misclassifies it as a terminal editor
+  // (alt-screen handoff), which blanks ConPTY-based terminals.
+  const tokens = editor.split(' ').map(token => basename(token))
+  return GUI_EDITORS.find(g => tokens.some(base => base.includes(g)))
 }
 
 /**

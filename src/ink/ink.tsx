@@ -474,6 +474,10 @@ export default class Ink {
     if (this.altScreenActive) {
       this.resetFramesForAltScreen();
     } else {
+      // The editor wrote into the buffers behind our diff's back; without
+      // this flag the next frame's blit fast path copies from the reset
+      // frontFrame and renders nothing — screen stays blank.
+      this.prevFrameContaminated = true;
       this.repaint();
     }
     this.resume();

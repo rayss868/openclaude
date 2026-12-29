@@ -112,6 +112,11 @@ export function editFileInEditor(filePath: string): EditorResult {
     } else {
       inkInstance.resumeStdin()
       inkInstance.resume()
+      // A GUI editor session can corrupt the visible buffer behind Ink's
+      // back (ConPTY repaints while the child owns the console). resume()'s
+      // diff alone can then conclude nothing changed and leave the screen
+      // blank; force the clear + full redraw recovery path instead.
+      inkInstance.forceRedraw()
     }
   }
 }

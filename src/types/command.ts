@@ -107,6 +107,11 @@ export type LocalJSXCommandContext = ToolUseContext & {
   canUseTool?: CanUseToolFn
   setAppState: (updater: (prev: AppState) => AppState) => void
   setMessages: (updater: (prev: Message[]) => Message[]) => void
+  /**
+   * Bumped to force memoized message rows (keyed uuid-conversationId) to
+   * remount after an in-place content edit of an existing uuid.
+   */
+  setConversationId?: (conversationId: UUID) => void
   options: {
     dynamicMcpConfig?: Record<string, ScopedMcpServerConfig>
     ideInstallationStatus: IDEExtensionInstallationStatus | null
