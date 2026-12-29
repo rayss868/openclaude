@@ -971,53 +971,8 @@ export const getMemoryFiles = memoize(
       }
     }
 
-    // Eager-load instruction files from subfolders below the cwd so a
-    // subproject's AGENTS.md/CLAUDE.md is in context from session start
-    // instead of waiting for a file-touch to trigger the lazy nested loader.
-    // Mirrors getMemoryFilesForNestedDirectory minus rules (still lazy).
-    if (
-      isSettingSourceEnabled('projectSettings') ||
-      isSettingSourceEnabled('localSettings')
-    ) {
-      for (const nestedDir of collectNestedInstructionDirs(originalCwd)) {
-        if (isSettingSourceEnabled('projectSettings')) {
-          const projectPath = getProjectInstructionFilePath(
-            nestedDir,
-            getFsImplementation().existsSync,
-          )
-          result.push(
-            ...(await processMemoryFile(
-              projectPath,
-              'Project',
-              processedPaths,
-              includeExternal,
-            )),
-          )
-
-          const dotClaudePath = join(nestedDir, '.openclaude', 'CLAUDE.md')
-          result.push(
-            ...(await processMemoryFile(
-              dotClaudePath,
-              'Project',
-              processedPaths,
-              includeExternal,
-            )),
-          )
-        }
-
-        if (isSettingSourceEnabled('localSettings')) {
-          const localPath = join(nestedDir, 'CLAUDE.local.md')
-          result.push(
-            ...(await processMemoryFile(
-              localPath,
-              'Local',
-              processedPaths,
-              includeExternal,
-            )),
-          )
-        }
-      }
-    }
+    // NOTE: Subfolder instruction loading removed in fork.
+    // Only root workspace instruction files are loaded, not subfolders.
 
     // Process root project instruction files from additional directories (--add-dir) if env var is enabled
     // This is controlled by OPENCLAUDE_ADDITIONAL_DIRECTORIES_CLAUDE_MD and defaults to off
