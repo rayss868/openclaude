@@ -41,3 +41,7 @@ temp_reference/
 /build_out.log
 /te_test.log
 /test_*.log
+# local pack artifacts & crash dumps
+/*.tgz
+*.bun-build
+bash.exe.stackdump
