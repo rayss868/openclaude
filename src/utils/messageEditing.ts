@@ -6,31 +6,51 @@ import type {
   UserMessage,
 } from '../types/message.js'
 
-/**
- * Messages whose text content can be safely rewritten in place: plain user
- * prompts, assistant text replies, and away-summary recap cards. Tool_use /
- * tool_result rows are excluded because editing them would break tool
- * linkage; meta, virtual, and other synthetic messages are excluded because
- * they are not part of the editable conversation.
- */
-export function editableMessages(messages: readonly Message[]): Message[] {
+function selectableMessages(
+  messages: readonly Message[],
+  includeToolUse: boolean,
+): Message[] {
   return messages.filter(message => {
     if (message.isVirtual || message.isMeta) return false
     if (message.type === 'system') {
       return message.subtype === 'away_summary'
     }
     if (message.type === 'user') {
+      // Tool_result rows are removed as dependents of the assistant reply
+      // that owns them (sourceToolAssistantUUID cascade), never directly.
       const content = (message as UserMessage).message.content
       return typeof content === 'string'
     }
     if (message.type === 'assistant') {
       const blocks = (message as AssistantMessage).message.content
-      return (
-        Array.isArray(blocks) && blocks.some(block => block.type === 'text')
+      return Array.isArray(blocks) && blocks.some(block =>
+        block.type === 'text' || (includeToolUse && block.type === 'tool_use'),
       )
     }
     return false
   })
+}
+
+/**
+ * Messages whose text content can be safely rewritten in place via
+ * /edit-partial-message: plain user prompts, assistant text replies, and
+ * away-summary recap cards. Tool_use / tool_result rows are excluded because
+ * editing them would break tool linkage; meta, virtual, and other synthetic
+ * messages are excluded because they are not part of the editable
+ * conversation.
+ */
+export function editableMessages(messages: readonly Message[]): Message[] {
+  return selectableMessages(messages, false)
+}
+
+/**
+ * Messages the user can select in /delete-partial-chat. Assistant replies
+ * carrying tool_use rows (Read, Bash, MCP calls, ...) are selectable —
+ * deleting one also drops its tool_result children through the
+ * sourceToolAssistantUUID cascade in collectRepliesUuidsToDrop.
+ */
+export function deletableMessages(messages: readonly Message[]): Message[] {
+  return selectableMessages(messages, true)
 }
 
 /** Current editable text of a message, for pre-filling the edit input. */
@@ -44,6 +64,10 @@ export function messageEditText(message: Message): string {
   const blocks = (message as AssistantMessage).message.content
   const textBlock = [...blocks].reverse().find(block => block.type === 'text')
   if (textBlock?.type === 'text') return textBlock.text
+  const toolBlock = [...blocks].reverse().find(block => block.type === 'tool_use')
+  if (toolBlock?.type === 'tool_use') {
+    return `[tool: ${toolBlock.name}]`
+  }
   return ''
 }
 

@@ -9,7 +9,7 @@ import type {
 import type { Message } from '../../types/message.js'
 import { removeTranscriptMessagesWithRelink } from '../../utils/sessionStorage.js'
 import { collectRepliesUuidsToDrop } from '../../utils/replyDeletion.js'
-import { editableMessages, messageEditText } from '../../utils/messageEditing.js'
+import { deletableMessages, messageEditText } from '../../utils/messageEditing.js'
 
 const MAX_VISIBLE_MESSAGES = 7
 
@@ -38,7 +38,7 @@ function DeletePartialChat({
   setMessages: (updater: (prev: Message[]) => Message[]) => void
   onDone: LocalJSXCommandOnDone
 }): React.ReactNode {
-  const selectable = React.useMemo(() => editableMessages(messages), [messages])
+  const selectable = React.useMemo(() => deletableMessages(messages), [messages])
   const [view, setView] = React.useState<View>({ kind: 'list' })
   const [busy, setBusy] = React.useState(false)
   const [notice, setNotice] = React.useState<string | null>(null)
