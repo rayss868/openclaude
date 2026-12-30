@@ -993,6 +993,62 @@ test('synthetic tool errors are recognized through wrappers', () => {
   expect(decision.tripped).toBe(false)
 })
 
+const BASH_ERROR_PREFIX =
+  'Exit code 1\n/home/user/project/apps/api/test/integration/stock-movement.test.ts:128\n' +
+  '      throw new Error(`request failed: ${JSON.stringify(response.body)}`)\n\n'
+
+test('different errors behind an identical long prefix do not trip', () => {
+  const state = createToolFailureLoopGuardState()
+  expect(BASH_ERROR_PREFIX.length).toBeGreaterThan(120)
+
+  for (const [index, message] of [
+    'Error: Stock movement permission required',
+    'Error: Select 1 to 100 unique bundles',
+    'TypeError: m.listBatches(...).find is not a function',
+  ].entries()) {
+    const id = `bash-${index}`
+    const decision = update(state, [toolUse(id, 'Bash')], [
+      toolResult(id, BASH_ERROR_PREFIX + message),
+    ])
+    expect(decision).toEqual({ tripped: false })
+  }
+})
+
+test('numbers that identify the error keep failures distinct', () => {
+  const state = createToolFailureLoopGuardState()
+
+  for (const status of [401, 404, 500]) {
+    const id = `status-${status}`
+    const decision = update(state, [toolUse(id, 'Bash')], [
+      toolResult(id, `${BASH_ERROR_PREFIX}Error: HTTP ${status}`),
+    ])
+    expect(decision).toEqual({ tripped: false })
+  }
+})
+
+test('the same error trips despite changing timestamps, PIDs, and durations', () => {
+  const state = createToolFailureLoopGuardState()
+  const failure = (time: string, pid: number, duration: string) =>
+    `${BASH_ERROR_PREFIX}[2026-12-2${time}] (node:${pid}) pid=${pid} ` +
+    `Error: Stock movement permission required\n(fail) moves stock [${duration}]`
+
+  const decisions = [
+    failure('2T09:15:01.120Z', 4121, '12.34ms'),
+    failure('2T09:16:44.008Z', 98, '1.2s'),
+    failure('3 10:02:59', 50233, '1m30s'),
+  ].map((message, index) =>
+    update(state, [toolUse(`loop-${index}`, 'Bash')], [
+      toolResult(`loop-${index}`, message),
+    ]),
+  )
+
+  expect(decisions.map(decision => decision.tripped)).toEqual([
+    false,
+    false,
+    true,
+  ])
+})
+
 test('ignored synthetic errors do not reset an existing failure streak', () => {
   const state = createToolFailureLoopGuardState()
 

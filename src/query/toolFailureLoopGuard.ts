@@ -4,7 +4,6 @@ import type { AttachmentMessage, UserMessage } from '../types/message.js'
 import { getMissingToolResultAbortMessage } from '../utils/abortReasons.js'
 
 const DEFAULT_TOOL_FAILURE_LOOP_THRESHOLD = 3
-const MAX_FALLBACK_CATEGORY_LENGTH = 120
 // Parent-query aborts are synthetic cleanup results, not tool failures.
 // Deliberately exclude tool-timeout: that is the tool's own failure mode.
 const SYNTHETIC_ABORT_TOOL_RESULT_PREFIXES = [
@@ -427,10 +426,23 @@ function normalizeErrorCategory(content: string): string {
     return 'FileWriteError'
   }
 
-  return (
-    normalized.toLowerCase().slice(0, MAX_FALLBACK_CATEGORY_LENGTH) ||
-    'unknown error'
-  )
+  // Compare the whole text: Bash errors often share a long prefix (exit code,
+  // file, code frame) and only differ in the message after it.
+  return maskVolatileDetails(normalized.toLowerCase()) || 'unknown error'
+}
+
+/** Mask details that change on every run of the same failing call. */
+function maskVolatileDetails(text: string): string {
+  return text
+    .replace(
+      /\b(?:\d{4}-\d{2}-\d{2}[t ])?\d{1,2}:\d{2}:\d{2}(?:[.,]\d+)?(?:z\b|[+-]\d{2}:?\d{2}\b)?/g,
+      '<time>',
+    )
+    .replace(
+      /\b(?:(?:\d+(?:\.\d+)?(?:ms|s|m|h))+|\d+(?:\.\d+)? (?:ms|milliseconds?|seconds?|minutes?))\b/g,
+      '<duration>',
+    )
+    .replace(/\b(pid|process|node)([ :=#]+)\d+\b/g, '$1$2<pid>')
 }
 
 function normalizeToolResultText(content: string): string {
