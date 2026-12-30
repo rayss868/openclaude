@@ -778,6 +778,39 @@ describe('autoCompactIfNeeded circuit breaker', () => {
     expect(result.circuitBreakerTripped).toBe(true)
   })
 
+  test('failure reason names the cause without provider or conversation text', async () => {
+    const reasonFor = async (message: string) => {
+      const { autoCompactIfNeeded } = await importAutoCompact({
+        compactConversation: mock(async () => {
+          throw new Error(message)
+        }),
+        trySessionMemoryCompaction: mock(async () => null),
+      })
+      const messages = overThresholdMessages()
+      const result = await autoCompactIfNeeded(
+        messages,
+        toolUseContext(),
+        cacheSafeParams(messages),
+        'repl_main_thread',
+        { compacted: false, turnCounter: 0, turnId: 'turn' },
+      )
+      return result.failureReason
+    }
+
+    expect(
+      await reasonFor('API Error: 500 {"error":"key sk-secret; my chat text"}'),
+    ).toBe('provider error 500')
+    expect(await reasonFor('API Error: Request timed out. sk-secret')).toBe(
+      'the request timed out',
+    )
+    expect(
+      await reasonFor(
+        'Failed to generate conversation summary - response did not contain valid text content',
+      ),
+    ).toBe('the model returned no summary')
+    expect(await reasonFor('sk-secret leaked')).toBe('unexpected error')
+  })
+
   test('active cooldown skips compaction attempts', async () => {
     const compactConversation = mock(async () => compactResult())
     const trySessionMemoryCompaction = mock(async () => null)

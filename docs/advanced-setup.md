@@ -1263,6 +1263,11 @@ enabled; `/config` shows the capped value in that case. Smaller, negative,
 fractional, or malformed values fall back to the `200` default. An
 `OPENCLAUDE_MAX_ACTIVE_MESSAGES` override still applies when configured.
 
+If message-count compaction fails while token usage is below the auto-compact
+threshold, the session continues and compaction is retried, pausing for a
+cooldown after three failures in a row. The session still stops above the
+token threshold or the active-message hard cap.
+
 The legacy `OPENCLAUDE_MAX_ACTIVE_MESSAGES` environment variable is honored
 when the setting is unset or `off`. An explicit numeric setting takes
 precedence over that legacy value. `OPENCLAUDE_MAX_ACTIVE_MESSAGES_HARD_CAP`

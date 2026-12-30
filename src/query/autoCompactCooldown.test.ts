@@ -633,6 +633,135 @@ test('active-message hard cap blocks when forced compaction fails', async () => 
   expect(text).toContain('stopped before sending another oversized request')
 })
 
+async function runFailedMessageCountCompaction(
+  messages: Message[],
+  autocompactResult: Record<string, unknown> = { consecutiveFailures: 1 },
+  {
+    threshold = '500',
+    retrySucceeds = false,
+  }: { threshold?: MaxMessagesCompactionThreshold; retrySucceeds?: boolean } = {},
+) {
+  saveGlobalConfig(current => ({
+    ...current,
+    maxMessagesCompactionThreshold: threshold,
+  }))
+  const seenTracking: Array<AutoCompactTrackingState | undefined> = []
+  const callModel = mock(async function* () {
+    yield assistantToolUseMessage()
+  })
+  const { query } = await loadQuery()
+  const result = await drain(
+    query({
+      messages,
+      systemPrompt: asSystemPrompt([]),
+      userContext: {},
+      systemContext: {},
+      canUseTool,
+      toolUseContext: toolUseContext(),
+      querySource: 'repl_main_thread',
+      maxTurns: 2,
+      deps: {
+        callModel: callModel as QueryDeps['callModel'],
+        microcompact: mock(async (input: Message[]) => ({
+          messages: input,
+        })) as QueryDeps['microcompact'],
+        autocompact: mock(async (...args: AutocompactArgs) => {
+          seenTracking.push(args[4])
+          return retrySucceeds && seenTracking.length > 1
+            ? compactedResult()
+            : { wasCompacted: false, ...autocompactResult }
+        }) as QueryDeps['autocompact'],
+        uuid: () => 'test-uuid',
+      },
+    }),
+  )
+  return { ...result, callModel, seenTracking }
+}
+
+test('failed message-count compaction continues and retries while tokens fit', async () => {
+  const { yielded, terminal, callModel, seenTracking } =
+    await runFailedMessageCountCompaction(manySmallMessages(501), {
+      consecutiveFailures: 1,
+      failureReason: 'provider error 500',
+    })
+
+  expect(terminal.reason).toBe('max_turns')
+  expect(callModel).toHaveBeenCalledTimes(2)
+  expect(seenTracking.map(tracking => tracking?.forceReason)).toEqual([
+    'message-count',
+    'message-count',
+  ])
+  expect(seenTracking[1]?.consecutiveFailures).toBe(1)
+  expect(JSON.stringify(yielded)).toContain('Reason: provider error 500.')
+})
+
+test('message-count compaction cooldown does not stop a session whose tokens fit', async () => {
+  const { yielded, terminal, callModel } = await runFailedMessageCountCompaction(
+    manySmallMessages(501),
+    {
+      consecutiveFailures: MAX_CONSECUTIVE_AUTOCOMPACT_FAILURES,
+      nextRetryAtMs: Date.now() + 60_000,
+      circuitBreakerActive: true,
+      circuitBreakerTripped: false,
+    },
+  )
+
+  expect(terminal.reason).toBe('max_turns')
+  expect(callModel).toHaveBeenCalledTimes(2)
+  expect(
+    yielded.filter(message =>
+      JSON.stringify(message).includes('Automatic compaction is paused'),
+    ),
+  ).toHaveLength(1)
+})
+
+test('failed message-count compaction still stops above the token threshold', async () => {
+  const { terminal, callModel } = await runFailedMessageCountCompaction([
+    ...manySmallMessages(500),
+    overAutoCompactThresholdMessage(),
+  ])
+
+  expect(terminal.reason).toBe('blocking_limit')
+  expect(callModel).not.toHaveBeenCalled()
+})
+
+test('a 900-message limit continues at 901 after a failure, then compacts', async () => {
+  // At the suite's 1% trigger, 900 small messages already exceed the tokens.
+  process.env.OPENCLAUDE_AUTOCOMPACT_PCT_OVERRIDE = '50'
+  const { yielded, terminal, callModel, seenTracking } =
+    await runFailedMessageCountCompaction(manySmallMessages(901), undefined, {
+      threshold: '900',
+      retrySucceeds: true,
+    })
+
+  expect(terminal.reason).toBe('max_turns')
+  expect(callModel).toHaveBeenCalledTimes(2)
+  expect(seenTracking[1]?.consecutiveFailures).toBe(1)
+  expect(JSON.stringify(yielded)).toContain('compact_boundary')
+})
+
+test('a 900-message limit continues up to the hard cap and stops above it', async () => {
+  process.env.OPENCLAUDE_AUTOCOMPACT_PCT_OVERRIDE = '50'
+  // Each turn adds two messages: 999 is sent, 1001 is not.
+  const { terminal, callModel } = await runFailedMessageCountCompaction(
+    manySmallMessages(999),
+    undefined,
+    { threshold: '900' },
+  )
+
+  expect(terminal.reason).toBe('blocking_limit')
+  expect(callModel).toHaveBeenCalledTimes(1)
+})
+
+test('failed message-count compaction still stops above the hard cap', async () => {
+  const { terminal, callModel } = await runFailedMessageCountCompaction(
+    manySmallMessages(1001),
+  )
+
+  expect(terminal.reason).toBe('blocking_limit')
+  expect(callModel).not.toHaveBeenCalled()
+})
+
 test('auto-compact failure emits a visible warning before retrying later', async () => {
   const messages = [overAutoCompactThresholdMessage()]
   const callModel = mock(async function* () {
