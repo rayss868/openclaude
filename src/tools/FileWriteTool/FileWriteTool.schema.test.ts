@@ -88,6 +88,25 @@ test('finish rejects content and replace rejects chunk metadata', () => {
   expect(result.success).toBe(false)
 })
 
+test('missing content is rejected with a message that says nothing was written', () => {
+  for (const write_mode of ['replace', 'start', 'append']) {
+    const result = inputSchema().safeParse({
+      file_path: filePath,
+      write_mode,
+      ...(write_mode === 'append' && { write_id: 'write-1', chunk_index: 1 }),
+    })
+    expect(result.success).toBe(false)
+    expect(result.error?.message).toContain('Nothing was written')
+  }
+})
+
+test('the schema sent to the model says when each field is required', () => {
+  const { content, write_id, chunk_index } = inputSchema().shape
+  expect(content.description).toContain('Required for replace, start and append')
+  expect(write_id.description).toContain('Required for append and finish')
+  expect(chunk_index.description).toContain('Required for append only')
+})
+
 test('replace with chunk metadata is rejected by the schema', () => {
   const result = inputSchema().safeParse({
     file_path: filePath,
@@ -99,6 +118,7 @@ test('replace with chunk metadata is rejected by the schema', () => {
   if (!result.success) {
     const message = result.error.issues.map(i => i.message).join(' ')
     expect(message).toContain('only valid for append mode')
+    expect(message).toContain('resend this chunk with write_mode "append"')
   }
 })
 
