@@ -1435,6 +1435,9 @@ function sanitizeUserMessageToolUseIds(message: UserMessage): UserMessage {
 export function normalizeMessagesForAPI(
   messages: Message[],
   tools: Tools = [],
+  // Pass false when the result is kept as conversation state: snip ids belong
+  // only on the request copy, which gets the same ids on every later pass.
+  allowSnipTags = true,
 ): (UserMessage | AssistantMessage)[] {
   const containsStripTarget = (
     content: ContentBlockParam[],
@@ -1513,7 +1516,11 @@ export function normalizeMessagesForAPI(
   // hashes, breaking VCR fixture lookup. Computed once here so the pre-merge
   // injection (in the user case) and the post-merge sweep below share it.
   let injectSnipTags = false
-  if (feature('HISTORY_SNIP') && process.env.NODE_ENV !== 'test') {
+  if (
+    feature('HISTORY_SNIP') &&
+    allowSnipTags &&
+    process.env.NODE_ENV !== 'test'
+  ) {
     const { isSnipRuntimeEnabled } =
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       require('../services/compact/snipCompact.js') as typeof import('../services/compact/snipCompact.js')
@@ -1718,9 +1725,8 @@ export function normalizeMessagesForAPI(
           // Must be a sibling, NOT inside tool_result.content — mixing text with
           // tool_reference inside the block is a server ValueError.
           // Idempotent: query.ts calls this per-tool-result; the output flows
-          // back through here via claude.ts on the next API request. The first
-          // pass's sibling gets an internal snip marker from appendMessageTag
-          // below, so startsWith matches both bare and marked forms.
+          // back through here via claude.ts on the next API request. startsWith
+          // matches both bare and snip-marked forms.
           //
           // Gated OFF when tengu_toolref_defer_j8m is active — that gate
           // enables relocateToolReferenceSiblings in post-processing below,
@@ -1764,10 +1770,9 @@ export function normalizeMessagesForAPI(
           // of such a turn (it would orphan the surviving tool_use), so the model
           // needs every sibling's id to request the whole-turn removal the snip
           // prompt tells it to make. Tagging each message here preserves all ids
-          // through the merge (joinTextAtSeam keeps both text blocks) and matches
-          // the live path, where each result is tagged individually at push time
-          // (query.ts). appendMessageTagToUserMessage is idempotent, so the
-          // post-merge sweep below is a no-op for messages already marked here.
+          // through the merge (joinTextAtSeam keeps both text blocks).
+          // appendMessageTagToUserMessage is idempotent, so the post-merge sweep
+          // below is a no-op for messages already marked here.
           if (injectSnipTags) {
             normalizedMessage = appendMessageTagToUserMessage(normalizedMessage)
           }

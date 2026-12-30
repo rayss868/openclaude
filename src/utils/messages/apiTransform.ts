@@ -37,10 +37,9 @@ export function appendMessageTagToUserMessage(
 
   const content = message.message.content
 
-  // Idempotency: normalizeMessagesForAPI re-runs over messages that are carried
-  // forward as loop state (query.ts builds toolResults from this function's own
-  // normalized output, then re-normalizes that state next turn). Without this
-  // guard each pass stacks another internal marker on every prior tool result. The
+  // Idempotency: normalizeMessagesForAPI marks a message before merging and then
+  // sweeps the merged result, and may re-run over its own output. Without this
+  // guard each pass stacks another internal marker on every tool result. The
   // token is derived from this message's own uuid, so its presence inside the
   // internal marker means we already tagged it (string body, last text block, or
   // the dedicated tool_result text block). Leave it untouched.
@@ -150,6 +149,27 @@ export function stripSnipTagsFromContent(
     }
   }
   return result
+}
+
+/**
+ * Clean snip markers that older versions persisted on tool results. Messages
+ * without a tool_result are left alone: a marker there is text the user pasted.
+ */
+export function stripPersistedSnipTags(message: UserMessage): UserMessage {
+  const content = message.message.content
+  if (
+    !Array.isArray(content) ||
+    !content.some(block => block.type === 'tool_result')
+  ) {
+    return message
+  }
+  return {
+    ...message,
+    message: {
+      ...message.message,
+      content: stripSnipTagsFromContent(content) as typeof content,
+    },
+  }
 }
 
 /**
